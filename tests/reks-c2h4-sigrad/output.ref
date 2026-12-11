@@ -1,9 +1,9 @@
 
     -----------------------------------------------------------------------
           Psi4: An Open-Source Ab Initio Electronic Structure Package
-                               Psi4 1.12a1.dev712 
+                               Psi4 1.12a1.dev724 
 
-                         Git: Rev {kk/reks.v42} 3b36757 dirty
+                         Git: Rev {kk/reks.v42} b9bba3d 
 
 
     D. G. A. Smith, L. A. Burns, A. C. Simmonett, R. M. Parrish,
@@ -32,9 +32,9 @@
     -----------------------------------------------------------------------
 
 
-    Psi4 started on: Friday, 11 December 2026 08:19PM
+    Psi4 started on: Saturday, 12 December 2026 01:59AM
 
-    Process ID: 39640
+    Process ID: 77961
     Host:       constlike
     PSIDATADIR: /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4
     Memory:     500.0 MiB
@@ -111,8 +111,8 @@ def deck_gradients(deck):
     psi4.core.clean_options()
     psi4.set_options(dict(BASE, si_reks_grad=deck))
     _, wfn = psi4.gradient("bhhlyp", dertype=1, return_wfn=True, molecule=c2h4_d2h)
-    grads = {r: np.asarray(wfn.array_variable(f"SSR ROOT {r} GRADIENT CASSETTE 0")) for r in deck[0]}
-    return grads, np.asarray(wfn.array_variable("SSR ENERGIES")).flatten()
+    grads = {r: np.asarray(wfn.array_variable(f"SSR ROOT {r} (IN CASSETTE 0) TOTAL GRADIENT")) for r in deck[0]}
+    return grads, np.asarray(wfn.array_variable("SSR TOTAL ENERGIES")).flatten()
 
 
 batch, E = deck_gradients([[0, 1]])
@@ -199,7 +199,7 @@ OPTS44 = {
     "sa_reks_configs": ["PPS1", "OSS1", "OSS2"],
     "sa_reks_extra": [[1, 1, 1, 1, 0, 0, 0, 0]],
     "si_reks_configs": [[0, 2, 3, 16, 17], list(range(18))],
-    # cassette K=1, roots 0 (S0, returned by gradient()) and 4 (S4)
+    # cassette 1, roots 0 (S0, returned by gradient()) and 4 (S4)
     "si_reks_grad": [[], [0, 4]],
     "reks_use_trah": False,
     "reks_gvb_diis": True,
@@ -233,8 +233,8 @@ for func, scf_type, tag in (("bhhlyp", "df", ""), ("wb97", "pk", "wB97/PK "), ("
 
     g0, wfn = psi4.gradient(func, dertype=1, restart_file=reks_npy, return_wfn=True)
     g0 = np.asarray(g0)
-    g4 = np.asarray(wfn.array_variable("SSR ROOT 4 GRADIENT CASSETTE 1"))
-    E_si = np.asarray(wfn.array_variable("SSR ENERGIES K=1")).ravel()
+    g4 = np.asarray(wfn.array_variable("SSR ROOT 4 (IN CASSETTE 1) TOTAL GRADIENT"))
+    E_si = np.asarray(wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 1)")).ravel()
     E_s0 = psi4.variable("CURRENT ENERGY")
     E_s4 = float(E_si[4])
 
@@ -250,7 +250,7 @@ for func, scf_type, tag in (("bhhlyp", "df", ""), ("wb97", "pk", "wB97/PK "), ("
     compare_values(0.0, float(np.max(np.abs(g4.sum(axis=0)))), 9,  #TEST
                    f"{func}: translational invariance of the S4 analytic gradient")  #TEST
 
-# H2 REKS(2,2)/6-31G(d) BHHLYP, SI cassettes K=0 singlet [PPS, OSS], K=1 triplet; gradient of T1 (cassette 1).
+# H2 REKS(2,2)/6-31G(d) BHHLYP, SI cassettes 0 singlet [PPS, OSS], 1 triplet; gradient of T1 (cassette 1).
 
 psi4.core.clean()
 psi4.core.clean_options()
@@ -289,99 +289,101 @@ set {
 
 grad, wfn = gradient('bhhlyp', dertype=1, return_wfn=True)
 
-e_t1 = wfn.array_variable("REKS SECTOR 1 SSR ENERGIES K=1").np.flatten()[0]
+e_t1 = wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 1)").np.flatten()[0]
 compare_values(e_t1, variable("CURRENT ENERGY"), 10, "CURRENT ENERGY = E(T1) of cassette 1")  #TEST
-compare_values(e_t1, wfn.variable("REKS TARGET STATE ENERGY"), 10, "target state energy")  #TEST
-
-mu = wfn.array_variable("SSR ROOT 0 RELAXED DIPOLE CASSETTE 1").np.ravel()
+compare_values(e_t1, wfn.variable("SSR ROOT 0 (IN CASSETTE 1) TOTAL ENERGY"), 10, "target state energy")  #TEST
+mu = wfn.array_variable("SSR ROOT 0 (IN CASSETTE 1) RELAXED DIPOLE").np.ravel()
 compare_values(0.0, float(np.abs(mu).max()), 8, "relaxed dipole of T1 (label T1 = root 0) vanishes for H2")  #TEST
 
 g = grad.np
 compare_values(0.0, float(np.abs(g.sum(axis=0)).max()), 8, "translational sum of the T1 gradient")  #TEST
 compare_values(0.0, float(np.abs(g[:, :2]).max()), 8, "T1 gradient along the bond only")  #TEST
 
-compare_values(0.0, wfn.variable("SSR CASSETTE 2S K=0"), 12, "cassette 0 is a singlet")  #TEST
-compare_values(2.0, wfn.variable("SSR CASSETTE 2S K=1"), 12, "cassette 1 is a triplet")  #TEST
+compare_values([0.0, 2.0], wfn.array_variable("SSR CASSETTE 2S").np.ravel(), 12,  #TEST
+               "cassette 0 is a singlet, cassette 1 a triplet")  #TEST
 
 files = wfn.write_ssr_molden("h2_tripletgrad")
 compare_integers(1, int("h2_tripletgrad.no.T1_cassette1.molden" in files), "triplet NO Molden named T1")  #TEST
 compare_integers(1, int("h2_tripletgrad.no.S1_cassette0.molden" in files), "singlet NO Molden named S1")  #TEST
 
-e_s = wfn.array_variable("SSR ENERGIES K=0").np.ravel()
+e_s = wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np.ravel()
 set si_reks_configs [[[0]], [[0, 1]]]
 set si_reks_2spin [2, 0]
 set si_reks_grad [[0], []]
 set si_reks_property_for [["T1"], []]
 e_typed, wfn2 = energy('bhhlyp', return_wfn=True)
-compare_values(e_t1, wfn2.array_variable("REKS SECTOR 1 SSR ENERGIES K=1").np.ravel()[0], 8, "triplet typed first: still K=1")  #TEST
-compare_values(e_s, wfn2.array_variable("SSR ENERGIES K=0").np.ravel(), 8, "triplet typed first: singlets still K=0")  #TEST
+compare_values(e_t1, wfn2.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 1)").np.ravel()[0], 8, "triplet typed first: still cassette 1")  #TEST
+compare_values(e_s, wfn2.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np.ravel(), 8, "triplet typed first: singlets still cassette 0")  #TEST
 compare_values(e_t1, e_typed, 8, "triplet typed first: CURRENT ENERGY = E(T1)")  #TEST
 
-set si_reks_print_states 1
+set si_reks_report_states 1
 e_cap, wfn3 = energy('bhhlyp', return_wfn=True)
 keys2, keys3 = sorted(wfn2.array_variables()), sorted(wfn3.array_variables())
-compare_integers(1, int(keys2 == keys3), "SI_REKS_PRINT_STATES 1: same array variables")  #TEST
+compare_integers(1, int(keys2 == keys3), "SI_REKS_REPORT_STATES 1: same array variables")  #TEST
 dev = max(float(np.abs(wfn2.array_variable(k).np - wfn3.array_variable(k).np).max()) for k in keys2)
-compare_values(0.0, dev, 8, "SI_REKS_PRINT_STATES 1: same array values")  #TEST
-compare_values(e_typed, e_cap, 10, "SI_REKS_PRINT_STATES 1: same energy")  #TEST
+compare_values(0.0, dev, 8, "SI_REKS_REPORT_STATES 1: same array values")  #TEST
+compare_values(e_typed, e_cap, 10, "SI_REKS_REPORT_STATES 1: same energy")  #TEST
 
-set si_reks_print_states -2
+set si_reks_report_states -2
 try:
     energy('bhhlyp')
     rejected = False
 except Exception as ex:
-    rejected = "SI_REKS_PRINT_STATES" in str(ex)
-compare_integers(1, int(rejected), "SI_REKS_PRINT_STATES below -1 is an input error")  #TEST
+    rejected = "SI_REKS_REPORT_STATES" in str(ex)
+compare_integers(1, int(rejected), "SI_REKS_REPORT_STATES below -1 is an input error")  #TEST
 
-# S1 gradient and S0-S1 NAC of cassette 0 are independent of SI_REKS_STORE_STATES / PRINT_STATES.
+# S1 gradient and S0-S1 NAC of cassette 0 are independent of SI_REKS_STORE_STATES / REPORT_STATES.
 psi4.core.revoke_global_option_changed("SI_REKS_2SPIN")
 psi4.core.revoke_global_option_changed("SI_REKS_PROPERTY_FOR")
 set si_reks_configs [[[0, 1]], [[0]]]
 set si_reks_grad [[1], []]
 set si_reks_nac [[[0, 1]]]
-set si_reks_print_states 5
+set si_reks_report_states 5
 g_all, wfn4 = gradient('bhhlyp', dertype=1, return_wfn=True)
-nac_all = wfn4.array_variable("SSR NAC 0 1 CASSETTE 0").np
+nac_all = wfn4.array_variable("SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) NONADIABATIC COUPLING").np
 
 set si_reks_store_states [1, 1]
 g_one, wfn5 = gradient('bhhlyp', dertype=1, return_wfn=True)
 compare_values(g_all.np, g_one.np, 8, "STORE [1, 1]: S1 gradient unchanged")  #TEST
-compare_values(nac_all, wfn5.array_variable("SSR NAC 0 1 CASSETTE 0").np, 8, "STORE [1, 1]: NAC S0-S1 unchanged")  #TEST
-compare_integers(2, wfn5.array_variable("SSR ENERGIES K=0").np.size, "STORE [1, 1]: every physical energy stored")  #TEST
-compare_integers(1, wfn5.array_variable("SSR NATURAL OCCUPATIONS K=0").np.shape[0], "STORE [1, 1] with PRINT 5: one state stored")  #TEST
-compare_integers(0, int(wfn5.has_array_variable("SSR TRANSITION DIPOLES K=0")), "STORE [1, 1]: no pair stored")  #TEST
+compare_values(nac_all, wfn5.array_variable("SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) NONADIABATIC COUPLING").np, 8, "STORE [1, 1]: NAC S0-S1 unchanged")  #TEST
+compare_integers(2, wfn5.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np.size, "STORE [1, 1]: every physical energy stored")  #TEST
+compare_integers(1, sum(int(wfn5.has_array_variable(f"SSR ROOT {k} (IN CASSETTE 0) NATURAL OCCUPATIONS")) for k in range(2)), "STORE [1, 1] with PRINT 5: one state stored")  #TEST
+compare_integers(0, int(wfn5.has_array_variable("SSR ELECTRIC TRANSITION DIPOLE MOMENTS (LEN) (IN CASSETTE 0)")), "STORE [1, 1]: no pair stored")  #TEST
 
 set si_reks_store_states [0, 0]
-set si_reks_print_states 0
+set si_reks_report_states 0
 g_none, wfn6 = gradient('bhhlyp', dertype=1, return_wfn=True)
 compare_values(g_all.np, g_none.np, 8, "STORE 0, PRINT 0: S1 gradient unchanged")  #TEST
-compare_values(nac_all, wfn6.array_variable("SSR NAC 0 1 CASSETTE 0").np, 8, "STORE 0, PRINT 0: NAC S0-S1 unchanged")  #TEST
-compare_integers(0, int(wfn6.has_array_variable("SSR NATURAL OCCUPATIONS K=0")), "STORE 0: no state properties stored")  #TEST
-compare_integers(2, wfn6.array_variable("SSR ENERGIES K=0").np.size, "STORE 0: energies still stored")  #TEST
+compare_values(nac_all, wfn6.array_variable("SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) NONADIABATIC COUPLING").np, 8, "STORE 0, PRINT 0: NAC S0-S1 unchanged")  #TEST
+compare_integers(0, int(wfn6.has_array_variable("SSR ROOT 0 (IN CASSETTE 0) NATURAL OCCUPATIONS")), "STORE 0: no state properties stored")  #TEST
+compare_integers(2, wfn6.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np.size, "STORE 0: energies still stored")  #TEST
 
 # SI_REKS_ANALYSIS [] = standard set (transition dipoles, natural occupations); a task adds its arrays only.
 psi4.core.revoke_global_option_changed("SI_REKS_GRAD")
 psi4.core.revoke_global_option_changed("SI_REKS_NAC")
 psi4.core.revoke_global_option_changed("SI_REKS_STORE_STATES")
-set si_reks_print_states 5
+set si_reks_report_states 5
 set si_reks_analysis ["all"]
 e_full, wfn7 = energy('bhhlyp', return_wfn=True)
 
 set si_reks_analysis []
 e_std, wfn8 = energy('bhhlyp', return_wfn=True)
 compare_values(e_full, e_std, 10, "ANALYSIS []: same energy")  #TEST
-compare_values(wfn7.array_variable("SSR TRANSITION DIPOLES K=0").np, wfn8.array_variable("SSR TRANSITION DIPOLES K=0").np, 8, "ANALYSIS []: transition dipoles stored, unchanged")  #TEST
-compare_values(wfn7.array_variable("SSR NATURAL OCCUPATIONS K=0").np, wfn8.array_variable("SSR NATURAL OCCUPATIONS K=0").np, 8, "ANALYSIS []: natural occupations stored, unchanged")  #TEST
-absent = ["SSR PERMANENT DIPOLES K=0", "SSR MULLIKEN CHARGES K=0", "SSR MAYER INDICES K=0", "SSR NTO WEIGHTS K=0", "SSR EXCITON DESCRIPTORS K=0", "SSR 1-RDM ADIABATIC K=0", "SSR 1-RDM ACTIVE STATE=0 K=0", "SSR RADICAL INDICES K=0"]
+compare_values(wfn7.array_variable("SSR ELECTRIC TRANSITION DIPOLE MOMENTS (LEN) (IN CASSETTE 0)").np, wfn8.array_variable("SSR ELECTRIC TRANSITION DIPOLE MOMENTS (LEN) (IN CASSETTE 0)").np, 8, "ANALYSIS []: transition dipoles stored, unchanged")  #TEST
+per_root = lambda w, prop: np.array([w.array_variable(f"SSR ROOT {k} (IN CASSETTE 0) {prop}").np.ravel() for k in range(2)])
+compare_values(per_root(wfn7, "NATURAL OCCUPATIONS"), per_root(wfn8, "NATURAL OCCUPATIONS"), 8, "ANALYSIS []: natural occupations stored, unchanged")  #TEST
+absent = ["SSR ROOT 0 (IN CASSETTE 0) DIPOLE", "SSR ROOT 0 (IN CASSETTE 0) MULLIKEN CHARGES", "SSR ROOT 0 (IN CASSETTE 0) MAYER INDICES", "SSR NTO WEIGHTS (IN CASSETTE 0)", "SSR EXCITON DESCRIPTORS (IN CASSETTE 0)", "SSR ACTIVE 1-RDMS (IN CASSETTE 0)", "SSR ROOT 0 (IN CASSETTE 0) RADICAL INDICES"]
+compare_integers(len(absent), sum(int(wfn7.has_array_variable(k)) for k in absent), "ANALYSIS [all]: every block stored")  #TEST
 compare_integers(0, sum(int(wfn8.has_array_variable(k)) for k in absent), "ANALYSIS []: blocks outside the standard set not stored")  #TEST
 
 set si_reks_analysis ["mulliken_charges"]
 e_mul, wfn9 = energy('bhhlyp', return_wfn=True)
 compare_values(e_full, e_mul, 10, "ANALYSIS [MULLIKEN_CHARGES]: same energy")  #TEST
-compare_values(wfn7.array_variable("SSR MULLIKEN CHARGES K=0").np, wfn9.array_variable("SSR MULLIKEN CHARGES K=0").np, 8, "ANALYSIS [MULLIKEN_CHARGES]: Mulliken charges stored, unchanged")  #TEST
-absent = ["SSR LOWDIN CHARGES K=0", "SSR TRANSITION MULLIKEN CHARGES K=0", "SSR PERMANENT DIPOLES K=0", "SSR MAYER INDICES K=0"]
+compare_values(per_root(wfn7, "MULLIKEN CHARGES"), per_root(wfn9, "MULLIKEN CHARGES"), 8, "ANALYSIS [MULLIKEN_CHARGES]: Mulliken charges stored, unchanged")  #TEST
+absent = ["SSR ROOT 0 (IN CASSETTE 0) LOWDIN CHARGES", "SSR TRANSITION MULLIKEN CHARGES (IN CASSETTE 0)", "SSR ROOT 0 (IN CASSETTE 0) DIPOLE", "SSR ROOT 0 (IN CASSETTE 0) MAYER INDICES"]
+compare_integers(len(absent), sum(int(wfn7.has_array_variable(k)) for k in absent), "ANALYSIS [all]: every block stored")  #TEST
 compare_integers(0, sum(int(wfn9.has_array_variable(k)) for k in absent), "ANALYSIS [MULLIKEN_CHARGES]: other blocks not stored")  #TEST
-compare_integers(1, int(wfn9.has_array_variable("SSR TRANSITION DIPOLES K=0")), "ANALYSIS [MULLIKEN_CHARGES]: standard set kept")  #TEST
+compare_integers(1, int(wfn9.has_array_variable("SSR ELECTRIC TRANSITION DIPOLE MOMENTS (LEN) (IN CASSETTE 0)")), "ANALYSIS [MULLIKEN_CHARGES]: standard set kept")  #TEST
 
 set si_reks_analysis ["no_such_task"]
 try:
@@ -417,8 +419,8 @@ psi4.core.revoke_global_option_changed("CUBEPROP_TASKS")
 # properties() on REKS: list = SI_REKS_ANALYSIS, no OEProp on the SA density.
 psi4.core.revoke_global_option_changed("SI_REKS_ANALYSIS")
 _, wfn10 = properties('scf', properties=['mulliken_charges'], return_wfn=True)
-compare_integers(1, int(wfn10.has_array_variable("SSR MULLIKEN CHARGES K=0")), "properties(): MULLIKEN_CHARGES of the SI states")  #TEST
-compare_integers(0, int(wfn10.has_array_variable("SSR MAYER INDICES K=0")), "properties(): unrequested block absent")  #TEST
+compare_integers(1, int(wfn10.has_array_variable("SSR ROOT 0 (IN CASSETTE 0) MULLIKEN CHARGES")), "properties(): MULLIKEN_CHARGES of the SI states")  #TEST
+compare_integers(0, int(wfn10.has_array_variable("SSR ROOT 0 (IN CASSETTE 0) MAYER INDICES")), "properties(): unrequested block absent")  #TEST
 compare_integers(0, int(wfn10.has_variable("SCF DIPOLE")), "properties(): no OEProp on the SA density")  #TEST
 try:
     properties('scf', properties=['mulliken_charge'])
@@ -438,7 +440,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:36 2026
+*** at Sat Dec 12 01:59:24 2026
 
    => Loading Basis Set <=
 
@@ -918,7 +920,7 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:37 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:25 2026
 Module time:
 	user time   =       0.32 seconds =       0.01 minutes
 	system time =       0.01 seconds =       0.00 minutes
@@ -929,7 +931,7 @@ Total time:
 	total time  =          1 seconds =       0.02 minutes
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:37 2026
+*** at Sat Dec 12 01:59:25 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -998,14 +1000,14 @@ Total time:
 
       Returned gradient of S0 (cassette 0).
 
-*** tstop() called on constlike at Fri Dec 11 20:19:37 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:25 2026
 Module time:
 	user time   =       0.06 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
 	user time   =       0.38 seconds =       0.01 minutes
-	system time =       0.02 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
     batch [[0, 1]]: E(S0).................................................................PASSED
     batch [[0, 1]]: E(S1).................................................................PASSED
@@ -1020,7 +1022,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:37 2026
+*** at Sat Dec 12 01:59:25 2026
 
    => Loading Basis Set <=
 
@@ -1499,10 +1501,10 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:37 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:25 2026
 Module time:
 	user time   =       0.29 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
 	user time   =       0.70 seconds =       0.01 minutes
@@ -1510,7 +1512,7 @@ Total time:
 	total time  =          1 seconds =       0.02 minutes
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:37 2026
+*** at Sat Dec 12 01:59:25 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -1561,14 +1563,14 @@ Total time:
 
       Returned gradient of S0 (cassette 0).
 
-*** tstop() called on constlike at Fri Dec 11 20:19:37 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:25 2026
 Module time:
 	user time   =       0.05 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
 	user time   =       0.75 seconds =       0.01 minutes
-	system time =       0.03 seconds =       0.00 minutes
+	system time =       0.02 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
     S0 gradient: batch [[0, 1]] = single [[0]]............................................PASSED
 
@@ -1582,7 +1584,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:37 2026
+*** at Sat Dec 12 01:59:25 2026
 
    => Loading Basis Set <=
 
@@ -2061,10 +2063,10 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:37 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:25 2026
 Module time:
-	user time   =       0.30 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	user time   =       0.31 seconds =       0.01 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
 	user time   =       1.08 seconds =       0.02 minutes
@@ -2072,7 +2074,7 @@ Total time:
 	total time  =          1 seconds =       0.02 minutes
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:37 2026
+*** at Sat Dec 12 01:59:25 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -2123,7 +2125,7 @@ Total time:
 
       Returned gradient of S1 (cassette 0).
 
-*** tstop() called on constlike at Fri Dec 11 20:19:38 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:26 2026
 Module time:
 	user time   =       0.05 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
@@ -2147,7 +2149,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:38 2026
+*** at Sat Dec 12 01:59:26 2026
 
    => Loading Basis Set <=
 
@@ -2430,7 +2432,7 @@ gradient() will perform analytic gradient computation.
     atoms 1-2 entry C          line   111 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
     atoms 3-6 entry H          line    44 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
 
-  Reading orbitals from file /tmp/output.c2h4_r2320_bhhlyp.39640.180.npy, no projection.
+  Reading orbitals from file /tmp/output.c2h4_r2320_bhhlyp.77961.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -2873,11 +2875,11 @@ gradient() will perform analytic gradient computation.
          2     5.293e-03     5.857e-03        2       0.03
          3     2.193e-03     2.646e-03        2       0.04
          4     3.024e-04     3.027e-04        2       0.05
-         5     3.783e-05     4.741e-05        2       0.06
+         5     3.783e-05     4.741e-05        2       0.07
          6     2.208e-06     2.810e-06        2       0.08
          7     2.457e-07     3.270e-07        2       0.09
          8     4.178e-08     5.981e-08        2       0.10
-         9     3.783e-09     5.536e-09        2       0.12
+         9     3.783e-09     5.536e-09        2       0.11
         10     2.359e-10     3.648e-10        0       0.13
       ----------------------------------------------------
       Z-vectors converged in 10 iterations.
@@ -2894,18 +2896,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:38 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:26 2026
 Module time:
-	user time   =       0.53 seconds =       0.01 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.52 seconds =       0.01 minutes
+	system time =       0.02 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       1.69 seconds =       0.03 minutes
+	user time   =       1.67 seconds =       0.03 minutes
 	system time =       0.05 seconds =       0.00 minutes
 	total time  =          2 seconds =       0.03 minutes
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:38 2026
+*** at Sat Dec 12 01:59:26 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -2925,7 +2927,7 @@ Total time:
     wK tasked:                  No
     OpenMP threads:              1
     Integrals threads:           1
-    Memory [MiB]:             1414
+    Memory [MiB]:             1398
     Schwarz Cutoff:          1E-12
     Fitting Condition:       1E-10
 
@@ -2987,13 +2989,13 @@ Total time:
 
       Returned gradient of S0[1] (cassette 1).
 
-*** tstop() called on constlike at Fri Dec 11 20:19:38 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:26 2026
 Module time:
-	user time   =       0.07 seconds =       0.00 minutes
+	user time   =       0.08 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       1.77 seconds =       0.03 minutes
+	user time   =       1.75 seconds =       0.03 minutes
 	system time =       0.06 seconds =       0.00 minutes
 	total time  =          2 seconds =       0.03 minutes
     SI-REKS(4,4) S0 energy, R_CC=2.320....................................................PASSED
@@ -3014,7 +3016,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:38 2026
+*** at Sat Dec 12 01:59:26 2026
 
    => Loading Basis Set <=
 
@@ -3284,7 +3286,7 @@ gradient() will perform analytic gradient computation.
     atoms 1-2 entry C          line   111 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
     atoms 3-6 entry H          line    44 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
 
-  Reading orbitals from file /tmp/output.c2h4_r2320_wb97.39640.180.npy, no projection.
+  Reading orbitals from file /tmp/output.c2h4_r2320_wb97.77961.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -3741,14 +3743,14 @@ gradient() will perform analytic gradient computation.
          1     4.066e-02     4.413e-02        2       0.03
          2     5.954e-03     6.671e-03        2       0.06
          3     9.287e-04     1.167e-03        2       0.09
-         4     3.118e-04     3.849e-04        2       0.13
-         5     4.783e-05     6.805e-05        2       0.16
-         6     7.328e-06     1.131e-05        2       0.19
-         7     9.670e-07     1.503e-06        2       0.22
-         8     1.900e-07     2.665e-07        2       0.25
-         9     3.711e-08     5.423e-08        2       0.28
-        10     4.412e-09     6.409e-09        2       0.31
-        11     4.677e-10     5.981e-10        0       0.35
+         4     3.118e-04     3.849e-04        2       0.12
+         5     4.783e-05     6.805e-05        2       0.15
+         6     7.328e-06     1.131e-05        2       0.18
+         7     9.670e-07     1.503e-06        2       0.21
+         8     1.900e-07     2.665e-07        2       0.24
+         9     3.711e-08     5.423e-08        2       0.27
+        10     4.412e-09     6.409e-09        2       0.30
+        11     4.677e-10     5.981e-10        0       0.33
       ----------------------------------------------------
       Z-vectors converged in 11 iterations.
 
@@ -3764,18 +3766,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:41 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:29 2026
 Module time:
-	user time   =       2.40 seconds =       0.04 minutes
+	user time   =       2.31 seconds =       0.04 minutes
 	system time =       0.02 seconds =       0.00 minutes
 	total time  =          3 seconds =       0.05 minutes
 Total time:
-	user time   =       4.20 seconds =       0.07 minutes
+	user time   =       4.08 seconds =       0.07 minutes
 	system time =       0.08 seconds =       0.00 minutes
 	total time  =          5 seconds =       0.08 minutes
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:41 2026
+*** at Sat Dec 12 01:59:29 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -3845,15 +3847,15 @@ Total time:
 
       Returned gradient of S0[1] (cassette 1).
 
-*** tstop() called on constlike at Fri Dec 11 20:19:42 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:29 2026
 Module time:
-	user time   =       0.92 seconds =       0.02 minutes
+	user time   =       0.89 seconds =       0.01 minutes
 	system time =       0.01 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       5.13 seconds =       0.09 minutes
+	user time   =       4.97 seconds =       0.08 minutes
 	system time =       0.09 seconds =       0.00 minutes
-	total time  =          6 seconds =       0.10 minutes
+	total time  =          5 seconds =       0.08 minutes
     SI-REKS(4,4) wB97/PK S0 energy, R_CC=2.320............................................PASSED
     SI-REKS(4,4) wB97/PK S4 energy, R_CC=2.320............................................PASSED
     SI-REKS(4,4) wB97/PK S0 analytic gradient, R_CC=2.320.................................PASSED
@@ -3872,7 +3874,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:42 2026
+*** at Sat Dec 12 01:59:29 2026
 
    => Loading Basis Set <=
 
@@ -4151,7 +4153,7 @@ gradient() will perform analytic gradient computation.
     atoms 1-2 entry C          line   111 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
     atoms 3-6 entry H          line    44 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
 
-  Reading orbitals from file /tmp/output.c2h4_r2320_wb97x.39640.180.npy, no projection.
+  Reading orbitals from file /tmp/output.c2h4_r2320_wb97x.77961.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -4610,7 +4612,7 @@ gradient() will perform analytic gradient computation.
          8     1.551e-07     2.144e-07        2       0.11
          9     2.938e-08     4.104e-08        2       0.12
         10     3.862e-09     5.827e-09        2       0.13
-        11     4.086e-10     5.439e-10        0       0.15
+        11     4.086e-10     5.439e-10        0       0.14
       ----------------------------------------------------
       Z-vectors converged in 11 iterations.
 
@@ -4626,18 +4628,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:44 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:31 2026
 Module time:
-	user time   =       1.89 seconds =       0.03 minutes
-	system time =       0.03 seconds =       0.00 minutes
+	user time   =       1.81 seconds =       0.03 minutes
+	system time =       0.02 seconds =       0.00 minutes
 	total time  =          2 seconds =       0.03 minutes
 Total time:
-	user time   =       7.05 seconds =       0.12 minutes
-	system time =       0.12 seconds =       0.00 minutes
-	total time  =          8 seconds =       0.13 minutes
+	user time   =       6.80 seconds =       0.11 minutes
+	system time =       0.11 seconds =       0.00 minutes
+	total time  =          7 seconds =       0.12 minutes
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:44 2026
+*** at Sat Dec 12 01:59:31 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -4720,15 +4722,15 @@ Total time:
 
       Returned gradient of S0[1] (cassette 1).
 
-*** tstop() called on constlike at Fri Dec 11 20:19:44 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:31 2026
 Module time:
 	user time   =       0.09 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       7.15 seconds =       0.12 minutes
-	system time =       0.13 seconds =       0.00 minutes
-	total time  =          8 seconds =       0.13 minutes
+	user time   =       6.89 seconds =       0.11 minutes
+	system time =       0.11 seconds =       0.00 minutes
+	total time  =          7 seconds =       0.12 minutes
     SI-REKS(4,4) wB97X/DF S0 energy, R_CC=2.320...........................................PASSED
     SI-REKS(4,4) wB97X/DF S4 energy, R_CC=2.320...........................................PASSED
     SI-REKS(4,4) wB97X/DF S0 analytic gradient, R_CC=2.320................................PASSED
@@ -4748,7 +4750,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:44 2026
+*** at Sat Dec 12 01:59:31 2026
 
    => Loading Basis Set <=
 
@@ -5289,18 +5291,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:44 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:31 2026
 Module time:
-	user time   =       0.09 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	user time   =       0.07 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       7.26 seconds =       0.12 minutes
-	system time =       0.13 seconds =       0.00 minutes
-	total time  =          8 seconds =       0.13 minutes
+	user time   =       6.98 seconds =       0.12 minutes
+	system time =       0.12 seconds =       0.00 minutes
+	total time  =          7 seconds =       0.12 minutes
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:44 2026
+*** at Sat Dec 12 01:59:31 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -5343,22 +5345,21 @@ Total time:
 
       Returned gradient of T1 (cassette 1).
 
-*** tstop() called on constlike at Fri Dec 11 20:19:44 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:31 2026
 Module time:
 	user time   =       0.00 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       7.26 seconds =       0.12 minutes
-	system time =       0.13 seconds =       0.00 minutes
-	total time  =          8 seconds =       0.13 minutes
+	user time   =       6.98 seconds =       0.12 minutes
+	system time =       0.12 seconds =       0.00 minutes
+	total time  =          7 seconds =       0.12 minutes
     CURRENT ENERGY = E(T1) of cassette 1..................................................PASSED
     target state energy...................................................................PASSED
     relaxed dipole of T1 (label T1 = root 0) vanishes for H2..............................PASSED
     translational sum of the T1 gradient..................................................PASSED
     T1 gradient along the bond only.......................................................PASSED
-    cassette 0 is a singlet...............................................................PASSED
-    cassette 1 is a triplet...............................................................PASSED
+    cassette 0 is a singlet, cassette 1 a triplet.........................................PASSED
     triplet NO Molden named T1............................................................PASSED
     singlet NO Molden named S1............................................................PASSED
 
@@ -5371,7 +5372,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:44 2026
+*** at Sat Dec 12 01:59:32 2026
 
    => Loading Basis Set <=
 
@@ -5911,17 +5912,17 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:44 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:32 2026
 Module time:
-	user time   =       0.08 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.06 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       7.36 seconds =       0.12 minutes
-	system time =       0.14 seconds =       0.00 minutes
+	user time   =       7.08 seconds =       0.12 minutes
+	system time =       0.12 seconds =       0.00 minutes
 	total time  =          8 seconds =       0.13 minutes
-    triplet typed first: still K=1........................................................PASSED
-    triplet typed first: singlets still K=0...............................................PASSED
+    triplet typed first: still cassette 1.................................................PASSED
+    triplet typed first: singlets still cassette 0........................................PASSED
     triplet typed first: CURRENT ENERGY = E(T1)...........................................PASSED
 
 Scratch directory: /tmp/
@@ -5933,7 +5934,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:44 2026
+*** at Sat Dec 12 01:59:32 2026
 
    => Loading Basis Set <=
 
@@ -6446,18 +6447,18 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:44 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:32 2026
 Module time:
 	user time   =       0.07 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       7.45 seconds =       0.12 minutes
-	system time =       0.14 seconds =       0.00 minutes
+	user time   =       7.17 seconds =       0.12 minutes
+	system time =       0.13 seconds =       0.00 minutes
 	total time  =          8 seconds =       0.13 minutes
-    SI_REKS_PRINT_STATES 1: same array variables..........................................PASSED
-    SI_REKS_PRINT_STATES 1: same array values.............................................PASSED
-    SI_REKS_PRINT_STATES 1: same energy...................................................PASSED
+    SI_REKS_REPORT_STATES 1: same array variables.........................................PASSED
+    SI_REKS_REPORT_STATES 1: same array values............................................PASSED
+    SI_REKS_REPORT_STATES 1: same energy..................................................PASSED
 
 Scratch directory: /tmp/
    => Libint2 <=
@@ -6468,7 +6469,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:44 2026
+*** at Sat Dec 12 01:59:32 2026
 
    => Loading Basis Set <=
 
@@ -6587,10 +6588,10 @@ Scratch directory: /tmp/
 
 
   ========================= REKS INPUT ERROR =========================
-  SI_REKS_PRINT_STATES: -2; give the number of states to print, 0 = none, -1 = all.
+  SI_REKS_REPORT_STATES: -2; give the number of states to report, 0 = none, -1 = all.
   ====================================================================
 
-    SI_REKS_PRINT_STATES below -1 is an input error.......................................PASSED
+    SI_REKS_REPORT_STATES below -1 is an input error......................................PASSED
 
 Scratch directory: /tmp/
 gradient() will perform analytic gradient computation.
@@ -6602,7 +6603,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:44 2026
+*** at Sat Dec 12 01:59:32 2026
 
    => Loading Basis Set <=
 
@@ -7112,18 +7113,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:44 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:32 2026
 Module time:
 	user time   =       0.08 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       7.58 seconds =       0.13 minutes
-	system time =       0.14 seconds =       0.00 minutes
+	user time   =       7.30 seconds =       0.12 minutes
+	system time =       0.13 seconds =       0.00 minutes
 	total time  =          8 seconds =       0.13 minutes
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:44 2026
+*** at Sat Dec 12 01:59:32 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -7199,14 +7200,14 @@ Total time:
 
       Returned gradient of S1 (cassette 0).
 
-*** tstop() called on constlike at Fri Dec 11 20:19:44 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:32 2026
 Module time:
 	user time   =       0.00 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       7.58 seconds =       0.13 minutes
-	system time =       0.14 seconds =       0.00 minutes
+	user time   =       7.30 seconds =       0.12 minutes
+	system time =       0.13 seconds =       0.00 minutes
 	total time  =          8 seconds =       0.13 minutes
 
 Scratch directory: /tmp/
@@ -7219,7 +7220,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:44 2026
+*** at Sat Dec 12 01:59:32 2026
 
    => Loading Basis Set <=
 
@@ -7729,18 +7730,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:44 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:32 2026
 Module time:
-	user time   =       0.07 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.08 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       7.68 seconds =       0.13 minutes
-	system time =       0.15 seconds =       0.00 minutes
+	user time   =       7.40 seconds =       0.12 minutes
+	system time =       0.13 seconds =       0.00 minutes
 	total time  =          8 seconds =       0.13 minutes
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:44 2026
+*** at Sat Dec 12 01:59:32 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -7816,14 +7817,14 @@ Total time:
 
       Returned gradient of S1 (cassette 0).
 
-*** tstop() called on constlike at Fri Dec 11 20:19:44 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:32 2026
 Module time:
-	user time   =       0.01 seconds =       0.00 minutes
+	user time   =       0.00 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       7.69 seconds =       0.13 minutes
-	system time =       0.15 seconds =       0.00 minutes
+	user time   =       7.40 seconds =       0.12 minutes
+	system time =       0.13 seconds =       0.00 minutes
 	total time  =          8 seconds =       0.13 minutes
     STORE [1, 1]: S1 gradient unchanged...................................................PASSED
     STORE [1, 1]: NAC S0-S1 unchanged.....................................................PASSED
@@ -7841,7 +7842,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:44 2026
+*** at Sat Dec 12 01:59:32 2026
 
    => Loading Basis Set <=
 
@@ -8293,18 +8294,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:44 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:32 2026
 Module time:
 	user time   =       0.07 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       7.78 seconds =       0.13 minutes
-	system time =       0.15 seconds =       0.00 minutes
+	user time   =       7.50 seconds =       0.12 minutes
+	system time =       0.14 seconds =       0.00 minutes
 	total time  =          8 seconds =       0.13 minutes
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:44 2026
+*** at Sat Dec 12 01:59:32 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -8379,14 +8380,14 @@ Total time:
 
       Returned gradient of S1 (cassette 0).
 
-*** tstop() called on constlike at Fri Dec 11 20:19:44 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:32 2026
 Module time:
-	user time   =       0.00 seconds =       0.00 minutes
+	user time   =       0.01 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       7.79 seconds =       0.13 minutes
-	system time =       0.15 seconds =       0.00 minutes
+	user time   =       7.51 seconds =       0.13 minutes
+	system time =       0.14 seconds =       0.00 minutes
 	total time  =          8 seconds =       0.13 minutes
     STORE 0, PRINT 0: S1 gradient unchanged...............................................PASSED
     STORE 0, PRINT 0: NAC S0-S1 unchanged.................................................PASSED
@@ -8402,7 +8403,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:44 2026
+*** at Sat Dec 12 01:59:32 2026
 
    => Loading Basis Set <=
 
@@ -9100,14 +9101,14 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:44 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:32 2026
 Module time:
-	user time   =       0.06 seconds =       0.00 minutes
+	user time   =       0.07 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       7.87 seconds =       0.13 minutes
-	system time =       0.15 seconds =       0.00 minutes
+	user time   =       7.59 seconds =       0.13 minutes
+	system time =       0.14 seconds =       0.00 minutes
 	total time  =          8 seconds =       0.13 minutes
 
 Scratch directory: /tmp/
@@ -9119,7 +9120,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:44 2026
+*** at Sat Dec 12 01:59:32 2026
 
    => Loading Basis Set <=
 
@@ -9576,18 +9577,19 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:45 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:32 2026
 Module time:
-	user time   =       0.07 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	user time   =       0.06 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       7.96 seconds =       0.13 minutes
-	system time =       0.16 seconds =       0.00 minutes
-	total time  =          9 seconds =       0.15 minutes
+	user time   =       7.67 seconds =       0.13 minutes
+	system time =       0.14 seconds =       0.00 minutes
+	total time  =          8 seconds =       0.13 minutes
     ANALYSIS []: same energy..............................................................PASSED
     ANALYSIS []: transition dipoles stored, unchanged.....................................PASSED
     ANALYSIS []: natural occupations stored, unchanged....................................PASSED
+    ANALYSIS [all]: every block stored....................................................PASSED
     ANALYSIS []: blocks outside the standard set not stored...............................PASSED
 
 Scratch directory: /tmp/
@@ -9599,7 +9601,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:45 2026
+*** at Sat Dec 12 01:59:32 2026
 
    => Loading Basis Set <=
 
@@ -10076,17 +10078,18 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:45 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:32 2026
 Module time:
 	user time   =       0.06 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       8.04 seconds =       0.13 minutes
-	system time =       0.16 seconds =       0.00 minutes
-	total time  =          9 seconds =       0.15 minutes
+	user time   =       7.75 seconds =       0.13 minutes
+	system time =       0.15 seconds =       0.00 minutes
+	total time  =          8 seconds =       0.13 minutes
     ANALYSIS [MULLIKEN_CHARGES]: same energy..............................................PASSED
     ANALYSIS [MULLIKEN_CHARGES]: Mulliken charges stored, unchanged.......................PASSED
+    ANALYSIS [all]: every block stored....................................................PASSED
     ANALYSIS [MULLIKEN_CHARGES]: other blocks not stored..................................PASSED
     ANALYSIS [MULLIKEN_CHARGES]: standard set kept........................................PASSED
 
@@ -10099,7 +10102,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:45 2026
+*** at Sat Dec 12 01:59:32 2026
 
    => Loading Basis Set <=
 
@@ -10232,7 +10235,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:45 2026
+*** at Sat Dec 12 01:59:32 2026
 
    => Loading Basis Set <=
 
@@ -10388,7 +10391,7 @@ Scratch directory: /tmp/
     ANALYSIS []: SSR_NTOS cube asks for the NTO task......................................PASSED
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:45 2026
+*** at Sat Dec 12 01:59:32 2026
 
    => Libint2 <=
 
@@ -10809,25 +10812,25 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:45 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:32 2026
 Module time:
-	user time   =       0.05 seconds =       0.00 minutes
+	user time   =       0.04 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       8.16 seconds =       0.14 minutes
-	system time =       0.16 seconds =       0.00 minutes
-	total time  =          9 seconds =       0.15 minutes
+	user time   =       7.86 seconds =       0.13 minutes
+	system time =       0.15 seconds =       0.00 minutes
+	total time  =          8 seconds =       0.13 minutes
     properties(): MULLIKEN_CHARGES of the SI states.......................................PASSED
     properties(): unrequested block absent................................................PASSED
     properties(): no OEProp on the SA density.............................................PASSED
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:45 2026
+*** at Sat Dec 12 01:59:32 2026
 
     properties(): a misspelt task suggests the valid name.................................PASSED
 
-    Psi4 stopped on: Friday, 11 December 2026 08:19PM
-    Psi4 wall time for execution: 0:00:08.41
+    Psi4 stopped on: Saturday, 12 December 2026 01:59AM
+    Psi4 wall time for execution: 0:00:08.11
 
 *** Psi4 exiting successfully. Buy a developer a beer!

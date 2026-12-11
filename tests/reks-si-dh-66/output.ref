@@ -1,9 +1,9 @@
 
     -----------------------------------------------------------------------
           Psi4: An Open-Source Ab Initio Electronic Structure Package
-                               Psi4 1.12a1.dev712 
+                               Psi4 1.12a1.dev724 
 
-                         Git: Rev {kk/reks.v42} 3b36757 dirty
+                         Git: Rev {kk/reks.v42} b9bba3d 
 
 
     D. G. A. Smith, L. A. Burns, A. C. Simmonett, R. M. Parrish,
@@ -32,9 +32,9 @@
     -----------------------------------------------------------------------
 
 
-    Psi4 started on: Friday, 11 December 2026 08:20PM
+    Psi4 started on: Saturday, 12 December 2026 01:59AM
 
-    Process ID: 39899
+    Process ID: 78218
     Host:       constlike
     PSIDATADIR: /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4
     Memory:     500.0 MiB
@@ -117,10 +117,10 @@ def reks(xyz, name, seed, options):
                  "sa_reks_configs": ["PPS1"] + [f"OSS{i}" for i in range(1, N // 2 + 1)],
                  "sa_reks_extra": [[1] * N + [0] * N],
                  "si_reks_2spin": spins, "si_reks_configs": [[["full"]] for _ in spins],
-                 "si_reks_analysis": [], "si_reks_print_states": 0, **options})
+                 "si_reks_analysis": [], "si_reks_report_states": 0, **options})
     wfn = energy("hf", restart_file=seed, return_wfn=True)[1]
-    return wfn, [np.asarray(wfn.array_variable(("" if k == 0 else f"REKS SECTOR {k} ") + f"SSR ENERGIES K={k}").np)
-                 .ravel() for k in range(len(spins))]
+    return wfn, [np.asarray(wfn.array_variable(f"SSR TOTAL ENERGIES (IN CASSETTE {k})").np).ravel()
+                 for k in range(len(spins))]
 
 
 # H6: dressed SI energies of all sectors (lowest six roots each); 2S = 6 has no Q coupling.
@@ -133,14 +133,14 @@ compare_values(E_off[3], E_on[3], 1.0e-12, "H6 2S=6: dH on == off")  #TEST
 for k in (0, 1, 2):
     compare_integers(1, int(np.abs(E_on[k][:5] - E_off[k][:5]).max() > 1.0e-5), f"H6 2S={2 * k}: dH shifts the levels")  #TEST
 
-# H2 REKS(2,2): the reks22 record holds no Q determinant, so dH = 0 and no SSR DRESSING is exported.
+# H2 REKS(2,2): the reks22 record holds no Q determinant, so dH = 0 and no SSR CONFIGURATION DRESSING is exported.
 seed2 = pair_local_seed(H2, "h2")
 w_off, E2_off = reks(H2, "h2", seed2, {"si_reks_dh": False, "reks_report_level": 3})
 w_on, E2_on = reks(H2, "h2", seed2, {"si_reks_dh": True, "reks_report_level": 3})
 for k in (0, 1):
     compare_integers(1, int(np.array_equal(E2_off[k], E2_on[k])), f"H2 2S={2 * k}: dH on == off bit-equal")  #TEST
-compare_integers(1, int(w_on.has_array_variable("SSR HAMILTONIAN K=0")), "H2: SSR HAMILTONIAN exported")  #TEST
-compare_integers(0, int(any("SSR DRESSING" in n for n in w_on.array_variables())), "H2: no SSR DRESSING")  #TEST
+compare_integers(1, int(w_on.has_array_variable("SSR CONFIGURATION HAMILTONIAN (IN CASSETTE 0)")), "H2: SSR CONFIGURATION HAMILTONIAN exported")  #TEST
+compare_integers(0, int(any("SSR CONFIGURATION DRESSING" in n for n in w_on.array_variables())), "H2: no SSR CONFIGURATION DRESSING")  #TEST
 --------------------------------------------------------------------------
 
 Scratch directory: /tmp/
@@ -152,7 +152,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -268,10 +268,10 @@ Scratch directory: /tmp/
                         Total Energy        Delta E     RMS |[F,P]|
 
    @RHF iter SAD:    -2.09626516313418   -2.09627e+00   0.00000e+00 
-   @RHF iter   1:    -2.45260519958420   -3.56340e-01   2.33826e-03 ADIIS/DIIS
-   @RHF iter   2:    -2.45932664689186   -6.72145e-03   1.48611e-03 ADIIS/DIIS
-   @RHF iter   3:    -2.46315883259421   -3.83219e-03   1.85201e-04 ADIIS/DIIS
-   @RHF iter   4:    -2.46316832114361   -9.48855e-06   1.41836e-04 ADIIS/DIIS
+   @RHF iter   1:    -2.45260519958420   -3.56340e-01   2.33826e-03 DIIS/ADIIS
+   @RHF iter   2:    -2.45932664689186   -6.72145e-03   1.48611e-03 DIIS/ADIIS
+   @RHF iter   3:    -2.46315883259421   -3.83219e-03   1.85201e-04 DIIS/ADIIS
+   @RHF iter   4:    -2.46316832114361   -9.48855e-06   1.41836e-04 DIIS/ADIIS
    @RHF iter   5:    -2.46317333898872   -5.01785e-06   1.89477e-05 DIIS
    @RHF iter   6:    -2.46317387438564   -5.35397e-07   3.14141e-06 DIIS
    @RHF iter   7:    -2.46317388882039   -1.44347e-08   7.72474e-07 DIIS
@@ -334,19 +334,19 @@ Properties computed using the SCF density matrix
 
  ------------------------------------------------------------------------------------
 
-*** tstop() called on constlike at Fri Dec 11 20:20:07 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:54 2026
 Module time:
 	user time   =       0.24 seconds =       0.00 minutes
-	system time =       0.04 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	system time =       0.05 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
 Total time:
 	user time   =       0.24 seconds =       0.00 minutes
-	system time =       0.04 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	system time =       0.05 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h6_asym.npy> to </tmp/output.h6_asym.39899.180.npy> for internal processing
+ Copying restart file <h6_asym.npy> to </tmp/output.h6_asym.78218.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -355,7 +355,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -999,7 +999,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-6 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h6_asym.39899.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h6_asym.78218.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -1330,19 +1330,19 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:07 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:54 2026
 Module time:
 	user time   =       0.06 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.32 seconds =       0.01 minutes
+	user time   =       0.33 seconds =       0.01 minutes
 	system time =       0.05 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h6_asym.npy> to </tmp/output.h6_asym.39899.180.npy> for internal processing
+ Copying restart file <h6_asym.npy> to </tmp/output.h6_asym.78218.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -1351,7 +1351,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -1995,7 +1995,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-6 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h6_asym.39899.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h6_asym.78218.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -2328,15 +2328,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:07 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:54 2026
 Module time:
 	user time   =       0.06 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.40 seconds =       0.01 minutes
-	system time =       0.05 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	user time   =       0.41 seconds =       0.01 minutes
+	system time =       0.06 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
     H6 2S=0: dressed SI energies..........................................................PASSED
     H6 2S=2: dressed SI energies..........................................................PASSED
     H6 2S=4: dressed SI energies..........................................................PASSED
@@ -2355,7 +2355,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -2467,8 +2467,8 @@ Scratch directory: /tmp/
                         Total Energy        Delta E     RMS |[F,P]|
 
    @RHF iter SAD:    -0.76589188248177   -7.65892e-01   0.00000e+00 
-   @RHF iter   1:    -1.01598064771422   -2.50089e-01   5.19463e-03 ADIIS/DIIS
-   @RHF iter   2:    -1.01631677975130   -3.36132e-04   8.34137e-04 ADIIS/DIIS
+   @RHF iter   1:    -1.01598064771422   -2.50089e-01   5.19463e-03 DIIS/ADIIS
+   @RHF iter   2:    -1.01631677975130   -3.36132e-04   8.34137e-04 DIIS/ADIIS
    @RHF iter   3:    -1.01632566868859   -8.88894e-06   3.34209e-06 DIIS
    @RHF iter   4:    -1.01632566883127   -1.42680e-10   4.97469e-10 DIIS
    @RHF iter   5:    -1.01632566883127   -4.44089e-16   4.90925e-14 DIIS
@@ -2525,19 +2525,19 @@ Properties computed using the SCF density matrix
 
  ------------------------------------------------------------------------------------
 
-*** tstop() called on constlike at Fri Dec 11 20:20:07 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:54 2026
 Module time:
-	user time   =       0.04 seconds =       0.00 minutes
+	user time   =       0.03 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.46 seconds =       0.01 minutes
-	system time =       0.05 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	user time   =       0.47 seconds =       0.01 minutes
+	system time =       0.06 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h2.npy> to </tmp/output.h2.39899.180.npy> for internal processing
+ Copying restart file <h2.npy> to </tmp/output.h2.78218.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -2546,7 +2546,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -2735,7 +2735,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-2 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h2.39899.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h2.78218.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -2948,19 +2948,19 @@ Computation Completed
       Primary references of the REKS/SSR methods used in this run and, under Analysis, of the analysis
       methods whose tables were printed (ACS style).
 
-*** tstop() called on constlike at Fri Dec 11 20:20:07 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:54 2026
 Module time:
 	user time   =       0.03 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.51 seconds =       0.01 minutes
-	system time =       0.05 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	user time   =       0.52 seconds =       0.01 minutes
+	system time =       0.06 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h2.npy> to </tmp/output.h2.39899.180.npy> for internal processing
+ Copying restart file <h2.npy> to </tmp/output.h2.78218.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -2969,7 +2969,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -3158,7 +3158,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-2 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h2.39899.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h2.78218.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -3372,21 +3372,21 @@ Computation Completed
       Primary references of the REKS/SSR methods used in this run and, under Analysis, of the analysis
       methods whose tables were printed (ACS style).
 
-*** tstop() called on constlike at Fri Dec 11 20:20:07 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:54 2026
 Module time:
-	user time   =       0.03 seconds =       0.00 minutes
+	user time   =       0.02 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
 	user time   =       0.56 seconds =       0.01 minutes
-	system time =       0.05 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	system time =       0.06 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
     H2 2S=0: dH on == off bit-equal.......................................................PASSED
     H2 2S=2: dH on == off bit-equal.......................................................PASSED
-    H2: SSR HAMILTONIAN exported..........................................................PASSED
-    H2: no SSR DRESSING...................................................................PASSED
+    H2: SSR CONFIGURATION HAMILTONIAN exported............................................PASSED
+    H2: no SSR CONFIGURATION DRESSING.....................................................PASSED
 
-    Psi4 stopped on: Friday, 11 December 2026 08:20PM
-    Psi4 wall time for execution: 0:00:00.63
+    Psi4 stopped on: Saturday, 12 December 2026 01:59AM
+    Psi4 wall time for execution: 0:00:00.67
 
 *** Psi4 exiting successfully. Buy a developer a beer!

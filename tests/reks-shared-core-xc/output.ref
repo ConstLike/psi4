@@ -1,9 +1,9 @@
 
     -----------------------------------------------------------------------
           Psi4: An Open-Source Ab Initio Electronic Structure Package
-                               Psi4 1.12a1.dev712 
+                               Psi4 1.12a1.dev724 
 
-                         Git: Rev {kk/reks.v42} 3b36757 dirty
+                         Git: Rev {kk/reks.v42} b9bba3d 
 
 
     D. G. A. Smith, L. A. Burns, A. C. Simmonett, R. M. Parrish,
@@ -32,9 +32,9 @@
     -----------------------------------------------------------------------
 
 
-    Psi4 started on: Friday, 11 December 2026 08:20PM
+    Psi4 started on: Saturday, 12 December 2026 01:59AM
 
-    Process ID: 39849
+    Process ID: 78166
     Host:       constlike
     PSIDATADIR: /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4
     Memory:     500.0 MiB
@@ -97,8 +97,8 @@ for func in ("blyp", "svwn"):
                  "si_reks_configs": [[0, 1, 2]], "si_reks_grad": [[0]]})
     g, wfn = gradient(func, molecule=c2h4_ar, return_wfn=True)
     g = np.asarray(g)
-    compare_integers(16, int(np.asarray(wfn.array_variable("REKS NCORE"))[0, 0]), f"{func}: 16 core orbitals")  #TEST
-    compare_values(ref[func][0], np.asarray(wfn.array_variable("SSR ENERGIES K=0")).ravel()[0], 8,  #TEST
+    compare_integers(16, int(wfn.variable("REKS INACTIVE ORBITALS")), f"{func}: 16 core orbitals")  #TEST
+    compare_values(ref[func][0], np.asarray(wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)")).ravel()[0], 8,  #TEST
                    f"{func}: SSR S0 energy")                                                #TEST
     compare_values(np.array(ref[func][1]), g, 7, f"{func}: SSR S0 gradient")               #TEST
     compare_values(np.zeros(3), g.sum(axis=0), 10, f"{func}: translational sum rule")      #TEST
@@ -115,7 +115,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:02 2026
+*** at Sat Dec 12 01:59:49 2026
 
    => Loading Basis Set <=
 
@@ -598,8 +598,8 @@ gradient() will perform analytic gradient computation.
          7     1.900e-06     1.900e-06        1       0.13
          8     2.419e-07     2.419e-07        1       0.15
          9     4.943e-08     4.943e-08        1       0.17
-        10     1.349e-08     1.349e-08        1       0.18
-        11     2.497e-09     2.497e-09        1       0.20
+        10     1.349e-08     1.349e-08        1       0.19
+        11     2.497e-09     2.497e-09        1       0.21
         12     2.493e-10     2.493e-10        0       0.22
       ----------------------------------------------------
       Z-vectors converged in 12 iterations.
@@ -615,7 +615,7 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:03 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:50 2026
 Module time:
 	user time   =       0.94 seconds =       0.02 minutes
 	system time =       0.03 seconds =       0.00 minutes
@@ -626,7 +626,7 @@ Total time:
 	total time  =          1 seconds =       0.02 minutes
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:03 2026
+*** at Sat Dec 12 01:59:50 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -679,15 +679,15 @@ Total time:
 
       Returned gradient of S0 (cassette 0).
 
-*** tstop() called on constlike at Fri Dec 11 20:20:03 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:51 2026
 Module time:
 	user time   =       0.28 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
 Total time:
 	user time   =       1.22 seconds =       0.02 minutes
 	system time =       0.03 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          2 seconds =       0.03 minutes
     blyp: 16 core orbitals................................................................PASSED
     blyp: SSR S0 energy...................................................................PASSED
     blyp: SSR S0 gradient.................................................................PASSED
@@ -704,7 +704,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:03 2026
+*** at Sat Dec 12 01:59:51 2026
 
    => Loading Basis Set <=
 
@@ -1203,18 +1203,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:04 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:51 2026
 Module time:
-	user time   =       0.59 seconds =       0.01 minutes
+	user time   =       0.60 seconds =       0.01 minutes
 	system time =       0.01 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
 Total time:
 	user time   =       1.84 seconds =       0.03 minutes
 	system time =       0.04 seconds =       0.00 minutes
 	total time  =          2 seconds =       0.03 minutes
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:04 2026
+*** at Sat Dec 12 01:59:51 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -1267,21 +1267,21 @@ Total time:
 
       Returned gradient of S0 (cassette 0).
 
-*** tstop() called on constlike at Fri Dec 11 20:20:04 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:52 2026
 Module time:
 	user time   =       0.26 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
 Total time:
 	user time   =       2.10 seconds =       0.03 minutes
 	system time =       0.04 seconds =       0.00 minutes
-	total time  =          2 seconds =       0.03 minutes
+	total time  =          3 seconds =       0.05 minutes
     svwn: 16 core orbitals................................................................PASSED
     svwn: SSR S0 energy...................................................................PASSED
     svwn: SSR S0 gradient.................................................................PASSED
     svwn: translational sum rule..........................................................PASSED
 
-    Psi4 stopped on: Friday, 11 December 2026 08:20PM
+    Psi4 stopped on: Saturday, 12 December 2026 01:59AM
     Psi4 wall time for execution: 0:00:02.17
 
 *** Psi4 exiting successfully. Buy a developer a beer!

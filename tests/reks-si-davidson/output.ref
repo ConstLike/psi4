@@ -1,9 +1,9 @@
 
     -----------------------------------------------------------------------
           Psi4: An Open-Source Ab Initio Electronic Structure Package
-                               Psi4 1.12a1.dev712 
+                               Psi4 1.12a1.dev724 
 
-                         Git: Rev {kk/reks.v42} 3b36757 dirty
+                         Git: Rev {kk/reks.v42} b9bba3d 
 
 
     D. G. A. Smith, L. A. Burns, A. C. Simmonett, R. M. Parrish,
@@ -32,9 +32,9 @@
     -----------------------------------------------------------------------
 
 
-    Psi4 started on: Friday, 11 December 2026 08:20PM
+    Psi4 started on: Saturday, 12 December 2026 01:59AM
 
-    Process ID: 39910
+    Process ID: 78230
     Host:       constlike
     PSIDATADIR: /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4
     Memory:     500.0 MiB
@@ -59,7 +59,7 @@ BOHR = 0.52917721067
 Z_H6 = np.array([(i - 2.5) * 2.0 for i in range(6)]) / BOHR
 SA66 = {"sa_reks_configs": ["PPS1", "OSS1", "OSS2", "OSS3"], "sa_reks_extra": [[1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0]]}
 SI66 = {"si_reks_2spin": [0, 2], "si_reks_configs": [[["full"]], [["full"]]],
-        "si_reks_store_states": [3, 3], "si_reks_print_states": 3, "si_reks_analysis": []}
+        "si_reks_store_states": [3, 3], "si_reks_report_states": 3, "si_reks_analysis": []}
 
 
 def seed(name):
@@ -90,8 +90,7 @@ def reks(solver, options, grad=False):
 
 
 def roots(wfn, K):
-    names = [n for n in wfn.array_variables() if n.endswith(f"SSR ENERGIES K={K}")]
-    return np.asarray(wfn.array_variable(names[0])).ravel()
+    return np.asarray(wfn.array_variable(f"SSR TOTAL ENERGIES (IN CASSETTE {K})")).ravel()
 
 
 # Direct reference and Davidson in the same run; both from the same hot seed.
@@ -115,7 +114,7 @@ compare_values(roots(w_dir, 0)[:len(E_grow)], E_grow, 1.0e-10, "edge cluster: gr
 
 # -1 on a Davidson cassette = the 50 lowest roots.
 _, w_all = reks("davidson", {"si_reks_store_states": [-1, -1]})
-compare_integers(50, int(w_all.variable("SSR STORED STATES K=0")), "store -1 on Davidson: 50 lowest roots")  #TEST
+compare_integers(50, int(w_all.variable("SSR STORED STATES (IN CASSETTE 0)")), "store -1 on Davidson: 50 lowest roots")  #TEST
 compare_values(roots(w_dir, 0)[:50], roots(w_all, 0)[:50], 1.0e-10, "store -1 on Davidson: roots = direct roots")  #TEST
 --------------------------------------------------------------------------
   Threads set to 1 by Python driver.
@@ -131,7 +130,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:55 2026
 
    => Loading Basis Set <=
 
@@ -651,7 +650,7 @@ gradient() will perform analytic gradient computation.
     Keyword: BASIS
     atoms 1-6 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h6_chain.39910.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h6_chain.78230.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -689,10 +688,9 @@ gradient() will perform analytic gradient computation.
 
   SCF Guess: REKS orbitals restored from previous computation.
 
-      Warning: saved FON set m has 3 columns, the active space 6 geminals; FON set m starts from 1.0.
-
       FON sets restored from the saved wavefunction:
-      n0: n0_a = 1.999793, n0_b = 1.993922, n0_c = 1.684850.
+      n0: n0_a = 1.999634, n0_b = 1.972469, n0_c = 1.690806;
+      m0: m0_a = 2.000000, m0_a = 2.000000, m0_b = 2.000000, m0_b = 2.000000, m0_c = 2.000000, m0_c = 2.000000.
 
    -------------------------
     Irrep   Nso     Nmo    
@@ -710,22 +708,8 @@ gradient() will perform analytic gradient computation.
 
                         Total Energy        Delta E       |g|_F/nmo
 
-   @REKS iter   1:    -2.63179049717670   -2.63179e+00   1.26293e-02 SHIFT
-   @REKS iter   2:    -2.63379259070888   -2.00209e-03   9.20505e-03 SHIFT
-   @REKS iter   3:    -2.63481072266281   -1.01813e-03   6.78510e-03 ORB-GVB-DIIS
-   @REKS iter   4:    -2.63617304749314   -1.36232e-03   1.38980e-03 ORB-GVB-DIIS
-   @REKS iter   5:    -2.63631855796636   -1.45510e-04   3.03241e-04 ORB-GVB-DIIS
-   @REKS iter   6:    -2.63633307434405   -1.45164e-05   1.62597e-04 ORB-GVB-DIIS
-   @REKS iter   7:    -2.63634475837233   -1.16840e-05   1.10095e-04 ORB-GVB-DIIS
-   @REKS iter   8:    -2.63635033914887   -5.58078e-06   2.98934e-05 ORB-GVB-DIIS
-   @REKS iter   9:    -2.63635166323093   -1.32408e-06   2.36438e-05 ORB-GVB-DIIS
-   @REKS iter  10:    -2.63635175271245   -8.94815e-08   6.78877e-06 ORB-GVB-DIIS
-   @REKS iter  11:    -2.63635175509508   -2.38263e-09   8.41379e-07 ORB-GVB-DIIS
-   @REKS iter  12:    -2.63635175516667   -7.15916e-11   1.87526e-07 ORB-GVB-DIIS
-   @REKS iter  13:    -2.63635175516928   -2.60325e-12   1.15738e-08 ORB-GVB-DIIS
-   @REKS iter  14:    -2.63635175516930   -1.90958e-14   1.15266e-09 ORB-GVB-DIIS
-   @REKS iter  15:    -2.63635175516930    0.00000e+00   9.68272e-11 ORB-GVB-DIIS
-   @REKS iter  16:    -2.63635175516930    1.33227e-15   1.71017e-11 ORB-GVB-DIIS
+   @REKS iter   1:    -2.63635175516930   -2.63635e+00   1.71015e-11 SHIFT
+   @REKS iter   2:    -2.63635175516929    1.77636e-15   1.25853e-11 SHIFT
 
   Energy and wave function converged.
 
@@ -748,27 +732,27 @@ gradient() will perform analytic gradient computation.
 
       Virtual (6):
 
-         7A      1.000084     8A      1.003697     9A      1.013644
-        10A      1.021949    11A      1.065742    12A      1.196158
+         7A      1.000083     8A      1.003695     9A      1.013645
+        10A      1.021948    11A      1.065744    12A      1.196158
 
-  @REKS Final Energy:    -2.63635175516930
+  @REKS Final Energy:    -2.63635175516929
 
    => Energetics <=
 
     Nuclear Repulsion Energy =              2.3019208664145547
-    One-Electron Energy =                  -7.6651134845584554
-    Two-Electron Energy =                   2.7268408629746066
-    Total Energy =                         -2.6363517551692937
+    One-Electron Energy =                  -7.6651134845589119
+    Two-Electron Energy =                   2.7268408629750618
+    Total Energy =                         -2.6363517551692950
 
    => SA-REKS energy decomposition <=
 
       Config          SA weight       E(config) [Eh]  w_SA * E(config) [Eh]
       ---------------------------------------------------------------------
       PPS1             0.200000      -2.774933803083        -0.554986760617
-      OSS1             0.200000      -2.420110914107        -0.484022182821
-      OSS2             0.200000      -2.467716193011        -0.493543238602
-      OSS3             0.200000      -2.608288220856        -0.521657644171
-      |a,b,c,d,e,f|    0.200000      -2.910709644788        -0.582141928958
+      OSS1             0.200000      -2.420110914106        -0.484022182821
+      OSS2             0.200000      -2.467716193010        -0.493543238602
+      OSS3             0.200000      -2.608288220855        -0.521657644171
+      |a,b,c,d,e,f|    0.200000      -2.910709644792        -0.582141928958
       ---------------------------------------------------------------------
       E[SA-REKS]                                            -2.636351755169
 
@@ -785,9 +769,9 @@ gradient() will perform analytic gradient computation.
 
       Set     Geminals  Iterations   Last change      Residual
       --------------------------------------------------------
-      n             15           2       0.0e+00       2.4e-11
-      m             30           2       0.0e+00       3.2e-10
-      u             18           2       0.0e+00       6.9e-11
+      n             15           2       0.0e+00       1.5e-12
+      m             30           2       0.0e+00       1.5e-09
+      u             18           2       0.0e+00       9.8e-11
       mt1           36           2       0.0e+00       1.5e-09
       ut1           36           2       0.0e+00       9.8e-11
       --------------------------------------------------------
@@ -854,9 +838,9 @@ gradient() will perform analytic gradient computation.
 
       State           E [Eh]  E-E(S0) [eV]   Leading configurations (w_j in %)
       --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-      S0     -3.007153047385         0.000   PPS1(13.9); DOSS6(13.4) 2A(b)->4A(d), 3A(c)->5A(e); PPS3(12.1); DOSS17(10.5) 1A(a)->4A(d), 3A(c)->6A(f); DOSS7(7.7) 1A(a)->5A(e), 2A(b)->6A(f); PPS6(6.7); PPS2(5.8); PPS4(5.7); PPS5(5.7)
-      S1     -2.929705374599         2.107   DOSS10(11.3) 1A(a)->5A(e), 2A(b)->4A(d); DOSS15(10.0) 2A(b)->6A(f), 3A(c)->5A(e); DOSS2(9.5) 1A(a)->6A(f), 3A(c)->4A(d); DES3(6.1) 3A(c),3A(c)->4A(d),4A(d); DES9(5.6) 3A(c),3A(c)->4A(d),4A(d)
-      S2     -2.787148124430         5.987   DOSS3(12.8) 2A(b)->5A(e), 3A(c)->4A(d); DES5(6.8) 2A(b),2A(b)->4A(d),4A(d); DES11(6.7) 2A(b),2A(b)->4A(d),4A(d); OSS_DES17(6.1) 1A(a)->5A(e), 3A(c),3A(c)->4A(d),4A(d); DES9(5.3) 3A(c),3A(c)->4A(d),4A(d); OSS_DES18(5.3) 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d); DES6(5.0) 3A(c),3A(c)->5A(e),5A(e)
+      S0     -3.007153047388         0.000   PPS1(13.9); DOSS6(13.4) 2A(b)->4A(d), 3A(c)->5A(e); PPS3(12.1); DOSS17(10.5) 1A(a)->4A(d), 3A(c)->6A(f); DOSS7(7.7) 1A(a)->5A(e), 2A(b)->6A(f); PPS6(6.7); PPS2(5.8); PPS4(5.7); PPS5(5.7)
+      S1     -2.929705374602         2.107   DOSS10(11.3) 1A(a)->5A(e), 2A(b)->4A(d); DOSS15(10.0) 2A(b)->6A(f), 3A(c)->5A(e); DOSS2(9.5) 1A(a)->6A(f), 3A(c)->4A(d); DES3(6.1) 3A(c),3A(c)->4A(d),4A(d); DES9(5.6) 3A(c),3A(c)->4A(d),4A(d)
+      S2     -2.787148124429         5.987   DOSS3(12.8) 2A(b)->5A(e), 3A(c)->4A(d); DES5(6.8) 2A(b),2A(b)->4A(d),4A(d); DES11(6.7) 2A(b),2A(b)->4A(d),4A(d); OSS_DES17(6.1) 1A(a)->5A(e), 3A(c),3A(c)->4A(d),4A(d); DES9(5.3) 3A(c),3A(c)->4A(d),4A(d); OSS_DES18(5.3) 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d); DES6(5.0) 3A(c),3A(c)->5A(e),5A(e)
       --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
       w_j = c_j (S c)_j = Chirgwin-Coulson weight of configuration j in the state, sum_j w_j = 100 %;
       listed: the 3 largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
@@ -925,10 +909,10 @@ gradient() will perform analytic gradient computation.
 
       State           E [Eh]  E-E(S0) [eV]   Leading configurations (w_j in %)
       -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-      ref    -3.007153047385         0.000   S0 of cassette 0
-      T1     -2.991141754267         0.436   T_PPS3(19.4) 3A(c)->4A(d); T_PPS2(17.2) 2A(b)->5A(e); T_PPS9(16.0) 3A(c)->4A(d); T_PPS1(11.7) 1A(a)->6A(f); T_PPS17(8.9) 2A(b)->5A(e); T_PPS4(5.0) 1A(a)->6A(f)
-      T2     -2.933349516862         2.008   T_PPS16(16.6) 1A(a)->4A(d); T_PPS13(14.7) 1A(a)->4A(d); T_PPS18(13.3) 3A(c)->6A(f); T_PPS12(10.4) 3A(c)->6A(f); T_PPS17(7.7) 2A(b)->5A(e)
-      T3     -2.872403500200         3.667   T_PPS5(19.9) 2A(b)->4A(d); T_PPS11(17.5) 2A(b)->4A(d); T_PPS6(17.4) 3A(c)->5A(e); T_PPS15(15.1) 3A(c)->5A(e); T_PPS7(6.5) 1A(a)->5A(e); T_PPS10(6.4) 1A(a)->5A(e); T_PPS14(6.2) 2A(b)->6A(f); T_PPS8(5.8) 2A(b)->6A(f)
+      ref    -3.007153047388         0.000   S0 of cassette 0
+      T1     -2.991141754271         0.436   T_PPS3(19.4) 3A(c)->4A(d); T_PPS2(17.2) 2A(b)->5A(e); T_PPS9(16.0) 3A(c)->4A(d); T_PPS1(11.7) 1A(a)->6A(f); T_PPS17(8.9) 2A(b)->5A(e); T_PPS4(5.0) 1A(a)->6A(f)
+      T2     -2.933349516866         2.008   T_PPS16(16.6) 1A(a)->4A(d); T_PPS13(14.7) 1A(a)->4A(d); T_PPS18(13.3) 3A(c)->6A(f); T_PPS12(10.4) 3A(c)->6A(f); T_PPS17(7.7) 2A(b)->5A(e)
+      T3     -2.872403500201         3.667   T_PPS5(19.9) 2A(b)->4A(d); T_PPS11(17.5) 2A(b)->4A(d); T_PPS6(17.4) 3A(c)->5A(e); T_PPS15(15.1) 3A(c)->5A(e); T_PPS7(6.5) 1A(a)->5A(e); T_PPS10(6.4) 1A(a)->5A(e); T_PPS14(6.2) 2A(b)->6A(f); T_PPS8(5.8) 2A(b)->6A(f)
       -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
       w_j = c_j (S c)_j = Chirgwin-Coulson weight of configuration j in the state, sum_j w_j = 100 %;
       listed: the 3 largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
@@ -984,12 +968,12 @@ gradient() will perform analytic gradient computation.
 
       State           E [Eh]  E-E(S0) [eV]  E-E(S0) [kcal/mol]  lambda [nm]    f_len   Main configurations (w_j in %)
       --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-      S0     -3.007153047385         0.000                0.00            -        -   PPS1(13.9); DOSS6(13.4) 2A(b)->4A(d), 3A(c)->5A(e); PPS3(12.1)
-      T1     -2.991141754267         0.436               10.05            -        -   T_PPS3(19.4) 3A(c)->4A(d); T_PPS2(17.2) 2A(b)->5A(e); T_PPS9(16.0) 3A(c)->4A(d)
-      T2     -2.933349516862         2.008               46.31            -        -   T_PPS16(16.6) 1A(a)->4A(d); T_PPS13(14.7) 1A(a)->4A(d); T_PPS18(13.3) 3A(c)->6A(f)
-      S1     -2.929705374599         2.107               48.60        588.3  0.00000   DOSS10(11.3) 1A(a)->5A(e), 2A(b)->4A(d); DOSS15(10.0) 2A(b)->6A(f), 3A(c)->5A(e); DOSS2(9.5) 1A(a)->6A(f), 3A(c)->4A(d)
-      T3     -2.872403500200         3.667               84.56            -        -   T_PPS5(19.9) 2A(b)->4A(d); T_PPS11(17.5) 2A(b)->4A(d); T_PPS6(17.4) 3A(c)->5A(e)
-      S2     -2.787148124430         5.987              138.06        207.1  0.00000   DOSS3(12.8) 2A(b)->5A(e), 3A(c)->4A(d); DES5(6.8) 2A(b),2A(b)->4A(d),4A(d); DES11(6.7) 2A(b),2A(b)->4A(d),4A(d)
+      S0     -3.007153047388         0.000                0.00            -        -   PPS1(13.9); DOSS6(13.4) 2A(b)->4A(d), 3A(c)->5A(e); PPS3(12.1)
+      T1     -2.991141754271         0.436               10.05            -        -   T_PPS3(19.4) 3A(c)->4A(d); T_PPS2(17.2) 2A(b)->5A(e); T_PPS9(16.0) 3A(c)->4A(d)
+      T2     -2.933349516866         2.008               46.31            -        -   T_PPS16(16.6) 1A(a)->4A(d); T_PPS13(14.7) 1A(a)->4A(d); T_PPS18(13.3) 3A(c)->6A(f)
+      S1     -2.929705374602         2.107               48.60        588.3  0.00000   DOSS10(11.3) 1A(a)->5A(e), 2A(b)->4A(d); DOSS15(10.0) 2A(b)->6A(f), 3A(c)->5A(e); DOSS2(9.5) 1A(a)->6A(f), 3A(c)->4A(d)
+      T3     -2.872403500201         3.667               84.56            -        -   T_PPS5(19.9) 2A(b)->4A(d); T_PPS11(17.5) 2A(b)->4A(d); T_PPS6(17.4) 3A(c)->5A(e)
+      S2     -2.787148124429         5.987              138.06        207.1  0.00000   DOSS3(12.8) 2A(b)->5A(e), 3A(c)->4A(d); DES5(6.8) 2A(b),2A(b)->4A(d),4A(d); DES11(6.7) 2A(b),2A(b)->4A(d),4A(d)
       --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
       Printed states of the first cassette of each spin multiplicity, ordered by energy.
       lambda, f_len: - for a spin multiplicity other than S0's (no spin-orbit coupling).
@@ -999,7 +983,7 @@ gradient() will perform analytic gradient computation.
 
       Spins  Low-spin state   High-spin state    E(low spin) [Eh]   E(high spin) [Eh]    Gap [eV]        J [Eh]   J [cm^-1]  Lowering(lo) [eV]  Lowering(hi) [eV]
       -----------------------------------------------------------------------------------------------------------------------------------------------------------
-      S/T    S0 (cassette 0)  T1 (cassette 1)     -3.007153047385     -2.991141754267       0.436     -0.008006    -1757.04              6.319              6.790
+      S/T    S0 (cassette 0)  T1 (cassette 1)     -3.007153047388     -2.991141754271       0.436     -0.008006    -1757.04              6.319              6.790
       -----------------------------------------------------------------------------------------------------------------------------------------------------------
       Spins = the two spin multiplicities compared (S, D, T, Qa, Q, Sx, Sp by 2S = 0..6). Low-/high-spin state = lowest state of each multiplicity over all cassettes.
       Gap = E(high spin) - E(low spin). Lowering(lo/hi) = SI lowering of that state, min_i H_ii - E.
@@ -1016,20 +1000,20 @@ gradient() will perform analytic gradient computation.
 
       Iter      Mean |R|       Max |R|   Remain   Time [s]
       ----------------------------------------------------
-         1     8.009e-02     8.009e-02        1       0.00
+         1     8.008e-02     8.008e-02        1       0.00
          2     2.933e-02     2.933e-02        1       0.00
          3     1.552e-02     1.552e-02        1       0.00
-         4     3.698e-03     3.698e-03        1       0.00
-         5     4.931e-04     4.931e-04        1       0.00
+         4     3.696e-03     3.696e-03        1       0.00
+         5     4.933e-04     4.933e-04        1       0.00
          6     1.925e-04     1.925e-04        1       0.00
-         7     5.456e-05     5.456e-05        1       0.00
+         7     5.452e-05     5.452e-05        1       0.00
          8     1.197e-05     1.197e-05        1       0.00
-         9     1.515e-06     1.515e-06        1       0.00
-        10     1.479e-07     1.479e-07        1       0.00
-        11     1.324e-08     1.324e-08        1       0.00
-        12     7.206e-09     7.206e-09        1       0.00
-        13     1.696e-09     1.696e-09        1       0.00
-        14     1.451e-10     1.451e-10        0       0.00
+         9     1.514e-06     1.514e-06        1       0.00
+        10     1.489e-07     1.489e-07        1       0.00
+        11     1.329e-08     1.329e-08        1       0.00
+        12     7.404e-09     7.404e-09        1       0.00
+        13     1.694e-09     1.694e-09        1       0.00
+        14     1.489e-10     1.489e-10        0       0.00
       ----------------------------------------------------
       Z-vectors converged in 14 iterations.
 
@@ -1037,25 +1021,25 @@ gradient() will perform analytic gradient computation.
 
       State     Cassette    E error [eV]
       ----------------------------------
-      S1               0       -5.82e-12
+      S1               0       -8.84e-11
       ----------------------------------
       E error = E - E(stationary SA-REKS orbitals) = -Z.g to first order; Z: CP-REKS solution of the state,
-      g: SA-REKS orbital gradient at the returned orbitals, |g|_F/nmo = 1.7e-11.
+      g: SA-REKS orbital gradient at the returned orbitals, |g|_F/nmo = 1.3e-11.
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:07 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:55 2026
 Module time:
-	user time   =       0.08 seconds =       0.00 minutes
+	user time   =       0.07 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.08 seconds =       0.00 minutes
+	user time   =       0.07 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:55 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -1077,19 +1061,19 @@ Total time:
 
   ==> Gradient of S1, cassette 0 <==
 
-      E = -2.929705374599 Eh
+      E = -2.929705374602 Eh
 
       Gradient dE/dR of S1 (cassette 0) [Eh/a0]
       Atom                  X                  Y                  Z
       -------------------------------------------------------------
       H1       0.000000000000     0.000000000000    -0.023228489651
       H2       0.000000000000     0.000000000000     0.046665619234
-      H3       0.000000000000     0.000000000000    -0.034040710623
-      H4       0.000000000000     0.000000000000     0.034040710624
-      H5       0.000000000000     0.000000000000    -0.046665619280
-      H6       0.000000000000     0.000000000000     0.023228489696
+      H3       0.000000000000     0.000000000000    -0.034040710621
+      H4       0.000000000000     0.000000000000     0.034040710622
+      H5       0.000000000000     0.000000000000    -0.046665619281
+      H6       0.000000000000     0.000000000000     0.023228489697
       -------------------------------------------------------------
-      max |g| = 4.667e-02 Eh/a0   rms |g| = 2.075e-02 Eh/a0   |sum over atoms| = 7.2e-16 Eh/a0
+      max |g| = 4.667e-02 Eh/a0   rms |g| = 2.075e-02 Eh/a0   |sum over atoms| = 1.7e-15 Eh/a0
       g = dE/dR of the state per atom (Eh/a0); force = -g.
 
   ==> Returned gradient <==
@@ -1099,20 +1083,20 @@ Total time:
     ------   -----------------  -----------------  -----------------
        1        0.000000000000     0.000000000000    -0.023228489651
        2        0.000000000000     0.000000000000     0.046665619234
-       3        0.000000000000     0.000000000000    -0.034040710623
-       4        0.000000000000     0.000000000000     0.034040710624
-       5        0.000000000000     0.000000000000    -0.046665619280
-       6        0.000000000000     0.000000000000     0.023228489696
+       3        0.000000000000     0.000000000000    -0.034040710621
+       4        0.000000000000     0.000000000000     0.034040710622
+       5        0.000000000000     0.000000000000    -0.046665619281
+       6        0.000000000000     0.000000000000     0.023228489697
 
       Returned gradient of S1 (cassette 0).
 
-*** tstop() called on constlike at Fri Dec 11 20:20:07 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:55 2026
 Module time:
 	user time   =       0.02 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.10 seconds =       0.00 minutes
+	user time   =       0.09 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
   Threads set to 1 by Python driver.
@@ -1128,7 +1112,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:55 2026
 
    => Loading Basis Set <=
 
@@ -1648,7 +1632,7 @@ gradient() will perform analytic gradient computation.
     Keyword: BASIS
     atoms 1-6 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h6_chain.39910.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h6_chain.78230.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -1686,10 +1670,9 @@ gradient() will perform analytic gradient computation.
 
   SCF Guess: REKS orbitals restored from previous computation.
 
-      Warning: saved FON set m has 3 columns, the active space 6 geminals; FON set m starts from 1.0.
-
       FON sets restored from the saved wavefunction:
-      n0: n0_a = 1.999793, n0_b = 1.993922, n0_c = 1.684850.
+      n0: n0_a = 1.999634, n0_b = 1.972469, n0_c = 1.690806;
+      m0: m0_a = 2.000000, m0_a = 2.000000, m0_b = 2.000000, m0_b = 2.000000, m0_c = 2.000000, m0_c = 2.000000.
 
    -------------------------
     Irrep   Nso     Nmo    
@@ -1707,22 +1690,8 @@ gradient() will perform analytic gradient computation.
 
                         Total Energy        Delta E       |g|_F/nmo
 
-   @REKS iter   1:    -2.63179049717670   -2.63179e+00   1.26293e-02 SHIFT
-   @REKS iter   2:    -2.63379259070888   -2.00209e-03   9.20505e-03 SHIFT
-   @REKS iter   3:    -2.63481072266281   -1.01813e-03   6.78510e-03 ORB-GVB-DIIS
-   @REKS iter   4:    -2.63617304749314   -1.36232e-03   1.38980e-03 ORB-GVB-DIIS
-   @REKS iter   5:    -2.63631855796636   -1.45510e-04   3.03241e-04 ORB-GVB-DIIS
-   @REKS iter   6:    -2.63633307434405   -1.45164e-05   1.62597e-04 ORB-GVB-DIIS
-   @REKS iter   7:    -2.63634475837233   -1.16840e-05   1.10095e-04 ORB-GVB-DIIS
-   @REKS iter   8:    -2.63635033914887   -5.58078e-06   2.98934e-05 ORB-GVB-DIIS
-   @REKS iter   9:    -2.63635166323093   -1.32408e-06   2.36438e-05 ORB-GVB-DIIS
-   @REKS iter  10:    -2.63635175271245   -8.94815e-08   6.78877e-06 ORB-GVB-DIIS
-   @REKS iter  11:    -2.63635175509508   -2.38263e-09   8.41379e-07 ORB-GVB-DIIS
-   @REKS iter  12:    -2.63635175516667   -7.15916e-11   1.87526e-07 ORB-GVB-DIIS
-   @REKS iter  13:    -2.63635175516928   -2.60325e-12   1.15738e-08 ORB-GVB-DIIS
-   @REKS iter  14:    -2.63635175516930   -1.90958e-14   1.15266e-09 ORB-GVB-DIIS
-   @REKS iter  15:    -2.63635175516930    0.00000e+00   9.68272e-11 ORB-GVB-DIIS
-   @REKS iter  16:    -2.63635175516930    1.33227e-15   1.71017e-11 ORB-GVB-DIIS
+   @REKS iter   1:    -2.63635175516930   -2.63635e+00   1.71015e-11 SHIFT
+   @REKS iter   2:    -2.63635175516929    1.77636e-15   1.25853e-11 SHIFT
 
   Energy and wave function converged.
 
@@ -1745,27 +1714,27 @@ gradient() will perform analytic gradient computation.
 
       Virtual (6):
 
-         7A      1.000084     8A      1.003697     9A      1.013644
-        10A      1.021949    11A      1.065742    12A      1.196158
+         7A      1.000083     8A      1.003695     9A      1.013645
+        10A      1.021948    11A      1.065744    12A      1.196158
 
-  @REKS Final Energy:    -2.63635175516930
+  @REKS Final Energy:    -2.63635175516929
 
    => Energetics <=
 
     Nuclear Repulsion Energy =              2.3019208664145547
-    One-Electron Energy =                  -7.6651134845584554
-    Two-Electron Energy =                   2.7268408629746066
-    Total Energy =                         -2.6363517551692937
+    One-Electron Energy =                  -7.6651134845589119
+    Two-Electron Energy =                   2.7268408629750618
+    Total Energy =                         -2.6363517551692950
 
    => SA-REKS energy decomposition <=
 
       Config          SA weight       E(config) [Eh]  w_SA * E(config) [Eh]
       ---------------------------------------------------------------------
       PPS1             0.200000      -2.774933803083        -0.554986760617
-      OSS1             0.200000      -2.420110914107        -0.484022182821
-      OSS2             0.200000      -2.467716193011        -0.493543238602
-      OSS3             0.200000      -2.608288220856        -0.521657644171
-      |a,b,c,d,e,f|    0.200000      -2.910709644788        -0.582141928958
+      OSS1             0.200000      -2.420110914106        -0.484022182821
+      OSS2             0.200000      -2.467716193010        -0.493543238602
+      OSS3             0.200000      -2.608288220855        -0.521657644171
+      |a,b,c,d,e,f|    0.200000      -2.910709644792        -0.582141928958
       ---------------------------------------------------------------------
       E[SA-REKS]                                            -2.636351755169
 
@@ -1782,9 +1751,9 @@ gradient() will perform analytic gradient computation.
 
       Set     Geminals  Iterations   Last change      Residual
       --------------------------------------------------------
-      n             15           2       0.0e+00       2.4e-11
-      m             30           2       0.0e+00       3.2e-10
-      u             18           2       0.0e+00       6.9e-11
+      n             15           2       0.0e+00       1.5e-12
+      m             30           2       0.0e+00       1.5e-09
+      u             18           2       0.0e+00       9.8e-11
       mt1           36           2       0.0e+00       1.5e-09
       ut1           36           2       0.0e+00       9.8e-11
       --------------------------------------------------------
@@ -1841,7 +1810,7 @@ gradient() will perform analytic gradient computation.
 
       Iter      Mean |R|       Max |R|   Remain   Applications   Time [s]
       -------------------------------------------------------------------
-         1     7.899e-16     1.048e-15        0              8       0.00
+         1     6.424e-16     9.245e-16        0              8       0.00
       -------------------------------------------------------------------
       7 roots converged in 1 iterations, 22 operator applications.
 
@@ -1852,7 +1821,7 @@ gradient() will perform analytic gradient computation.
 
       Iter      Mean |R|       Max |R|   Remain   Applications   Time [s]
       -------------------------------------------------------------------
-         1     6.080e-16     8.084e-16        0              8       0.00
+         1     5.778e-16     6.417e-16        0              8       0.00
       -------------------------------------------------------------------
       7 roots converged in 1 iterations, 22 operator applications.
 
@@ -1873,9 +1842,9 @@ gradient() will perform analytic gradient computation.
 
       State           E [Eh]  E-E(S0) [eV]   Leading configurations (w_j in %)
       --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-      S0     -3.007153047385         0.000   PPS1(13.9); DOSS6(13.4) 2A(b)->4A(d), 3A(c)->5A(e); PPS3(12.1); DOSS17(10.5) 1A(a)->4A(d), 3A(c)->6A(f); DOSS7(7.7) 1A(a)->5A(e), 2A(b)->6A(f); PPS6(6.7); PPS2(5.8); PPS4(5.7); PPS5(5.7)
-      S1     -2.929705374599         2.107   DOSS10(11.3) 1A(a)->5A(e), 2A(b)->4A(d); DOSS15(10.0) 2A(b)->6A(f), 3A(c)->5A(e); DOSS2(9.5) 1A(a)->6A(f), 3A(c)->4A(d); DES3(6.1) 3A(c),3A(c)->4A(d),4A(d); DES9(5.6) 3A(c),3A(c)->4A(d),4A(d)
-      S2     -2.787148124430         5.987   DOSS3(12.8) 2A(b)->5A(e), 3A(c)->4A(d); DES5(6.8) 2A(b),2A(b)->4A(d),4A(d); DES11(6.7) 2A(b),2A(b)->4A(d),4A(d); OSS_DES17(6.1) 1A(a)->5A(e), 3A(c),3A(c)->4A(d),4A(d); DES9(5.3) 3A(c),3A(c)->4A(d),4A(d); OSS_DES18(5.3) 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d); DES6(5.0) 3A(c),3A(c)->5A(e),5A(e)
+      S0     -3.007153047388         0.000   PPS1(13.9); DOSS6(13.4) 2A(b)->4A(d), 3A(c)->5A(e); PPS3(12.1); DOSS17(10.5) 1A(a)->4A(d), 3A(c)->6A(f); DOSS7(7.7) 1A(a)->5A(e), 2A(b)->6A(f); PPS6(6.7); PPS2(5.8); PPS4(5.7); PPS5(5.7)
+      S1     -2.929705374602         2.107   DOSS10(11.3) 1A(a)->5A(e), 2A(b)->4A(d); DOSS15(10.0) 2A(b)->6A(f), 3A(c)->5A(e); DOSS2(9.5) 1A(a)->6A(f), 3A(c)->4A(d); DES3(6.1) 3A(c),3A(c)->4A(d),4A(d); DES9(5.6) 3A(c),3A(c)->4A(d),4A(d)
+      S2     -2.787148124429         5.987   DOSS3(12.8) 2A(b)->5A(e), 3A(c)->4A(d); DES5(6.8) 2A(b),2A(b)->4A(d),4A(d); DES11(6.7) 2A(b),2A(b)->4A(d),4A(d); OSS_DES17(6.1) 1A(a)->5A(e), 3A(c),3A(c)->4A(d),4A(d); DES9(5.3) 3A(c),3A(c)->4A(d),4A(d); OSS_DES18(5.3) 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d); DES6(5.0) 3A(c),3A(c)->5A(e),5A(e)
       --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
       w_j = c_j (S c)_j = Chirgwin-Coulson weight of configuration j in the state, sum_j w_j = 100 %;
       listed: the 3 largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
@@ -1944,10 +1913,10 @@ gradient() will perform analytic gradient computation.
 
       State           E [Eh]  E-E(S0) [eV]   Leading configurations (w_j in %)
       -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-      ref    -3.007153047385         0.000   S0 of cassette 0
-      T1     -2.991141754267         0.436   T_PPS3(19.4) 3A(c)->4A(d); T_PPS2(17.2) 2A(b)->5A(e); T_PPS9(16.0) 3A(c)->4A(d); T_PPS1(11.7) 1A(a)->6A(f); T_PPS17(8.9) 2A(b)->5A(e); T_PPS4(5.0) 1A(a)->6A(f)
-      T2     -2.933349516862         2.008   T_PPS16(16.6) 1A(a)->4A(d); T_PPS13(14.7) 1A(a)->4A(d); T_PPS18(13.3) 3A(c)->6A(f); T_PPS12(10.4) 3A(c)->6A(f); T_PPS17(7.7) 2A(b)->5A(e)
-      T3     -2.872403500200         3.667   T_PPS5(19.9) 2A(b)->4A(d); T_PPS11(17.5) 2A(b)->4A(d); T_PPS6(17.4) 3A(c)->5A(e); T_PPS15(15.1) 3A(c)->5A(e); T_PPS7(6.5) 1A(a)->5A(e); T_PPS10(6.4) 1A(a)->5A(e); T_PPS14(6.2) 2A(b)->6A(f); T_PPS8(5.8) 2A(b)->6A(f)
+      ref    -3.007153047388         0.000   S0 of cassette 0
+      T1     -2.991141754271         0.436   T_PPS3(19.4) 3A(c)->4A(d); T_PPS2(17.2) 2A(b)->5A(e); T_PPS9(16.0) 3A(c)->4A(d); T_PPS1(11.7) 1A(a)->6A(f); T_PPS17(8.9) 2A(b)->5A(e); T_PPS4(5.0) 1A(a)->6A(f)
+      T2     -2.933349516866         2.008   T_PPS16(16.6) 1A(a)->4A(d); T_PPS13(14.7) 1A(a)->4A(d); T_PPS18(13.3) 3A(c)->6A(f); T_PPS12(10.4) 3A(c)->6A(f); T_PPS17(7.7) 2A(b)->5A(e)
+      T3     -2.872403500201         3.667   T_PPS5(19.9) 2A(b)->4A(d); T_PPS11(17.5) 2A(b)->4A(d); T_PPS6(17.4) 3A(c)->5A(e); T_PPS15(15.1) 3A(c)->5A(e); T_PPS7(6.5) 1A(a)->5A(e); T_PPS10(6.4) 1A(a)->5A(e); T_PPS14(6.2) 2A(b)->6A(f); T_PPS8(5.8) 2A(b)->6A(f)
       -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
       w_j = c_j (S c)_j = Chirgwin-Coulson weight of configuration j in the state, sum_j w_j = 100 %;
       listed: the 3 largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
@@ -2003,12 +1972,12 @@ gradient() will perform analytic gradient computation.
 
       State           E [Eh]  E-E(S0) [eV]  E-E(S0) [kcal/mol]  lambda [nm]    f_len   Main configurations (w_j in %)
       --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-      S0     -3.007153047385         0.000                0.00            -        -   PPS1(13.9); DOSS6(13.4) 2A(b)->4A(d), 3A(c)->5A(e); PPS3(12.1)
-      T1     -2.991141754267         0.436               10.05            -        -   T_PPS3(19.4) 3A(c)->4A(d); T_PPS2(17.2) 2A(b)->5A(e); T_PPS9(16.0) 3A(c)->4A(d)
-      T2     -2.933349516862         2.008               46.31            -        -   T_PPS16(16.6) 1A(a)->4A(d); T_PPS13(14.7) 1A(a)->4A(d); T_PPS18(13.3) 3A(c)->6A(f)
-      S1     -2.929705374599         2.107               48.60        588.3  0.00000   DOSS10(11.3) 1A(a)->5A(e), 2A(b)->4A(d); DOSS15(10.0) 2A(b)->6A(f), 3A(c)->5A(e); DOSS2(9.5) 1A(a)->6A(f), 3A(c)->4A(d)
-      T3     -2.872403500200         3.667               84.56            -        -   T_PPS5(19.9) 2A(b)->4A(d); T_PPS11(17.5) 2A(b)->4A(d); T_PPS6(17.4) 3A(c)->5A(e)
-      S2     -2.787148124430         5.987              138.06        207.1  0.00000   DOSS3(12.8) 2A(b)->5A(e), 3A(c)->4A(d); DES5(6.8) 2A(b),2A(b)->4A(d),4A(d); DES11(6.7) 2A(b),2A(b)->4A(d),4A(d)
+      S0     -3.007153047388         0.000                0.00            -        -   PPS1(13.9); DOSS6(13.4) 2A(b)->4A(d), 3A(c)->5A(e); PPS3(12.1)
+      T1     -2.991141754271         0.436               10.05            -        -   T_PPS3(19.4) 3A(c)->4A(d); T_PPS2(17.2) 2A(b)->5A(e); T_PPS9(16.0) 3A(c)->4A(d)
+      T2     -2.933349516866         2.008               46.31            -        -   T_PPS16(16.6) 1A(a)->4A(d); T_PPS13(14.7) 1A(a)->4A(d); T_PPS18(13.3) 3A(c)->6A(f)
+      S1     -2.929705374602         2.107               48.60        588.3  0.00000   DOSS10(11.3) 1A(a)->5A(e), 2A(b)->4A(d); DOSS15(10.0) 2A(b)->6A(f), 3A(c)->5A(e); DOSS2(9.5) 1A(a)->6A(f), 3A(c)->4A(d)
+      T3     -2.872403500201         3.667               84.56            -        -   T_PPS5(19.9) 2A(b)->4A(d); T_PPS11(17.5) 2A(b)->4A(d); T_PPS6(17.4) 3A(c)->5A(e)
+      S2     -2.787148124429         5.987              138.06        207.1  0.00000   DOSS3(12.8) 2A(b)->5A(e), 3A(c)->4A(d); DES5(6.8) 2A(b),2A(b)->4A(d),4A(d); DES11(6.7) 2A(b),2A(b)->4A(d),4A(d)
       --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
       Printed states of the first cassette of each spin multiplicity, ordered by energy.
       lambda, f_len: - for a spin multiplicity other than S0's (no spin-orbit coupling).
@@ -2018,7 +1987,7 @@ gradient() will perform analytic gradient computation.
 
       Spins  Low-spin state   High-spin state    E(low spin) [Eh]   E(high spin) [Eh]    Gap [eV]        J [Eh]   J [cm^-1]  Lowering(lo) [eV]  Lowering(hi) [eV]
       -----------------------------------------------------------------------------------------------------------------------------------------------------------
-      S/T    S0 (cassette 0)  T1 (cassette 1)     -3.007153047385     -2.991141754267       0.436     -0.008006    -1757.04              6.319              6.790
+      S/T    S0 (cassette 0)  T1 (cassette 1)     -3.007153047388     -2.991141754271       0.436     -0.008006    -1757.04              6.319              6.790
       -----------------------------------------------------------------------------------------------------------------------------------------------------------
       Spins = the two spin multiplicities compared (S, D, T, Qa, Q, Sx, Sp by 2S = 0..6). Low-/high-spin state = lowest state of each multiplicity over all cassettes.
       Gap = E(high spin) - E(low spin). Lowering(lo/hi) = SI lowering of that state, min_i H_ii - E.
@@ -2035,20 +2004,20 @@ gradient() will perform analytic gradient computation.
 
       Iter      Mean |R|       Max |R|   Remain   Time [s]
       ----------------------------------------------------
-         1     8.009e-02     8.009e-02        1       0.00
+         1     8.008e-02     8.008e-02        1       0.00
          2     2.933e-02     2.933e-02        1       0.00
          3     1.552e-02     1.552e-02        1       0.00
-         4     3.698e-03     3.698e-03        1       0.00
-         5     4.931e-04     4.931e-04        1       0.00
+         4     3.696e-03     3.696e-03        1       0.00
+         5     4.933e-04     4.933e-04        1       0.00
          6     1.925e-04     1.925e-04        1       0.00
-         7     5.456e-05     5.456e-05        1       0.00
+         7     5.452e-05     5.452e-05        1       0.00
          8     1.197e-05     1.197e-05        1       0.00
-         9     1.515e-06     1.515e-06        1       0.00
-        10     1.479e-07     1.479e-07        1       0.00
-        11     1.324e-08     1.324e-08        1       0.00
-        12     7.206e-09     7.206e-09        1       0.00
-        13     1.696e-09     1.696e-09        1       0.00
-        14     1.451e-10     1.451e-10        0       0.00
+         9     1.514e-06     1.514e-06        1       0.00
+        10     1.489e-07     1.489e-07        1       0.00
+        11     1.329e-08     1.329e-08        1       0.00
+        12     7.404e-09     7.404e-09        1       0.00
+        13     1.694e-09     1.694e-09        1       0.00
+        14     1.489e-10     1.489e-10        0       0.00
       ----------------------------------------------------
       Z-vectors converged in 14 iterations.
 
@@ -2056,25 +2025,25 @@ gradient() will perform analytic gradient computation.
 
       State     Cassette    E error [eV]
       ----------------------------------
-      S1               0       -5.82e-12
+      S1               0       -8.84e-11
       ----------------------------------
       E error = E - E(stationary SA-REKS orbitals) = -Z.g to first order; Z: CP-REKS solution of the state,
-      g: SA-REKS orbital gradient at the returned orbitals, |g|_F/nmo = 1.7e-11.
+      g: SA-REKS orbital gradient at the returned orbitals, |g|_F/nmo = 1.3e-11.
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:08 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:55 2026
 Module time:
-	user time   =       0.08 seconds =       0.00 minutes
+	user time   =       0.07 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.20 seconds =       0.00 minutes
+	user time   =       0.18 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:55 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -2096,19 +2065,19 @@ Total time:
 
   ==> Gradient of S1, cassette 0 <==
 
-      E = -2.929705374599 Eh
+      E = -2.929705374602 Eh
 
       Gradient dE/dR of S1 (cassette 0) [Eh/a0]
       Atom                  X                  Y                  Z
       -------------------------------------------------------------
       H1       0.000000000000     0.000000000000    -0.023228489651
       H2       0.000000000000     0.000000000000     0.046665619234
-      H3       0.000000000000     0.000000000000    -0.034040710623
-      H4       0.000000000000     0.000000000000     0.034040710624
-      H5       0.000000000000     0.000000000000    -0.046665619280
-      H6       0.000000000000     0.000000000000     0.023228489696
+      H3       0.000000000000     0.000000000000    -0.034040710621
+      H4       0.000000000000     0.000000000000     0.034040710622
+      H5       0.000000000000     0.000000000000    -0.046665619281
+      H6       0.000000000000     0.000000000000     0.023228489697
       -------------------------------------------------------------
-      max |g| = 4.667e-02 Eh/a0   rms |g| = 2.075e-02 Eh/a0   |sum over atoms| = 3.3e-16 Eh/a0
+      max |g| = 4.667e-02 Eh/a0   rms |g| = 2.075e-02 Eh/a0   |sum over atoms| = 1.7e-15 Eh/a0
       g = dE/dR of the state per atom (Eh/a0); force = -g.
 
   ==> Returned gradient <==
@@ -2118,22 +2087,22 @@ Total time:
     ------   -----------------  -----------------  -----------------
        1        0.000000000000     0.000000000000    -0.023228489651
        2        0.000000000000     0.000000000000     0.046665619234
-       3        0.000000000000     0.000000000000    -0.034040710623
-       4        0.000000000000     0.000000000000     0.034040710624
-       5        0.000000000000     0.000000000000    -0.046665619280
-       6        0.000000000000     0.000000000000     0.023228489696
+       3        0.000000000000     0.000000000000    -0.034040710621
+       4        0.000000000000     0.000000000000     0.034040710622
+       5        0.000000000000     0.000000000000    -0.046665619281
+       6        0.000000000000     0.000000000000     0.023228489697
 
       Returned gradient of S1 (cassette 0).
 
-*** tstop() called on constlike at Fri Dec 11 20:20:08 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:55 2026
 Module time:
-	user time   =       0.02 seconds =       0.00 minutes
+	user time   =       0.01 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.22 seconds =       0.00 minutes
+	user time   =       0.19 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
     singlet: Davidson computes the lowest roots only......................................PASSED
     singlet: Davidson roots = direct roots................................................PASSED
     triplet: Davidson computes the lowest roots only......................................PASSED
@@ -2143,7 +2112,7 @@ Total time:
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h6_R2.000_6-31g.npy> to </tmp/output.h6_chain.39910.180.npy> for internal processing
+ Copying restart file <h6_R2.000_6-31g.npy> to </tmp/output.h6_chain.78230.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -2152,7 +2121,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:55 2026
 
    => Loading Basis Set <=
 
@@ -2664,7 +2633,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-6 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h6_chain.39910.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h6_chain.78230.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -2702,10 +2671,9 @@ Scratch directory: /tmp/
 
   SCF Guess: REKS orbitals restored from previous computation.
 
-      Warning: saved FON set m has 3 columns, the active space 6 geminals; FON set m starts from 1.0.
-
       FON sets restored from the saved wavefunction:
-      n0: n0_a = 1.999793, n0_b = 1.993922, n0_c = 1.684850.
+      n0: n0_a = 1.999634, n0_b = 1.972469, n0_c = 1.690806;
+      m0: m0_a = 2.000000, m0_a = 2.000000, m0_b = 2.000000, m0_b = 2.000000, m0_c = 2.000000, m0_c = 2.000000.
 
    -------------------------
     Irrep   Nso     Nmo    
@@ -2723,22 +2691,8 @@ Scratch directory: /tmp/
 
                         Total Energy        Delta E       |g|_F/nmo
 
-   @REKS iter   1:    -2.63179049717670   -2.63179e+00   1.26293e-02 SHIFT
-   @REKS iter   2:    -2.63379259070888   -2.00209e-03   9.20505e-03 SHIFT
-   @REKS iter   3:    -2.63481072266281   -1.01813e-03   6.78510e-03 ORB-GVB-DIIS
-   @REKS iter   4:    -2.63617304749314   -1.36232e-03   1.38980e-03 ORB-GVB-DIIS
-   @REKS iter   5:    -2.63631855796636   -1.45510e-04   3.03241e-04 ORB-GVB-DIIS
-   @REKS iter   6:    -2.63633307434405   -1.45164e-05   1.62597e-04 ORB-GVB-DIIS
-   @REKS iter   7:    -2.63634475837233   -1.16840e-05   1.10095e-04 ORB-GVB-DIIS
-   @REKS iter   8:    -2.63635033914887   -5.58078e-06   2.98934e-05 ORB-GVB-DIIS
-   @REKS iter   9:    -2.63635166323093   -1.32408e-06   2.36438e-05 ORB-GVB-DIIS
-   @REKS iter  10:    -2.63635175271245   -8.94815e-08   6.78877e-06 ORB-GVB-DIIS
-   @REKS iter  11:    -2.63635175509508   -2.38263e-09   8.41379e-07 ORB-GVB-DIIS
-   @REKS iter  12:    -2.63635175516667   -7.15916e-11   1.87526e-07 ORB-GVB-DIIS
-   @REKS iter  13:    -2.63635175516928   -2.60325e-12   1.15738e-08 ORB-GVB-DIIS
-   @REKS iter  14:    -2.63635175516930   -1.90958e-14   1.15266e-09 ORB-GVB-DIIS
-   @REKS iter  15:    -2.63635175516930    0.00000e+00   9.68272e-11 ORB-GVB-DIIS
-   @REKS iter  16:    -2.63635175516930    1.33227e-15   1.71017e-11 ORB-GVB-DIIS
+   @REKS iter   1:    -2.63635175516930   -2.63635e+00   1.71015e-11 SHIFT
+   @REKS iter   2:    -2.63635175516929    1.77636e-15   1.25853e-11 SHIFT
 
   Energy and wave function converged.
 
@@ -2761,27 +2715,27 @@ Scratch directory: /tmp/
 
       Virtual (6):
 
-         7A      1.000084     8A      1.003697     9A      1.013644
-        10A      1.021949    11A      1.065742    12A      1.196158
+         7A      1.000083     8A      1.003695     9A      1.013645
+        10A      1.021948    11A      1.065744    12A      1.196158
 
-  @REKS Final Energy:    -2.63635175516930
+  @REKS Final Energy:    -2.63635175516929
 
    => Energetics <=
 
     Nuclear Repulsion Energy =              2.3019208664145547
-    One-Electron Energy =                  -7.6651134845584554
-    Two-Electron Energy =                   2.7268408629746066
-    Total Energy =                         -2.6363517551692937
+    One-Electron Energy =                  -7.6651134845589119
+    Two-Electron Energy =                   2.7268408629750618
+    Total Energy =                         -2.6363517551692950
 
    => SA-REKS energy decomposition <=
 
       Config          SA weight       E(config) [Eh]  w_SA * E(config) [Eh]
       ---------------------------------------------------------------------
       PPS1             0.200000      -2.774933803083        -0.554986760617
-      OSS1             0.200000      -2.420110914107        -0.484022182821
-      OSS2             0.200000      -2.467716193011        -0.493543238602
-      OSS3             0.200000      -2.608288220856        -0.521657644171
-      |a,b,c,d,e,f|    0.200000      -2.910709644788        -0.582141928958
+      OSS1             0.200000      -2.420110914106        -0.484022182821
+      OSS2             0.200000      -2.467716193010        -0.493543238602
+      OSS3             0.200000      -2.608288220855        -0.521657644171
+      |a,b,c,d,e,f|    0.200000      -2.910709644792        -0.582141928958
       ---------------------------------------------------------------------
       E[SA-REKS]                                            -2.636351755169
 
@@ -2798,9 +2752,9 @@ Scratch directory: /tmp/
 
       Set     Geminals  Iterations   Last change      Residual
       --------------------------------------------------------
-      n             15           2       0.0e+00       2.4e-11
-      m             30           2       0.0e+00       3.2e-10
-      u             18           2       0.0e+00       6.9e-11
+      n             15           2       0.0e+00       1.5e-12
+      m             30           2       0.0e+00       1.5e-09
+      u             18           2       0.0e+00       9.8e-11
       mt1           36           2       0.0e+00       1.5e-09
       ut1           36           2       0.0e+00       9.8e-11
       --------------------------------------------------------
@@ -2857,10 +2811,9 @@ Scratch directory: /tmp/
 
       Iter      Mean |R|       Max |R|   Remain   Applications   Time [s]
       -------------------------------------------------------------------
-         1     1.048e-15     1.048e-15        1              8       0.00
-         2     6.523e-16     8.273e-16        0              9       0.00
+         1     6.424e-16     9.245e-16        0              8       0.00
       -------------------------------------------------------------------
-      7 roots converged in 2 iterations, 23 operator applications.
+      7 roots converged in 1 iterations, 22 operator applications.
 
   ==> SI Davidson solver (cassette 1) <==
 
@@ -2869,7 +2822,7 @@ Scratch directory: /tmp/
 
       Iter      Mean |R|       Max |R|   Remain   Applications   Time [s]
       -------------------------------------------------------------------
-         1     6.080e-16     8.084e-16        0              8       0.00
+         1     5.778e-16     6.417e-16        0              8       0.00
       -------------------------------------------------------------------
       7 roots converged in 1 iterations, 22 operator applications.
 
@@ -2890,9 +2843,9 @@ Scratch directory: /tmp/
 
       State           E [Eh]  E-E(S0) [eV]   Leading configurations (w_j in %)
       --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-      S0     -3.007153047385         0.000   PPS1(13.9); DOSS6(13.4) 2A(b)->4A(d), 3A(c)->5A(e); PPS3(12.1); DOSS17(10.5) 1A(a)->4A(d), 3A(c)->6A(f); DOSS7(7.7) 1A(a)->5A(e), 2A(b)->6A(f); PPS6(6.7); PPS2(5.8); PPS4(5.7); PPS5(5.7)
-      S1     -2.929705374599         2.107   DOSS10(11.3) 1A(a)->5A(e), 2A(b)->4A(d); DOSS15(10.0) 2A(b)->6A(f), 3A(c)->5A(e); DOSS2(9.5) 1A(a)->6A(f), 3A(c)->4A(d); DES3(6.1) 3A(c),3A(c)->4A(d),4A(d); DES9(5.6) 3A(c),3A(c)->4A(d),4A(d)
-      S2     -2.787148124430         5.987   DOSS3(12.8) 2A(b)->5A(e), 3A(c)->4A(d); DES5(6.8) 2A(b),2A(b)->4A(d),4A(d); DES11(6.7) 2A(b),2A(b)->4A(d),4A(d); OSS_DES17(6.1) 1A(a)->5A(e), 3A(c),3A(c)->4A(d),4A(d); DES9(5.3) 3A(c),3A(c)->4A(d),4A(d); OSS_DES18(5.3) 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d); DES6(5.0) 3A(c),3A(c)->5A(e),5A(e)
+      S0     -3.007153047388         0.000   PPS1(13.9); DOSS6(13.4) 2A(b)->4A(d), 3A(c)->5A(e); PPS3(12.1); DOSS17(10.5) 1A(a)->4A(d), 3A(c)->6A(f); DOSS7(7.7) 1A(a)->5A(e), 2A(b)->6A(f); PPS6(6.7); PPS2(5.8); PPS4(5.7); PPS5(5.7)
+      S1     -2.929705374602         2.107   DOSS10(11.3) 1A(a)->5A(e), 2A(b)->4A(d); DOSS15(10.0) 2A(b)->6A(f), 3A(c)->5A(e); DOSS2(9.5) 1A(a)->6A(f), 3A(c)->4A(d); DES3(6.1) 3A(c),3A(c)->4A(d),4A(d); DES9(5.6) 3A(c),3A(c)->4A(d),4A(d)
+      S2     -2.787148124429         5.987   DOSS3(12.8) 2A(b)->5A(e), 3A(c)->4A(d); DES5(6.8) 2A(b),2A(b)->4A(d),4A(d); DES11(6.7) 2A(b),2A(b)->4A(d),4A(d); OSS_DES17(6.1) 1A(a)->5A(e), 3A(c),3A(c)->4A(d),4A(d); DES9(5.3) 3A(c),3A(c)->4A(d),4A(d); OSS_DES18(5.3) 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d); DES6(5.0) 3A(c),3A(c)->5A(e),5A(e)
       --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
       w_j = c_j (S c)_j = Chirgwin-Coulson weight of configuration j in the state, sum_j w_j = 100 %;
       listed: the 3 largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
@@ -2961,10 +2914,10 @@ Scratch directory: /tmp/
 
       State           E [Eh]  E-E(S0) [eV]   Leading configurations (w_j in %)
       -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-      ref    -3.007153047385         0.000   S0 of cassette 0
-      T1     -2.991141754267         0.436   T_PPS3(19.4) 3A(c)->4A(d); T_PPS2(17.2) 2A(b)->5A(e); T_PPS9(16.0) 3A(c)->4A(d); T_PPS1(11.7) 1A(a)->6A(f); T_PPS17(8.9) 2A(b)->5A(e); T_PPS4(5.0) 1A(a)->6A(f)
-      T2     -2.933349516862         2.008   T_PPS16(16.6) 1A(a)->4A(d); T_PPS13(14.7) 1A(a)->4A(d); T_PPS18(13.3) 3A(c)->6A(f); T_PPS12(10.4) 3A(c)->6A(f); T_PPS17(7.7) 2A(b)->5A(e)
-      T3     -2.872403500200         3.667   T_PPS5(19.9) 2A(b)->4A(d); T_PPS11(17.5) 2A(b)->4A(d); T_PPS6(17.4) 3A(c)->5A(e); T_PPS15(15.1) 3A(c)->5A(e); T_PPS7(6.5) 1A(a)->5A(e); T_PPS10(6.4) 1A(a)->5A(e); T_PPS14(6.2) 2A(b)->6A(f); T_PPS8(5.8) 2A(b)->6A(f)
+      ref    -3.007153047388         0.000   S0 of cassette 0
+      T1     -2.991141754271         0.436   T_PPS3(19.4) 3A(c)->4A(d); T_PPS2(17.2) 2A(b)->5A(e); T_PPS9(16.0) 3A(c)->4A(d); T_PPS1(11.7) 1A(a)->6A(f); T_PPS17(8.9) 2A(b)->5A(e); T_PPS4(5.0) 1A(a)->6A(f)
+      T2     -2.933349516866         2.008   T_PPS16(16.6) 1A(a)->4A(d); T_PPS13(14.7) 1A(a)->4A(d); T_PPS18(13.3) 3A(c)->6A(f); T_PPS12(10.4) 3A(c)->6A(f); T_PPS17(7.7) 2A(b)->5A(e)
+      T3     -2.872403500201         3.667   T_PPS5(19.9) 2A(b)->4A(d); T_PPS11(17.5) 2A(b)->4A(d); T_PPS6(17.4) 3A(c)->5A(e); T_PPS15(15.1) 3A(c)->5A(e); T_PPS7(6.5) 1A(a)->5A(e); T_PPS10(6.4) 1A(a)->5A(e); T_PPS14(6.2) 2A(b)->6A(f); T_PPS8(5.8) 2A(b)->6A(f)
       -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
       w_j = c_j (S c)_j = Chirgwin-Coulson weight of configuration j in the state, sum_j w_j = 100 %;
       listed: the 3 largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
@@ -3020,12 +2973,12 @@ Scratch directory: /tmp/
 
       State           E [Eh]  E-E(S0) [eV]  E-E(S0) [kcal/mol]  lambda [nm]    f_len   Main configurations (w_j in %)
       --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-      S0     -3.007153047385         0.000                0.00            -        -   PPS1(13.9); DOSS6(13.4) 2A(b)->4A(d), 3A(c)->5A(e); PPS3(12.1)
-      T1     -2.991141754267         0.436               10.05            -        -   T_PPS3(19.4) 3A(c)->4A(d); T_PPS2(17.2) 2A(b)->5A(e); T_PPS9(16.0) 3A(c)->4A(d)
-      T2     -2.933349516862         2.008               46.31            -        -   T_PPS16(16.6) 1A(a)->4A(d); T_PPS13(14.7) 1A(a)->4A(d); T_PPS18(13.3) 3A(c)->6A(f)
-      S1     -2.929705374599         2.107               48.60        588.3  0.00000   DOSS10(11.3) 1A(a)->5A(e), 2A(b)->4A(d); DOSS15(10.0) 2A(b)->6A(f), 3A(c)->5A(e); DOSS2(9.5) 1A(a)->6A(f), 3A(c)->4A(d)
-      T3     -2.872403500200         3.667               84.56            -        -   T_PPS5(19.9) 2A(b)->4A(d); T_PPS11(17.5) 2A(b)->4A(d); T_PPS6(17.4) 3A(c)->5A(e)
-      S2     -2.787148124430         5.987              138.06        207.1  0.00000   DOSS3(12.8) 2A(b)->5A(e), 3A(c)->4A(d); DES5(6.8) 2A(b),2A(b)->4A(d),4A(d); DES11(6.7) 2A(b),2A(b)->4A(d),4A(d)
+      S0     -3.007153047388         0.000                0.00            -        -   PPS1(13.9); DOSS6(13.4) 2A(b)->4A(d), 3A(c)->5A(e); PPS3(12.1)
+      T1     -2.991141754271         0.436               10.05            -        -   T_PPS3(19.4) 3A(c)->4A(d); T_PPS2(17.2) 2A(b)->5A(e); T_PPS9(16.0) 3A(c)->4A(d)
+      T2     -2.933349516866         2.008               46.31            -        -   T_PPS16(16.6) 1A(a)->4A(d); T_PPS13(14.7) 1A(a)->4A(d); T_PPS18(13.3) 3A(c)->6A(f)
+      S1     -2.929705374602         2.107               48.60        588.3  0.00000   DOSS10(11.3) 1A(a)->5A(e), 2A(b)->4A(d); DOSS15(10.0) 2A(b)->6A(f), 3A(c)->5A(e); DOSS2(9.5) 1A(a)->6A(f), 3A(c)->4A(d)
+      T3     -2.872403500201         3.667               84.56            -        -   T_PPS5(19.9) 2A(b)->4A(d); T_PPS11(17.5) 2A(b)->4A(d); T_PPS6(17.4) 3A(c)->5A(e)
+      S2     -2.787148124429         5.987              138.06        207.1  0.00000   DOSS3(12.8) 2A(b)->5A(e), 3A(c)->4A(d); DES5(6.8) 2A(b),2A(b)->4A(d),4A(d); DES11(6.7) 2A(b),2A(b)->4A(d),4A(d)
       --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
       Printed states of the first cassette of each spin multiplicity, ordered by energy.
       lambda, f_len: - for a spin multiplicity other than S0's (no spin-orbit coupling).
@@ -3035,7 +2988,7 @@ Scratch directory: /tmp/
 
       Spins  Low-spin state   High-spin state    E(low spin) [Eh]   E(high spin) [Eh]    Gap [eV]        J [Eh]   J [cm^-1]  Lowering(lo) [eV]  Lowering(hi) [eV]
       -----------------------------------------------------------------------------------------------------------------------------------------------------------
-      S/T    S0 (cassette 0)  T1 (cassette 1)     -3.007153047385     -2.991141754267       0.436     -0.008006    -1757.04              6.319              6.790
+      S/T    S0 (cassette 0)  T1 (cassette 1)     -3.007153047388     -2.991141754271       0.436     -0.008006    -1757.04              6.319              6.790
       -----------------------------------------------------------------------------------------------------------------------------------------------------------
       Spins = the two spin multiplicities compared (S, D, T, Qa, Q, Sx, Sp by 2S = 0..6). Low-/high-spin state = lowest state of each multiplicity over all cassettes.
       Gap = E(high spin) - E(low spin). Lowering(lo/hi) = SI lowering of that state, min_i H_ii - E.
@@ -3044,21 +2997,21 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:08 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:55 2026
 Module time:
-	user time   =       0.07 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.06 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.31 seconds =       0.01 minutes
-	system time =       0.01 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	user time   =       0.27 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
     tolerance 1e-15: roots at the rounding floor..........................................PASSED
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h6_R2.000_6-31g.npy> to </tmp/output.h6_chain.39910.180.npy> for internal processing
+ Copying restart file <h6_R2.000_6-31g.npy> to </tmp/output.h6_chain.78230.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -3067,7 +3020,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:55 2026
 
    => Loading Basis Set <=
 
@@ -3579,7 +3532,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-6 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h6_chain.39910.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h6_chain.78230.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -3617,10 +3570,9 @@ Scratch directory: /tmp/
 
   SCF Guess: REKS orbitals restored from previous computation.
 
-      Warning: saved FON set m has 3 columns, the active space 6 geminals; FON set m starts from 1.0.
-
       FON sets restored from the saved wavefunction:
-      n0: n0_a = 1.999793, n0_b = 1.993922, n0_c = 1.684850.
+      n0: n0_a = 1.999634, n0_b = 1.972469, n0_c = 1.690806;
+      m0: m0_a = 2.000000, m0_a = 2.000000, m0_b = 2.000000, m0_b = 2.000000, m0_c = 2.000000, m0_c = 2.000000.
 
    -------------------------
     Irrep   Nso     Nmo    
@@ -3638,22 +3590,8 @@ Scratch directory: /tmp/
 
                         Total Energy        Delta E       |g|_F/nmo
 
-   @REKS iter   1:    -2.63179049717670   -2.63179e+00   1.26293e-02 SHIFT
-   @REKS iter   2:    -2.63379259070888   -2.00209e-03   9.20505e-03 SHIFT
-   @REKS iter   3:    -2.63481072266281   -1.01813e-03   6.78510e-03 ORB-GVB-DIIS
-   @REKS iter   4:    -2.63617304749314   -1.36232e-03   1.38980e-03 ORB-GVB-DIIS
-   @REKS iter   5:    -2.63631855796636   -1.45510e-04   3.03241e-04 ORB-GVB-DIIS
-   @REKS iter   6:    -2.63633307434405   -1.45164e-05   1.62597e-04 ORB-GVB-DIIS
-   @REKS iter   7:    -2.63634475837233   -1.16840e-05   1.10095e-04 ORB-GVB-DIIS
-   @REKS iter   8:    -2.63635033914887   -5.58078e-06   2.98934e-05 ORB-GVB-DIIS
-   @REKS iter   9:    -2.63635166323093   -1.32408e-06   2.36438e-05 ORB-GVB-DIIS
-   @REKS iter  10:    -2.63635175271245   -8.94815e-08   6.78877e-06 ORB-GVB-DIIS
-   @REKS iter  11:    -2.63635175509508   -2.38263e-09   8.41379e-07 ORB-GVB-DIIS
-   @REKS iter  12:    -2.63635175516667   -7.15916e-11   1.87526e-07 ORB-GVB-DIIS
-   @REKS iter  13:    -2.63635175516928   -2.60325e-12   1.15738e-08 ORB-GVB-DIIS
-   @REKS iter  14:    -2.63635175516930   -1.90958e-14   1.15266e-09 ORB-GVB-DIIS
-   @REKS iter  15:    -2.63635175516930    0.00000e+00   9.68272e-11 ORB-GVB-DIIS
-   @REKS iter  16:    -2.63635175516930    1.33227e-15   1.71017e-11 ORB-GVB-DIIS
+   @REKS iter   1:    -2.63635175516930   -2.63635e+00   1.71015e-11 SHIFT
+   @REKS iter   2:    -2.63635175516929    1.77636e-15   1.25853e-11 SHIFT
 
   Energy and wave function converged.
 
@@ -3676,27 +3614,27 @@ Scratch directory: /tmp/
 
       Virtual (6):
 
-         7A      1.000084     8A      1.003697     9A      1.013644
-        10A      1.021949    11A      1.065742    12A      1.196158
+         7A      1.000083     8A      1.003695     9A      1.013645
+        10A      1.021948    11A      1.065744    12A      1.196158
 
-  @REKS Final Energy:    -2.63635175516930
+  @REKS Final Energy:    -2.63635175516929
 
    => Energetics <=
 
     Nuclear Repulsion Energy =              2.3019208664145547
-    One-Electron Energy =                  -7.6651134845584554
-    Two-Electron Energy =                   2.7268408629746066
-    Total Energy =                         -2.6363517551692937
+    One-Electron Energy =                  -7.6651134845589119
+    Two-Electron Energy =                   2.7268408629750618
+    Total Energy =                         -2.6363517551692950
 
    => SA-REKS energy decomposition <=
 
       Config          SA weight       E(config) [Eh]  w_SA * E(config) [Eh]
       ---------------------------------------------------------------------
       PPS1             0.200000      -2.774933803083        -0.554986760617
-      OSS1             0.200000      -2.420110914107        -0.484022182821
-      OSS2             0.200000      -2.467716193011        -0.493543238602
-      OSS3             0.200000      -2.608288220856        -0.521657644171
-      |a,b,c,d,e,f|    0.200000      -2.910709644788        -0.582141928958
+      OSS1             0.200000      -2.420110914106        -0.484022182821
+      OSS2             0.200000      -2.467716193010        -0.493543238602
+      OSS3             0.200000      -2.608288220855        -0.521657644171
+      |a,b,c,d,e,f|    0.200000      -2.910709644792        -0.582141928958
       ---------------------------------------------------------------------
       E[SA-REKS]                                            -2.636351755169
 
@@ -3713,9 +3651,9 @@ Scratch directory: /tmp/
 
       Set     Geminals  Iterations   Last change      Residual
       --------------------------------------------------------
-      n             15           2       0.0e+00       2.4e-11
-      m             30           2       0.0e+00       3.2e-10
-      u             18           2       0.0e+00       6.9e-11
+      n             15           2       0.0e+00       1.5e-12
+      m             30           2       0.0e+00       1.5e-09
+      u             18           2       0.0e+00       9.8e-11
       mt1           36           2       0.0e+00       1.5e-09
       ut1           36           2       0.0e+00       9.8e-11
       --------------------------------------------------------
@@ -3772,8 +3710,8 @@ Scratch directory: /tmp/
 
       Iter      Mean |R|       Max |R|   Remain   Applications   Time [s]
       -------------------------------------------------------------------
-         1     7.899e-16     1.048e-15        0              8       0.00
-         2     8.401e-16     1.631e-15        0            137       0.00
+         1     6.424e-16     9.245e-16        0              8       0.00
+         2     7.919e-16     1.617e-15        0            137       0.00
       -------------------------------------------------------------------
       115 roots converged in 2 iterations, 367 operator applications.
 
@@ -3784,8 +3722,8 @@ Scratch directory: /tmp/
 
       Iter      Mean |R|       Max |R|   Remain   Applications   Time [s]
       -------------------------------------------------------------------
-         1     6.080e-16     8.084e-16        0              8       0.00
-         2     6.618e-16     1.108e-15        0            139       0.00
+         1     5.778e-16     6.417e-16        0              8       0.00
+         2     6.529e-16     1.035e-15        0            139       0.00
       -------------------------------------------------------------------
       117 roots converged in 2 iterations, 373 operator applications.
 
@@ -3806,9 +3744,9 @@ Scratch directory: /tmp/
 
       State           E [Eh]  E-E(S0) [eV]   Leading configurations (w_j in %)
       --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-      S0     -3.007153047385         0.000   PPS1(13.9); DOSS6(13.4) 2A(b)->4A(d), 3A(c)->5A(e); PPS3(12.1); DOSS17(10.5) 1A(a)->4A(d), 3A(c)->6A(f); DOSS7(7.7) 1A(a)->5A(e), 2A(b)->6A(f); PPS6(6.7); PPS2(5.8); PPS4(5.7); PPS5(5.7)
-      S1     -2.929705374599         2.107   DOSS10(11.3) 1A(a)->5A(e), 2A(b)->4A(d); DOSS15(10.0) 2A(b)->6A(f), 3A(c)->5A(e); DOSS2(9.5) 1A(a)->6A(f), 3A(c)->4A(d); DES3(6.1) 3A(c),3A(c)->4A(d),4A(d); DES9(5.6) 3A(c),3A(c)->4A(d),4A(d)
-      S2     -2.787148124430         5.987   DOSS3(12.8) 2A(b)->5A(e), 3A(c)->4A(d); DES5(6.8) 2A(b),2A(b)->4A(d),4A(d); DES11(6.7) 2A(b),2A(b)->4A(d),4A(d); OSS_DES17(6.1) 1A(a)->5A(e), 3A(c),3A(c)->4A(d),4A(d); DES9(5.3) 3A(c),3A(c)->4A(d),4A(d); OSS_DES18(5.3) 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d); DES6(5.0) 3A(c),3A(c)->5A(e),5A(e)
+      S0     -3.007153047388         0.000   PPS1(13.9); DOSS6(13.4) 2A(b)->4A(d), 3A(c)->5A(e); PPS3(12.1); DOSS17(10.5) 1A(a)->4A(d), 3A(c)->6A(f); DOSS7(7.7) 1A(a)->5A(e), 2A(b)->6A(f); PPS6(6.7); PPS2(5.8); PPS4(5.7); PPS5(5.7)
+      S1     -2.929705374602         2.107   DOSS10(11.3) 1A(a)->5A(e), 2A(b)->4A(d); DOSS15(10.0) 2A(b)->6A(f), 3A(c)->5A(e); DOSS2(9.5) 1A(a)->6A(f), 3A(c)->4A(d); DES3(6.1) 3A(c),3A(c)->4A(d),4A(d); DES9(5.6) 3A(c),3A(c)->4A(d),4A(d)
+      S2     -2.787148124429         5.987   DOSS3(12.8) 2A(b)->5A(e), 3A(c)->4A(d); DES5(6.8) 2A(b),2A(b)->4A(d),4A(d); DES11(6.7) 2A(b),2A(b)->4A(d),4A(d); OSS_DES17(6.1) 1A(a)->5A(e), 3A(c),3A(c)->4A(d),4A(d); DES9(5.3) 3A(c),3A(c)->4A(d),4A(d); OSS_DES18(5.3) 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d); DES6(5.0) 3A(c),3A(c)->5A(e),5A(e)
       --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
       w_j = c_j (S c)_j = Chirgwin-Coulson weight of configuration j in the state, sum_j w_j = 100 %;
       listed: the 3 largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
@@ -3877,10 +3815,10 @@ Scratch directory: /tmp/
 
       State           E [Eh]  E-E(S0) [eV]   Leading configurations (w_j in %)
       -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-      ref    -3.007153047385         0.000   S0 of cassette 0
-      T1     -2.991141754267         0.436   T_PPS3(19.4) 3A(c)->4A(d); T_PPS2(17.2) 2A(b)->5A(e); T_PPS9(16.0) 3A(c)->4A(d); T_PPS1(11.7) 1A(a)->6A(f); T_PPS17(8.9) 2A(b)->5A(e); T_PPS4(5.0) 1A(a)->6A(f)
-      T2     -2.933349516862         2.008   T_PPS16(16.6) 1A(a)->4A(d); T_PPS13(14.7) 1A(a)->4A(d); T_PPS18(13.3) 3A(c)->6A(f); T_PPS12(10.4) 3A(c)->6A(f); T_PPS17(7.7) 2A(b)->5A(e)
-      T3     -2.872403500200         3.667   T_PPS5(19.9) 2A(b)->4A(d); T_PPS11(17.5) 2A(b)->4A(d); T_PPS6(17.4) 3A(c)->5A(e); T_PPS15(15.1) 3A(c)->5A(e); T_PPS7(6.5) 1A(a)->5A(e); T_PPS10(6.4) 1A(a)->5A(e); T_PPS14(6.2) 2A(b)->6A(f); T_PPS8(5.8) 2A(b)->6A(f)
+      ref    -3.007153047388         0.000   S0 of cassette 0
+      T1     -2.991141754271         0.436   T_PPS3(19.4) 3A(c)->4A(d); T_PPS2(17.2) 2A(b)->5A(e); T_PPS9(16.0) 3A(c)->4A(d); T_PPS1(11.7) 1A(a)->6A(f); T_PPS17(8.9) 2A(b)->5A(e); T_PPS4(5.0) 1A(a)->6A(f)
+      T2     -2.933349516866         2.008   T_PPS16(16.6) 1A(a)->4A(d); T_PPS13(14.7) 1A(a)->4A(d); T_PPS18(13.3) 3A(c)->6A(f); T_PPS12(10.4) 3A(c)->6A(f); T_PPS17(7.7) 2A(b)->5A(e)
+      T3     -2.872403500201         3.667   T_PPS5(19.9) 2A(b)->4A(d); T_PPS11(17.5) 2A(b)->4A(d); T_PPS6(17.4) 3A(c)->5A(e); T_PPS15(15.1) 3A(c)->5A(e); T_PPS7(6.5) 1A(a)->5A(e); T_PPS10(6.4) 1A(a)->5A(e); T_PPS14(6.2) 2A(b)->6A(f); T_PPS8(5.8) 2A(b)->6A(f)
       -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
       w_j = c_j (S c)_j = Chirgwin-Coulson weight of configuration j in the state, sum_j w_j = 100 %;
       listed: the 3 largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
@@ -3936,12 +3874,12 @@ Scratch directory: /tmp/
 
       State           E [Eh]  E-E(S0) [eV]  E-E(S0) [kcal/mol]  lambda [nm]    f_len   Main configurations (w_j in %)
       --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-      S0     -3.007153047385         0.000                0.00            -        -   PPS1(13.9); DOSS6(13.4) 2A(b)->4A(d), 3A(c)->5A(e); PPS3(12.1)
-      T1     -2.991141754267         0.436               10.05            -        -   T_PPS3(19.4) 3A(c)->4A(d); T_PPS2(17.2) 2A(b)->5A(e); T_PPS9(16.0) 3A(c)->4A(d)
-      T2     -2.933349516862         2.008               46.31            -        -   T_PPS16(16.6) 1A(a)->4A(d); T_PPS13(14.7) 1A(a)->4A(d); T_PPS18(13.3) 3A(c)->6A(f)
-      S1     -2.929705374599         2.107               48.60        588.3  0.00000   DOSS10(11.3) 1A(a)->5A(e), 2A(b)->4A(d); DOSS15(10.0) 2A(b)->6A(f), 3A(c)->5A(e); DOSS2(9.5) 1A(a)->6A(f), 3A(c)->4A(d)
-      T3     -2.872403500200         3.667               84.56            -        -   T_PPS5(19.9) 2A(b)->4A(d); T_PPS11(17.5) 2A(b)->4A(d); T_PPS6(17.4) 3A(c)->5A(e)
-      S2     -2.787148124430         5.987              138.06        207.1  0.00000   DOSS3(12.8) 2A(b)->5A(e), 3A(c)->4A(d); DES5(6.8) 2A(b),2A(b)->4A(d),4A(d); DES11(6.7) 2A(b),2A(b)->4A(d),4A(d)
+      S0     -3.007153047388         0.000                0.00            -        -   PPS1(13.9); DOSS6(13.4) 2A(b)->4A(d), 3A(c)->5A(e); PPS3(12.1)
+      T1     -2.991141754271         0.436               10.05            -        -   T_PPS3(19.4) 3A(c)->4A(d); T_PPS2(17.2) 2A(b)->5A(e); T_PPS9(16.0) 3A(c)->4A(d)
+      T2     -2.933349516866         2.008               46.31            -        -   T_PPS16(16.6) 1A(a)->4A(d); T_PPS13(14.7) 1A(a)->4A(d); T_PPS18(13.3) 3A(c)->6A(f)
+      S1     -2.929705374602         2.107               48.60        588.3  0.00000   DOSS10(11.3) 1A(a)->5A(e), 2A(b)->4A(d); DOSS15(10.0) 2A(b)->6A(f), 3A(c)->5A(e); DOSS2(9.5) 1A(a)->6A(f), 3A(c)->4A(d)
+      T3     -2.872403500201         3.667               84.56            -        -   T_PPS5(19.9) 2A(b)->4A(d); T_PPS11(17.5) 2A(b)->4A(d); T_PPS6(17.4) 3A(c)->5A(e)
+      S2     -2.787148124429         5.987              138.06        207.1  0.00000   DOSS3(12.8) 2A(b)->5A(e), 3A(c)->4A(d); DES5(6.8) 2A(b),2A(b)->4A(d),4A(d); DES11(6.7) 2A(b),2A(b)->4A(d),4A(d)
       --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
       Printed states of the first cassette of each spin multiplicity, ordered by energy.
       lambda, f_len: - for a spin multiplicity other than S0's (no spin-orbit coupling).
@@ -3951,7 +3889,7 @@ Scratch directory: /tmp/
 
       Spins  Low-spin state   High-spin state    E(low spin) [Eh]   E(high spin) [Eh]    Gap [eV]        J [Eh]   J [cm^-1]  Lowering(lo) [eV]  Lowering(hi) [eV]
       -----------------------------------------------------------------------------------------------------------------------------------------------------------
-      S/T    S0 (cassette 0)  T1 (cassette 1)     -3.007153047385     -2.991141754267       0.436     -0.008006    -1757.04              6.319              6.790
+      S/T    S0 (cassette 0)  T1 (cassette 1)     -3.007153047388     -2.991141754271       0.436     -0.008006    -1757.04              6.319              6.790
       -----------------------------------------------------------------------------------------------------------------------------------------------------------
       Spins = the two spin multiplicities compared (S, D, T, Qa, Q, Sx, Sp by 2S = 0..6). Low-/high-spin state = lowest state of each multiplicity over all cassettes.
       Gap = E(high spin) - E(low spin). Lowering(lo/hi) = SI lowering of that state, min_i H_ii - E.
@@ -3960,22 +3898,22 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:08 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:55 2026
 Module time:
-	user time   =       0.08 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	user time   =       0.06 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.41 seconds =       0.01 minutes
+	user time   =       0.35 seconds =       0.01 minutes
 	system time =       0.01 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
     edge cluster: the computed set grows..................................................PASSED
     edge cluster: grown roots = direct roots..............................................PASSED
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h6_R2.000_6-31g.npy> to </tmp/output.h6_chain.39910.180.npy> for internal processing
+ Copying restart file <h6_R2.000_6-31g.npy> to </tmp/output.h6_chain.78230.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -3984,7 +3922,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:55 2026
 
    => Loading Basis Set <=
 
@@ -4496,7 +4434,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-6 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h6_chain.39910.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h6_chain.78230.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -4534,10 +4472,9 @@ Scratch directory: /tmp/
 
   SCF Guess: REKS orbitals restored from previous computation.
 
-      Warning: saved FON set m has 3 columns, the active space 6 geminals; FON set m starts from 1.0.
-
       FON sets restored from the saved wavefunction:
-      n0: n0_a = 1.999793, n0_b = 1.993922, n0_c = 1.684850.
+      n0: n0_a = 1.999634, n0_b = 1.972469, n0_c = 1.690806;
+      m0: m0_a = 2.000000, m0_a = 2.000000, m0_b = 2.000000, m0_b = 2.000000, m0_c = 2.000000, m0_c = 2.000000.
 
    -------------------------
     Irrep   Nso     Nmo    
@@ -4555,22 +4492,8 @@ Scratch directory: /tmp/
 
                         Total Energy        Delta E       |g|_F/nmo
 
-   @REKS iter   1:    -2.63179049717670   -2.63179e+00   1.26293e-02 SHIFT
-   @REKS iter   2:    -2.63379259070888   -2.00209e-03   9.20505e-03 SHIFT
-   @REKS iter   3:    -2.63481072266281   -1.01813e-03   6.78510e-03 ORB-GVB-DIIS
-   @REKS iter   4:    -2.63617304749314   -1.36232e-03   1.38980e-03 ORB-GVB-DIIS
-   @REKS iter   5:    -2.63631855796636   -1.45510e-04   3.03241e-04 ORB-GVB-DIIS
-   @REKS iter   6:    -2.63633307434405   -1.45164e-05   1.62597e-04 ORB-GVB-DIIS
-   @REKS iter   7:    -2.63634475837233   -1.16840e-05   1.10095e-04 ORB-GVB-DIIS
-   @REKS iter   8:    -2.63635033914887   -5.58078e-06   2.98934e-05 ORB-GVB-DIIS
-   @REKS iter   9:    -2.63635166323093   -1.32408e-06   2.36438e-05 ORB-GVB-DIIS
-   @REKS iter  10:    -2.63635175271245   -8.94815e-08   6.78877e-06 ORB-GVB-DIIS
-   @REKS iter  11:    -2.63635175509508   -2.38263e-09   8.41379e-07 ORB-GVB-DIIS
-   @REKS iter  12:    -2.63635175516667   -7.15916e-11   1.87526e-07 ORB-GVB-DIIS
-   @REKS iter  13:    -2.63635175516928   -2.60325e-12   1.15738e-08 ORB-GVB-DIIS
-   @REKS iter  14:    -2.63635175516930   -1.90958e-14   1.15266e-09 ORB-GVB-DIIS
-   @REKS iter  15:    -2.63635175516930    0.00000e+00   9.68272e-11 ORB-GVB-DIIS
-   @REKS iter  16:    -2.63635175516930    1.33227e-15   1.71017e-11 ORB-GVB-DIIS
+   @REKS iter   1:    -2.63635175516930   -2.63635e+00   1.71015e-11 SHIFT
+   @REKS iter   2:    -2.63635175516929    1.77636e-15   1.25853e-11 SHIFT
 
   Energy and wave function converged.
 
@@ -4593,27 +4516,27 @@ Scratch directory: /tmp/
 
       Virtual (6):
 
-         7A      1.000084     8A      1.003697     9A      1.013644
-        10A      1.021949    11A      1.065742    12A      1.196158
+         7A      1.000083     8A      1.003695     9A      1.013645
+        10A      1.021948    11A      1.065744    12A      1.196158
 
-  @REKS Final Energy:    -2.63635175516930
+  @REKS Final Energy:    -2.63635175516929
 
    => Energetics <=
 
     Nuclear Repulsion Energy =              2.3019208664145547
-    One-Electron Energy =                  -7.6651134845584554
-    Two-Electron Energy =                   2.7268408629746066
-    Total Energy =                         -2.6363517551692937
+    One-Electron Energy =                  -7.6651134845589119
+    Two-Electron Energy =                   2.7268408629750618
+    Total Energy =                         -2.6363517551692950
 
    => SA-REKS energy decomposition <=
 
       Config          SA weight       E(config) [Eh]  w_SA * E(config) [Eh]
       ---------------------------------------------------------------------
       PPS1             0.200000      -2.774933803083        -0.554986760617
-      OSS1             0.200000      -2.420110914107        -0.484022182821
-      OSS2             0.200000      -2.467716193011        -0.493543238602
-      OSS3             0.200000      -2.608288220856        -0.521657644171
-      |a,b,c,d,e,f|    0.200000      -2.910709644788        -0.582141928958
+      OSS1             0.200000      -2.420110914106        -0.484022182821
+      OSS2             0.200000      -2.467716193010        -0.493543238602
+      OSS3             0.200000      -2.608288220855        -0.521657644171
+      |a,b,c,d,e,f|    0.200000      -2.910709644792        -0.582141928958
       ---------------------------------------------------------------------
       E[SA-REKS]                                            -2.636351755169
 
@@ -4630,9 +4553,9 @@ Scratch directory: /tmp/
 
       Set     Geminals  Iterations   Last change      Residual
       --------------------------------------------------------
-      n             15           2       0.0e+00       2.4e-11
-      m             30           2       0.0e+00       3.2e-10
-      u             18           2       0.0e+00       6.9e-11
+      n             15           2       0.0e+00       1.5e-12
+      m             30           2       0.0e+00       1.5e-09
+      u             18           2       0.0e+00       9.8e-11
       mt1           36           2       0.0e+00       1.5e-09
       ut1           36           2       0.0e+00       9.8e-11
       --------------------------------------------------------
@@ -4689,7 +4612,7 @@ Scratch directory: /tmp/
 
       Iter      Mean |R|       Max |R|   Remain   Applications   Time [s]
       -------------------------------------------------------------------
-         1     8.401e-16     1.631e-15        0            115       0.00
+         1     7.919e-16     1.617e-15        0            115       0.00
       -------------------------------------------------------------------
       115 roots converged in 1 iterations, 345 operator applications.
 
@@ -4700,7 +4623,7 @@ Scratch directory: /tmp/
 
       Iter      Mean |R|       Max |R|   Remain   Applications   Time [s]
       -------------------------------------------------------------------
-         1     6.618e-16     1.108e-15        0            117       0.00
+         1     6.529e-16     1.035e-15        0            117       0.00
       -------------------------------------------------------------------
       117 roots converged in 1 iterations, 351 operator applications.
 
@@ -4721,56 +4644,56 @@ Scratch directory: /tmp/
 
       State           E [Eh]  E-E(S0) [eV]   Leading configurations (w_j in %)
       ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-      S0     -3.007153047385         0.000   PPS1(13.9); DOSS6(13.4) 2A(b)->4A(d), 3A(c)->5A(e); PPS3(12.1); DOSS17(10.5) 1A(a)->4A(d), 3A(c)->6A(f); DOSS7(7.7) 1A(a)->5A(e), 2A(b)->6A(f); PPS6(6.7); PPS2(5.8); PPS4(5.7); PPS5(5.7)
-      S1     -2.929705374599         2.107   DOSS10(11.3) 1A(a)->5A(e), 2A(b)->4A(d); DOSS15(10.0) 2A(b)->6A(f), 3A(c)->5A(e); DOSS2(9.5) 1A(a)->6A(f), 3A(c)->4A(d); DES3(6.1) 3A(c),3A(c)->4A(d),4A(d); DES9(5.6) 3A(c),3A(c)->4A(d),4A(d)
-      S2     -2.787148124430         5.987   DOSS3(12.8) 2A(b)->5A(e), 3A(c)->4A(d); DES5(6.8) 2A(b),2A(b)->4A(d),4A(d); DES11(6.7) 2A(b),2A(b)->4A(d),4A(d); OSS_DES17(6.1) 1A(a)->5A(e), 3A(c),3A(c)->4A(d),4A(d); DES9(5.3) 3A(c),3A(c)->4A(d),4A(d); OSS_DES18(5.3) 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d); DES6(5.0) 3A(c),3A(c)->5A(e),5A(e)
-      S3     -2.736635576781         7.361   DES2(7.1) 2A(b),2A(b)->5A(e),5A(e); DES17(6.0) 2A(b),2A(b)->5A(e),5A(e); DOSS7(5.8) 1A(a)->5A(e), 2A(b)->6A(f)
+      S0     -3.007153047388         0.000   PPS1(13.9); DOSS6(13.4) 2A(b)->4A(d), 3A(c)->5A(e); PPS3(12.1); DOSS17(10.5) 1A(a)->4A(d), 3A(c)->6A(f); DOSS7(7.7) 1A(a)->5A(e), 2A(b)->6A(f); PPS6(6.7); PPS2(5.8); PPS4(5.7); PPS5(5.7)
+      S1     -2.929705374602         2.107   DOSS10(11.3) 1A(a)->5A(e), 2A(b)->4A(d); DOSS15(10.0) 2A(b)->6A(f), 3A(c)->5A(e); DOSS2(9.5) 1A(a)->6A(f), 3A(c)->4A(d); DES3(6.1) 3A(c),3A(c)->4A(d),4A(d); DES9(5.6) 3A(c),3A(c)->4A(d),4A(d)
+      S2     -2.787148124429         5.987   DOSS3(12.8) 2A(b)->5A(e), 3A(c)->4A(d); DES5(6.8) 2A(b),2A(b)->4A(d),4A(d); DES11(6.7) 2A(b),2A(b)->4A(d),4A(d); OSS_DES17(6.1) 1A(a)->5A(e), 3A(c),3A(c)->4A(d),4A(d); DES9(5.3) 3A(c),3A(c)->4A(d),4A(d); OSS_DES18(5.3) 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d); DES6(5.0) 3A(c),3A(c)->5A(e),5A(e)
+      S3     -2.736635576782         7.361   DES2(7.1) 2A(b),2A(b)->5A(e),5A(e); DES17(6.0) 2A(b),2A(b)->5A(e),5A(e); DOSS7(5.8) 1A(a)->5A(e), 2A(b)->6A(f)
       S4     -2.686673487478         8.721   OSS9(34.9) 3A(c)->4A(d); OSS3(34.8) 3A(c)->4A(d); OSS_DES6(5.6) 2A(b)->5A(e), 3A(c),3A(c)->4A(d),4A(d)
-      S5     -2.650693580060         9.700   OSS16(32.4) 1A(a)->4A(d); OSS13(32.3) 1A(a)->4A(d); DOSS8(5.1) 1A(a)->5A(e), 3A(c)->4A(d)
-      S6     -2.621669573038        10.490   OSS17(26.1) 2A(b)->5A(e); OSS2(20.5) 2A(b)->5A(e); OSS18(9.0) 3A(c)->6A(f); DOSS8(6.9) 1A(a)->5A(e), 3A(c)->4A(d); OSS12(6.0) 3A(c)->6A(f)
-      S7     -2.607056710002        10.887   OSS5(20.9) 2A(b)->4A(d); OSS11(15.6) 2A(b)->4A(d); DOSS3(6.6) 2A(b)->5A(e), 3A(c)->4A(d)
-      S8     -2.592314859273        11.288   OSS12(14.8) 3A(c)->6A(f); OSS18(9.7) 3A(c)->6A(f); DOSS9(8.7) 2A(b)->6A(f), 3A(c)->4A(d); OSS_DES5(7.2) 1A(a)->6A(f), 3A(c),3A(c)->4A(d),4A(d); TOSS_SPS_0(6.4) 1A(a)->6A(f), 2A(b)->5A(e), 3A(c)->4A(d); OSS_DES22(5.9) 2A(b),2A(b)->4A(d),4A(d), 3A(c)->6A(f); DOSS5(5.0) 1A(a)->6A(f), 3A(c)->5A(e)
-      S9     -2.589920742224        11.353   OSS4(14.4) 1A(a)->6A(f); TOSS_SPS_1(13.4) 1A(a)->6A(f), 2A(b)->4A(d), 3A(c)->5A(e); OSS1(13.3) 1A(a)->6A(f); OSS18(8.3) 3A(c)->6A(f); OSS_DES6(6.9) 2A(b)->5A(e), 3A(c),3A(c)->4A(d),4A(d); OSS12(6.2) 3A(c)->6A(f); OSS_DES5(5.6) 1A(a)->6A(f), 3A(c),3A(c)->4A(d),4A(d)
-      S10    -2.588387398906        11.395   OSS6(18.5) 3A(c)->5A(e); OSS15(13.0) 3A(c)->5A(e); DES5(6.9) 2A(b),2A(b)->4A(d),4A(d); DES11(6.7) 2A(b),2A(b)->4A(d),4A(d); OSS5(5.9) 2A(b)->4A(d); OSS11(5.6) 2A(b)->4A(d)
-      S11    -2.574988436292        11.760   OSS5(13.6) 2A(b)->4A(d); OSS11(11.9) 2A(b)->4A(d); DES6(7.2) 3A(c),3A(c)->5A(e),5A(e); OSS7(7.2) 1A(a)->5A(e); DES15(6.7) 3A(c),3A(c)->5A(e),5A(e)
-      S12    -2.569025840352        11.922   OSS6(11.7) 3A(c)->5A(e); OSS15(9.9) 3A(c)->5A(e); DES5(7.3) 2A(b),2A(b)->4A(d),4A(d); DES11(7.0) 2A(b),2A(b)->4A(d),4A(d)
-      S13    -2.561880418391        12.116   OSS18(7.6) 3A(c)->6A(f); OSS_DES6(7.6) 2A(b)->5A(e), 3A(c),3A(c)->4A(d),4A(d); OSS_DES9(6.6) 1A(a)->6A(f), 2A(b),2A(b)->4A(d),4A(d); OSS4(6.5) 1A(a)->6A(f); DOSS9(5.5) 2A(b)->6A(f), 3A(c)->4A(d); TOSS_SPS_2(5.3) 1A(a)->5A(e), 2A(b)->6A(f), 3A(c)->4A(d); DOSS8(5.2) 1A(a)->5A(e), 3A(c)->4A(d)
-      S14    -2.561716619768        12.121   DES3(16.1) 3A(c),3A(c)->4A(d),4A(d); DES9(15.3) 3A(c),3A(c)->4A(d),4A(d); DOSS7(6.7) 1A(a)->5A(e), 2A(b)->6A(f); DOSS18(6.0) 2A(b)->5A(e), 3A(c)->6A(f)
+      S5     -2.650693580058         9.700   OSS16(32.4) 1A(a)->4A(d); OSS13(32.3) 1A(a)->4A(d); DOSS8(5.1) 1A(a)->5A(e), 3A(c)->4A(d)
+      S6     -2.621669573037        10.490   OSS17(26.1) 2A(b)->5A(e); OSS2(20.5) 2A(b)->5A(e); OSS18(9.0) 3A(c)->6A(f); DOSS8(6.9) 1A(a)->5A(e), 3A(c)->4A(d); OSS12(6.0) 3A(c)->6A(f)
+      S7     -2.607056710004        10.887   OSS5(20.9) 2A(b)->4A(d); OSS11(15.6) 2A(b)->4A(d); DOSS3(6.6) 2A(b)->5A(e), 3A(c)->4A(d)
+      S8     -2.592314859270        11.288   OSS12(14.8) 3A(c)->6A(f); OSS18(9.7) 3A(c)->6A(f); DOSS9(8.7) 2A(b)->6A(f), 3A(c)->4A(d); OSS_DES5(7.2) 1A(a)->6A(f), 3A(c),3A(c)->4A(d),4A(d); TOSS_SPS_0(6.4) 1A(a)->6A(f), 2A(b)->5A(e), 3A(c)->4A(d); OSS_DES22(5.9) 2A(b),2A(b)->4A(d),4A(d), 3A(c)->6A(f); DOSS5(5.0) 1A(a)->6A(f), 3A(c)->5A(e)
+      S9     -2.589920742223        11.353   OSS4(14.4) 1A(a)->6A(f); TOSS_SPS_1(13.4) 1A(a)->6A(f), 2A(b)->4A(d), 3A(c)->5A(e); OSS1(13.3) 1A(a)->6A(f); OSS18(8.3) 3A(c)->6A(f); OSS_DES6(6.9) 2A(b)->5A(e), 3A(c),3A(c)->4A(d),4A(d); OSS12(6.2) 3A(c)->6A(f); OSS_DES5(5.6) 1A(a)->6A(f), 3A(c),3A(c)->4A(d),4A(d)
+      S10    -2.588387398905        11.395   OSS6(18.5) 3A(c)->5A(e); OSS15(13.0) 3A(c)->5A(e); DES5(6.9) 2A(b),2A(b)->4A(d),4A(d); DES11(6.7) 2A(b),2A(b)->4A(d),4A(d); OSS5(5.9) 2A(b)->4A(d); OSS11(5.6) 2A(b)->4A(d)
+      S11    -2.574988436291        11.760   OSS5(13.6) 2A(b)->4A(d); OSS11(11.9) 2A(b)->4A(d); DES6(7.2) 3A(c),3A(c)->5A(e),5A(e); OSS7(7.2) 1A(a)->5A(e); DES15(6.7) 3A(c),3A(c)->5A(e),5A(e)
+      S12    -2.569025840350        11.922   OSS6(11.7) 3A(c)->5A(e); OSS15(9.9) 3A(c)->5A(e); DES5(7.3) 2A(b),2A(b)->4A(d),4A(d); DES11(7.0) 2A(b),2A(b)->4A(d),4A(d)
+      S13    -2.561880418387        12.116   OSS18(7.6) 3A(c)->6A(f); OSS_DES6(7.6) 2A(b)->5A(e), 3A(c),3A(c)->4A(d),4A(d); OSS_DES9(6.6) 1A(a)->6A(f), 2A(b),2A(b)->4A(d),4A(d); OSS4(6.5) 1A(a)->6A(f); DOSS9(5.5) 2A(b)->6A(f), 3A(c)->4A(d); TOSS_SPS_2(5.3) 1A(a)->5A(e), 2A(b)->6A(f), 3A(c)->4A(d); DOSS8(5.2) 1A(a)->5A(e), 3A(c)->4A(d)
+      S14    -2.561716619770        12.121   DES3(16.1) 3A(c),3A(c)->4A(d),4A(d); DES9(15.3) 3A(c),3A(c)->4A(d),4A(d); DOSS7(6.7) 1A(a)->5A(e), 2A(b)->6A(f); DOSS18(6.0) 2A(b)->5A(e), 3A(c)->6A(f)
       S15    -2.548267316576        12.487   OSS7(14.3) 1A(a)->5A(e); OSS8(13.7) 2A(b)->6A(f); DOSS15(7.8) 2A(b)->6A(f), 3A(c)->5A(e); OSS_DES21(6.0) 1A(a)->5A(e), 2A(b),2A(b)->4A(d),4A(d); DOSS10(5.8) 1A(a)->5A(e), 2A(b)->4A(d)
       S16    -2.522769551151        13.181   OSS_DES6(30.2) 2A(b)->5A(e), 3A(c),3A(c)->4A(d),4A(d); OSS4(12.9) 1A(a)->6A(f); OSS1(11.4) 1A(a)->6A(f); TOSS_SPS_0(8.1) 1A(a)->6A(f), 2A(b)->5A(e), 3A(c)->4A(d)
-      S17    -2.514834321568        13.397   DOSS_DES2(8.3) 1A(a)->6A(f), 2A(b),2A(b)->5A(e),5A(e), 3A(c)->4A(d); DOSS_DES13(5.4) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->6A(f), 3A(c)->5A(e); OSS_DES25(5.2) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->6A(f); DOSS_DES9(5.0) 1A(a)->5A(e), 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d)
+      S17    -2.514834321570        13.397   DOSS_DES2(8.3) 1A(a)->6A(f), 2A(b),2A(b)->5A(e),5A(e), 3A(c)->4A(d); DOSS_DES13(5.4) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->6A(f), 3A(c)->5A(e); OSS_DES25(5.2) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->6A(f); DOSS_DES9(5.0) 1A(a)->5A(e), 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d)
       S18    -2.504535743137        13.677   OSS8(9.1) 2A(b)->6A(f); OSS10(8.0) 1A(a)->5A(e); OSS7(7.3) 1A(a)->5A(e); OSS15(7.2) 3A(c)->5A(e); OSS6(5.4) 3A(c)->5A(e); OSS14(5.2) 2A(b)->6A(f)
-      S19    -2.485857592079        14.185   OSS14(13.2) 2A(b)->6A(f); OSS10(12.0) 1A(a)->5A(e); OSS_DES18(9.3) 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d); OSS_DES17(8.9) 1A(a)->5A(e), 3A(c),3A(c)->4A(d),4A(d)
-      S20    -2.468236162114        14.665   OSS_DES11(13.8) 1A(a)->6A(f), 3A(c),3A(c)->5A(e),5A(e); DOSS14(13.8) 1A(a)->4A(d), 3A(c)->5A(e); OSS_DES31(9.6) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->5A(e); OSS_DES14(9.4) 1A(a),1A(a)->5A(e),5A(e), 3A(c)->4A(d); DOSS12(8.7) 2A(b)->4A(d), 3A(c)->6A(f); OSS_DES33(5.2) 1A(a)->4A(d), 2A(b),2A(b)->5A(e),5A(e)
+      S19    -2.485857592078        14.185   OSS14(13.2) 2A(b)->6A(f); OSS10(12.0) 1A(a)->5A(e); OSS_DES18(9.3) 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d); OSS_DES17(8.9) 1A(a)->5A(e), 3A(c),3A(c)->4A(d),4A(d)
+      S20    -2.468236162113        14.665   OSS_DES11(13.8) 1A(a)->6A(f), 3A(c),3A(c)->5A(e),5A(e); DOSS14(13.8) 1A(a)->4A(d), 3A(c)->5A(e); OSS_DES31(9.6) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->5A(e); OSS_DES14(9.4) 1A(a),1A(a)->5A(e),5A(e), 3A(c)->4A(d); DOSS12(8.7) 2A(b)->4A(d), 3A(c)->6A(f); OSS_DES33(5.2) 1A(a)->4A(d), 2A(b),2A(b)->5A(e),5A(e)
       S21    -2.456357918920        14.988   DES2(13.8) 2A(b),2A(b)->5A(e),5A(e); DES17(10.3) 2A(b),2A(b)->5A(e),5A(e); DES1(8.4) 1A(a),1A(a)->6A(f),6A(f); DDES17(5.6) 1A(a),1A(a)->4A(d),4A(d), 3A(c),3A(c)->6A(f),6A(f); DOSS17(5.3) 1A(a)->4A(d), 3A(c)->6A(f)
-      S22    -2.452762493102        15.086   OSS_DES5(18.7) 1A(a)->6A(f), 3A(c),3A(c)->4A(d),4A(d); OSS_DES4(14.1) 2A(b),2A(b)->5A(e),5A(e), 3A(c)->4A(d); OSS_DES9(8.8) 1A(a)->6A(f), 2A(b),2A(b)->4A(d),4A(d); OSS_DES16(5.0) 2A(b),2A(b)->6A(f),6A(f), 3A(c)->4A(d)
+      S22    -2.452762493100        15.086   OSS_DES5(18.7) 1A(a)->6A(f), 3A(c),3A(c)->4A(d),4A(d); OSS_DES4(14.1) 2A(b),2A(b)->5A(e),5A(e), 3A(c)->4A(d); OSS_DES9(8.8) 1A(a)->6A(f), 2A(b),2A(b)->4A(d),4A(d); OSS_DES16(5.0) 2A(b),2A(b)->6A(f),6A(f), 3A(c)->4A(d)
       S23    -2.439252685784        15.453   DOSS9(13.8) 2A(b)->6A(f), 3A(c)->4A(d); DOSS8(8.2) 1A(a)->5A(e), 3A(c)->4A(d); DOSS13(8.0) 1A(a)->4A(d), 2A(b)->6A(f); OSS_DES29(7.5) 1A(a)->4A(d), 3A(c),3A(c)->5A(e),5A(e); DOSS12(6.1) 2A(b)->4A(d), 3A(c)->6A(f); OSS_DES32(5.9) 1A(a),1A(a)->4A(d),4A(d), 3A(c)->6A(f)
       S24    -2.438116885431        15.484   DOSS1(8.7) 1A(a)->6A(f), 2A(b)->5A(e); OSS10(7.2) 1A(a)->5A(e); DES13(5.8) 1A(a),1A(a)->4A(d),4A(d); DES16(5.3) 1A(a),1A(a)->4A(d),4A(d)
-      S25    -2.428770472973        15.739   OSS14(14.5) 2A(b)->6A(f); OSS8(8.8) 2A(b)->6A(f); DES18(8.5) 3A(c),3A(c)->6A(f),6A(f); DES12(8.0) 3A(c),3A(c)->6A(f),6A(f)
-      S26    -2.413085282520        16.165   DOSS16(9.3) 1A(a)->4A(d), 2A(b)->5A(e); DOSS2(5.0) 1A(a)->6A(f), 3A(c)->4A(d); OSS_DES19(4.7) 1A(a),1A(a)->5A(e),5A(e), 2A(b)->4A(d)
-      S27    -2.409348497612        16.267   DOSS11(29.5) 1A(a)->5A(e), 3A(c)->6A(f); DOSS13(16.3) 1A(a)->4A(d), 2A(b)->6A(f); DOSS12(14.1) 2A(b)->4A(d), 3A(c)->6A(f); DOSS14(13.5) 1A(a)->4A(d), 3A(c)->5A(e)
-      S28    -2.404487564554        16.399   DOSS10(24.5) 1A(a)->5A(e), 2A(b)->4A(d); DOSS6(9.9) 2A(b)->4A(d), 3A(c)->5A(e); DOSS15(9.1) 2A(b)->6A(f), 3A(c)->5A(e); OSS_DES12(6.4) 2A(b)->4A(d), 3A(c),3A(c)->5A(e),5A(e); DES4(5.0) 1A(a),1A(a)->6A(f),6A(f)
-      S29    -2.386666485004        16.884   OSS_DES36(9.7) 2A(b)->5A(e), 3A(c),3A(c)->6A(f),6A(f); OSS_DES16(8.1) 2A(b),2A(b)->6A(f),6A(f), 3A(c)->4A(d); OSS_DES27(7.5) 1A(a)->4A(d), 2A(b),2A(b)->6A(f),6A(f); OSS_DES2(6.1) 1A(a),1A(a)->6A(f),6A(f), 3A(c)->4A(d); OSS_DES3(5.8) 1A(a)->6A(f), 2A(b),2A(b)->5A(e),5A(e); OSS_DES35(5.6) 1A(a)->4A(d), 3A(c),3A(c)->6A(f),6A(f); OSS_DES1(5.5) 1A(a),1A(a)->6A(f),6A(f), 2A(b)->5A(e); DOSS14(5.4) 1A(a)->4A(d), 3A(c)->5A(e); DOSS5(5.4) 1A(a)->6A(f), 3A(c)->5A(e)
+      S25    -2.428770472971        15.739   OSS14(14.5) 2A(b)->6A(f); OSS8(8.8) 2A(b)->6A(f); DES18(8.5) 3A(c),3A(c)->6A(f),6A(f); DES12(8.0) 3A(c),3A(c)->6A(f),6A(f)
+      S26    -2.413085282519        16.165   DOSS16(9.3) 1A(a)->4A(d), 2A(b)->5A(e); DOSS2(5.0) 1A(a)->6A(f), 3A(c)->4A(d); OSS_DES19(4.7) 1A(a),1A(a)->5A(e),5A(e), 2A(b)->4A(d)
+      S27    -2.409348497608        16.267   DOSS11(29.5) 1A(a)->5A(e), 3A(c)->6A(f); DOSS13(16.3) 1A(a)->4A(d), 2A(b)->6A(f); DOSS12(14.1) 2A(b)->4A(d), 3A(c)->6A(f); DOSS14(13.5) 1A(a)->4A(d), 3A(c)->5A(e)
+      S28    -2.404487564552        16.399   DOSS10(24.5) 1A(a)->5A(e), 2A(b)->4A(d); DOSS6(9.9) 2A(b)->4A(d), 3A(c)->5A(e); DOSS15(9.1) 2A(b)->6A(f), 3A(c)->5A(e); OSS_DES12(6.4) 2A(b)->4A(d), 3A(c),3A(c)->5A(e),5A(e); DES4(5.0) 1A(a),1A(a)->6A(f),6A(f)
+      S29    -2.386666485000        16.884   OSS_DES36(9.7) 2A(b)->5A(e), 3A(c),3A(c)->6A(f),6A(f); OSS_DES16(8.1) 2A(b),2A(b)->6A(f),6A(f), 3A(c)->4A(d); OSS_DES27(7.5) 1A(a)->4A(d), 2A(b),2A(b)->6A(f),6A(f); OSS_DES2(6.1) 1A(a),1A(a)->6A(f),6A(f), 3A(c)->4A(d); OSS_DES3(5.8) 1A(a)->6A(f), 2A(b),2A(b)->5A(e),5A(e); OSS_DES35(5.6) 1A(a)->4A(d), 3A(c),3A(c)->6A(f),6A(f); OSS_DES1(5.5) 1A(a),1A(a)->6A(f),6A(f), 2A(b)->5A(e); DOSS14(5.4) 1A(a)->4A(d), 3A(c)->5A(e); DOSS5(5.4) 1A(a)->6A(f), 3A(c)->5A(e)
       S30    -2.381539719650        17.024   OSS_DES17(18.4) 1A(a)->5A(e), 3A(c),3A(c)->4A(d),4A(d); DOSS18(10.2) 2A(b)->5A(e), 3A(c)->6A(f); OSS_DES12(8.2) 2A(b)->4A(d), 3A(c),3A(c)->5A(e),5A(e); OSS_DES18(7.4) 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d); OSS_DES10(6.0) 2A(b),2A(b)->4A(d),4A(d), 3A(c)->5A(e); OSS_DES25(5.0) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->6A(f)
       S31    -2.379158746839        17.089   DOSS_DES9(13.1) 1A(a)->5A(e), 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d); DOSS3(8.3) 2A(b)->5A(e), 3A(c)->4A(d); OSS_DES10(6.8) 2A(b),2A(b)->4A(d),4A(d), 3A(c)->5A(e)
       S32    -2.378437627509        17.108   DOSS8(12.8) 1A(a)->5A(e), 3A(c)->4A(d); OSS_DES32(12.0) 1A(a),1A(a)->4A(d),4A(d), 3A(c)->6A(f); OSS_DES33(8.8) 1A(a)->4A(d), 2A(b),2A(b)->5A(e),5A(e)
-      S33    -2.368063315287        17.391   OSS_DES4(9.3) 2A(b),2A(b)->5A(e),5A(e), 3A(c)->4A(d); DOSS5(8.5) 1A(a)->6A(f), 3A(c)->5A(e); TOSS_SPS_2(8.2) 1A(a)->5A(e), 2A(b)->6A(f), 3A(c)->4A(d); DOSS13(8.0) 1A(a)->4A(d), 2A(b)->6A(f); DOSS9(7.9) 2A(b)->6A(f), 3A(c)->4A(d); OSS_DES35(7.3) 1A(a)->4A(d), 3A(c),3A(c)->6A(f),6A(f)
-      S34    -2.361631979956        17.566   OSS_DES23(14.9) 1A(a)->5A(e), 3A(c),3A(c)->6A(f),6A(f); OSS_DES28(11.8) 2A(b),2A(b)->6A(f),6A(f), 3A(c)->5A(e); OSS_DES30(6.5) 2A(b)->6A(f), 3A(c),3A(c)->5A(e),5A(e); OSS_DES25(6.5) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->6A(f); OSS_DES15(5.6) 1A(a)->5A(e), 2A(b),2A(b)->6A(f),6A(f); OSS_DES19(5.2) 1A(a),1A(a)->5A(e),5A(e), 2A(b)->4A(d)
-      S35    -2.335571740137        18.275   DOSS12(17.8) 2A(b)->4A(d), 3A(c)->6A(f); DOSS14(16.1) 1A(a)->4A(d), 3A(c)->5A(e); DOSS13(7.6) 1A(a)->4A(d), 2A(b)->6A(f); DOSS9(6.3) 2A(b)->6A(f), 3A(c)->4A(d)
-      S36    -2.329270490122        18.446   DOSS4(12.5) 1A(a)->6A(f), 2A(b)->4A(d); OSS_DES29(9.5) 1A(a)->4A(d), 3A(c),3A(c)->5A(e),5A(e); TOSS_SPS_3(6.7) 1A(a)->5A(e), 2A(b)->4A(d), 3A(c)->6A(f); DOSS11(6.6) 1A(a)->5A(e), 3A(c)->6A(f); OSS_DES22(6.4) 2A(b),2A(b)->4A(d),4A(d), 3A(c)->6A(f); DOSS12(6.1) 2A(b)->4A(d), 3A(c)->6A(f); OSS_DES32(5.5) 1A(a),1A(a)->4A(d),4A(d), 3A(c)->6A(f); DOSS8(5.4) 1A(a)->5A(e), 3A(c)->4A(d); DOSS9(5.0) 2A(b)->6A(f), 3A(c)->4A(d)
-      S37    -2.324910604810        18.565   DOSS_DES9(10.8) 1A(a)->5A(e), 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d); DDES3(7.2) 2A(b),2A(b)->5A(e),5A(e), 3A(c),3A(c)->4A(d),4A(d); DDES6(5.8) 2A(b),2A(b)->4A(d),4A(d), 3A(c),3A(c)->5A(e),5A(e); DOSS_DES13(5.2) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->6A(f), 3A(c)->5A(e); DOSS_DES12(5.2) 1A(a)->5A(e), 2A(b)->4A(d), 3A(c),3A(c)->6A(f),6A(f); OSS_DES21(5.0) 1A(a)->5A(e), 2A(b),2A(b)->4A(d),4A(d)
-      S38    -2.315710393331        18.815   OSS_DES5(10.6) 1A(a)->6A(f), 3A(c),3A(c)->4A(d),4A(d); OSS_DES9(9.4) 1A(a)->6A(f), 2A(b),2A(b)->4A(d),4A(d); OSS_DDES3(6.5) 1A(a)->6A(f), 2A(b),2A(b)->5A(e),5A(e), 3A(c),3A(c)->4A(d),4A(d); OSS_DES4(6.4) 2A(b),2A(b)->5A(e),5A(e), 3A(c)->4A(d); TOSS_SPS_0(6.2) 1A(a)->6A(f), 2A(b)->5A(e), 3A(c)->4A(d); OSS1(6.0) 1A(a)->6A(f); OSS_DES11(5.5) 1A(a)->6A(f), 3A(c),3A(c)->5A(e),5A(e)
-      S39    -2.311504971362        18.930   DOSS_DES16(12.8) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->5A(e), 3A(c)->6A(f); DOSS3(9.6) 2A(b)->5A(e), 3A(c)->4A(d); DDES8(7.9) 1A(a),1A(a)->5A(e),5A(e), 3A(c),3A(c)->4A(d),4A(d); DOSS6(7.6) 2A(b)->4A(d), 3A(c)->5A(e); DDES14(6.6) 1A(a),1A(a)->4A(d),4A(d), 3A(c),3A(c)->5A(e),5A(e)
-      S40    -2.287682727489        19.578   DOSS6(8.9) 2A(b)->4A(d), 3A(c)->5A(e); DOSS_DES18(8.6) 1A(a)->4A(d), 2A(b)->5A(e), 3A(c),3A(c)->6A(f),6A(f); OSS_DES21(8.3) 1A(a)->5A(e), 2A(b),2A(b)->4A(d),4A(d); DDES12(5.3) 2A(b),2A(b)->4A(d),4A(d), 3A(c),3A(c)->6A(f),6A(f)
-      S41    -2.284254869183        19.671   DOSS5(9.7) 1A(a)->6A(f), 3A(c)->5A(e); OSS_DES2(9.1) 1A(a),1A(a)->6A(f),6A(f), 3A(c)->4A(d); TOSS_SPS_2(8.6) 1A(a)->5A(e), 2A(b)->6A(f), 3A(c)->4A(d); DOSS_DES5(8.3) 1A(a)->6A(f), 2A(b),2A(b)->4A(d),4A(d), 3A(c)->5A(e); DOSS_DES6(7.9) 1A(a)->6A(f), 2A(b)->4A(d), 3A(c),3A(c)->5A(e),5A(e); DOSS4(7.5) 1A(a)->6A(f), 2A(b)->4A(d); OSS_DES22(7.1) 2A(b),2A(b)->4A(d),4A(d), 3A(c)->6A(f); DOSS11(5.8) 1A(a)->5A(e), 3A(c)->6A(f)
-      S42    -2.273007863630        19.977   DOSS4(17.9) 1A(a)->6A(f), 2A(b)->4A(d); DOSS8(10.9) 1A(a)->5A(e), 3A(c)->4A(d); DOSS5(8.4) 1A(a)->6A(f), 3A(c)->5A(e); OSS_DES33(8.1) 1A(a)->4A(d), 2A(b),2A(b)->5A(e),5A(e); OSS_DES35(5.3) 1A(a)->4A(d), 3A(c),3A(c)->6A(f),6A(f)
-      S43    -2.266603981138        20.151   DOSS2(12.5) 1A(a)->6A(f), 3A(c)->4A(d); DOSS_DES1(9.9) 1A(a),1A(a)->6A(f),6A(f), 2A(b)->5A(e), 3A(c)->4A(d); DOSS_DES3(8.5) 1A(a)->6A(f), 2A(b)->5A(e), 3A(c),3A(c)->4A(d),4A(d); DES4(5.4) 1A(a),1A(a)->6A(f),6A(f); DDES13(5.3) 1A(a),1A(a)->4A(d),4A(d), 2A(b),2A(b)->6A(f),6A(f)
-      S44    -2.266595658908        20.152   DOSS5(14.8) 1A(a)->6A(f), 3A(c)->5A(e); DOSS9(11.1) 2A(b)->6A(f), 3A(c)->4A(d); OSS_DES20(6.5) 1A(a),1A(a)->5A(e),5A(e), 3A(c)->6A(f)
-      S45    -2.256983281931        20.413   OSS_DES25(10.8) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->6A(f); OSS_DES7(8.5) 1A(a),1A(a)->6A(f),6A(f), 2A(b)->4A(d); DOSS6(6.1) 2A(b)->4A(d), 3A(c)->5A(e); OSS_DES8(5.5) 1A(a),1A(a)->6A(f),6A(f), 3A(c)->5A(e)
+      S33    -2.368063315284        17.391   OSS_DES4(9.3) 2A(b),2A(b)->5A(e),5A(e), 3A(c)->4A(d); DOSS5(8.5) 1A(a)->6A(f), 3A(c)->5A(e); TOSS_SPS_2(8.2) 1A(a)->5A(e), 2A(b)->6A(f), 3A(c)->4A(d); DOSS13(8.0) 1A(a)->4A(d), 2A(b)->6A(f); DOSS9(7.9) 2A(b)->6A(f), 3A(c)->4A(d); OSS_DES35(7.3) 1A(a)->4A(d), 3A(c),3A(c)->6A(f),6A(f)
+      S34    -2.361631979954        17.566   OSS_DES23(14.9) 1A(a)->5A(e), 3A(c),3A(c)->6A(f),6A(f); OSS_DES28(11.8) 2A(b),2A(b)->6A(f),6A(f), 3A(c)->5A(e); OSS_DES30(6.5) 2A(b)->6A(f), 3A(c),3A(c)->5A(e),5A(e); OSS_DES25(6.5) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->6A(f); OSS_DES15(5.6) 1A(a)->5A(e), 2A(b),2A(b)->6A(f),6A(f); OSS_DES19(5.2) 1A(a),1A(a)->5A(e),5A(e), 2A(b)->4A(d)
+      S35    -2.335571740136        18.275   DOSS12(17.8) 2A(b)->4A(d), 3A(c)->6A(f); DOSS14(16.1) 1A(a)->4A(d), 3A(c)->5A(e); DOSS13(7.6) 1A(a)->4A(d), 2A(b)->6A(f); DOSS9(6.3) 2A(b)->6A(f), 3A(c)->4A(d)
+      S36    -2.329270490119        18.446   DOSS4(12.5) 1A(a)->6A(f), 2A(b)->4A(d); OSS_DES29(9.5) 1A(a)->4A(d), 3A(c),3A(c)->5A(e),5A(e); TOSS_SPS_3(6.7) 1A(a)->5A(e), 2A(b)->4A(d), 3A(c)->6A(f); DOSS11(6.6) 1A(a)->5A(e), 3A(c)->6A(f); OSS_DES22(6.4) 2A(b),2A(b)->4A(d),4A(d), 3A(c)->6A(f); DOSS12(6.1) 2A(b)->4A(d), 3A(c)->6A(f); OSS_DES32(5.5) 1A(a),1A(a)->4A(d),4A(d), 3A(c)->6A(f); DOSS8(5.4) 1A(a)->5A(e), 3A(c)->4A(d); DOSS9(5.0) 2A(b)->6A(f), 3A(c)->4A(d)
+      S37    -2.324910604812        18.565   DOSS_DES9(10.8) 1A(a)->5A(e), 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d); DDES3(7.2) 2A(b),2A(b)->5A(e),5A(e), 3A(c),3A(c)->4A(d),4A(d); DDES6(5.8) 2A(b),2A(b)->4A(d),4A(d), 3A(c),3A(c)->5A(e),5A(e); DOSS_DES13(5.2) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->6A(f), 3A(c)->5A(e); DOSS_DES12(5.2) 1A(a)->5A(e), 2A(b)->4A(d), 3A(c),3A(c)->6A(f),6A(f); OSS_DES21(5.0) 1A(a)->5A(e), 2A(b),2A(b)->4A(d),4A(d)
+      S38    -2.315710393328        18.815   OSS_DES5(10.6) 1A(a)->6A(f), 3A(c),3A(c)->4A(d),4A(d); OSS_DES9(9.4) 1A(a)->6A(f), 2A(b),2A(b)->4A(d),4A(d); OSS_DDES3(6.5) 1A(a)->6A(f), 2A(b),2A(b)->5A(e),5A(e), 3A(c),3A(c)->4A(d),4A(d); OSS_DES4(6.4) 2A(b),2A(b)->5A(e),5A(e), 3A(c)->4A(d); TOSS_SPS_0(6.2) 1A(a)->6A(f), 2A(b)->5A(e), 3A(c)->4A(d); OSS1(6.0) 1A(a)->6A(f); OSS_DES11(5.5) 1A(a)->6A(f), 3A(c),3A(c)->5A(e),5A(e)
+      S39    -2.311504971361        18.930   DOSS_DES16(12.8) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->5A(e), 3A(c)->6A(f); DOSS3(9.6) 2A(b)->5A(e), 3A(c)->4A(d); DDES8(7.9) 1A(a),1A(a)->5A(e),5A(e), 3A(c),3A(c)->4A(d),4A(d); DOSS6(7.6) 2A(b)->4A(d), 3A(c)->5A(e); DDES14(6.6) 1A(a),1A(a)->4A(d),4A(d), 3A(c),3A(c)->5A(e),5A(e)
+      S40    -2.287682727486        19.578   DOSS6(8.9) 2A(b)->4A(d), 3A(c)->5A(e); DOSS_DES18(8.6) 1A(a)->4A(d), 2A(b)->5A(e), 3A(c),3A(c)->6A(f),6A(f); OSS_DES21(8.3) 1A(a)->5A(e), 2A(b),2A(b)->4A(d),4A(d); DDES12(5.3) 2A(b),2A(b)->4A(d),4A(d), 3A(c),3A(c)->6A(f),6A(f)
+      S41    -2.284254869180        19.671   DOSS5(9.7) 1A(a)->6A(f), 3A(c)->5A(e); OSS_DES2(9.1) 1A(a),1A(a)->6A(f),6A(f), 3A(c)->4A(d); TOSS_SPS_2(8.6) 1A(a)->5A(e), 2A(b)->6A(f), 3A(c)->4A(d); DOSS_DES5(8.3) 1A(a)->6A(f), 2A(b),2A(b)->4A(d),4A(d), 3A(c)->5A(e); DOSS_DES6(7.9) 1A(a)->6A(f), 2A(b)->4A(d), 3A(c),3A(c)->5A(e),5A(e); DOSS4(7.5) 1A(a)->6A(f), 2A(b)->4A(d); OSS_DES22(7.1) 2A(b),2A(b)->4A(d),4A(d), 3A(c)->6A(f); DOSS11(5.8) 1A(a)->5A(e), 3A(c)->6A(f)
+      S42    -2.273007863627        19.977   DOSS4(17.9) 1A(a)->6A(f), 2A(b)->4A(d); DOSS8(10.9) 1A(a)->5A(e), 3A(c)->4A(d); DOSS5(8.4) 1A(a)->6A(f), 3A(c)->5A(e); OSS_DES33(8.1) 1A(a)->4A(d), 2A(b),2A(b)->5A(e),5A(e); OSS_DES35(5.3) 1A(a)->4A(d), 3A(c),3A(c)->6A(f),6A(f)
+      S43    -2.266603981135        20.151   DOSS2(12.5) 1A(a)->6A(f), 3A(c)->4A(d); DOSS_DES1(9.9) 1A(a),1A(a)->6A(f),6A(f), 2A(b)->5A(e), 3A(c)->4A(d); DOSS_DES3(8.5) 1A(a)->6A(f), 2A(b)->5A(e), 3A(c),3A(c)->4A(d),4A(d); DES4(5.4) 1A(a),1A(a)->6A(f),6A(f); DDES13(5.3) 1A(a),1A(a)->4A(d),4A(d), 2A(b),2A(b)->6A(f),6A(f)
+      S44    -2.266595658909        20.152   DOSS5(14.8) 1A(a)->6A(f), 3A(c)->5A(e); DOSS9(11.1) 2A(b)->6A(f), 3A(c)->4A(d); OSS_DES20(6.5) 1A(a),1A(a)->5A(e),5A(e), 3A(c)->6A(f)
+      S45    -2.256983281930        20.413   OSS_DES25(10.8) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->6A(f); OSS_DES7(8.5) 1A(a),1A(a)->6A(f),6A(f), 2A(b)->4A(d); DOSS6(6.1) 2A(b)->4A(d), 3A(c)->5A(e); OSS_DES8(5.5) 1A(a),1A(a)->6A(f),6A(f), 3A(c)->5A(e)
       S46    -2.252625312473        20.532   OSS_DES34(17.0) 2A(b),2A(b)->5A(e),5A(e), 3A(c)->6A(f); OSS_DES3(13.3) 1A(a)->6A(f), 2A(b),2A(b)->5A(e),5A(e); OSS_DES33(8.2) 1A(a)->4A(d), 2A(b),2A(b)->5A(e),5A(e); OSS_DES2(6.3) 1A(a),1A(a)->6A(f),6A(f), 3A(c)->4A(d); DOSS12(5.4) 2A(b)->4A(d), 3A(c)->6A(f)
-      S47    -2.247625760965        20.668   DOSS1(10.6) 1A(a)->6A(f), 2A(b)->5A(e); DOSS_DES18(7.2) 1A(a)->4A(d), 2A(b)->5A(e), 3A(c),3A(c)->6A(f),6A(f); DOSS18(6.3) 2A(b)->5A(e), 3A(c)->6A(f); DOSS17(6.0) 1A(a)->4A(d), 3A(c)->6A(f)
-      S48    -2.225857609834        21.260   DOSS7(24.1) 1A(a)->5A(e), 2A(b)->6A(f); DOSS1(8.5) 1A(a)->6A(f), 2A(b)->5A(e); OSS_DES30(6.6) 2A(b)->6A(f), 3A(c),3A(c)->5A(e),5A(e); DOSS3(6.6) 2A(b)->5A(e), 3A(c)->4A(d)
-      S49    -2.211675563540        21.646   OSS_DES3(10.1) 1A(a)->6A(f), 2A(b),2A(b)->5A(e),5A(e); TOSS_SPS_2(6.4) 1A(a)->5A(e), 2A(b)->6A(f), 3A(c)->4A(d); OSS_DES6(6.3) 2A(b)->5A(e), 3A(c),3A(c)->4A(d),4A(d); OSS_DES14(6.2) 1A(a),1A(a)->5A(e),5A(e), 3A(c)->4A(d); DOSS_DES7(6.1) 1A(a),1A(a)->5A(e),5A(e), 2A(b)->6A(f), 3A(c)->4A(d); DOSS_DES5(5.3) 1A(a)->6A(f), 2A(b),2A(b)->4A(d),4A(d), 3A(c)->5A(e); DOSS_DES6(5.3) 1A(a)->6A(f), 2A(b)->4A(d), 3A(c),3A(c)->5A(e),5A(e); OSS_DDES3(5.2) 1A(a)->6A(f), 2A(b),2A(b)->5A(e),5A(e), 3A(c),3A(c)->4A(d),4A(d); TOSS_SPS_0(5.2) 1A(a)->6A(f), 2A(b)->5A(e), 3A(c)->4A(d); OSS_DES16(5.1) 2A(b),2A(b)->6A(f),6A(f), 3A(c)->4A(d)
+      S47    -2.247625760964        20.668   DOSS1(10.6) 1A(a)->6A(f), 2A(b)->5A(e); DOSS_DES18(7.2) 1A(a)->4A(d), 2A(b)->5A(e), 3A(c),3A(c)->6A(f),6A(f); DOSS18(6.3) 2A(b)->5A(e), 3A(c)->6A(f); DOSS17(6.0) 1A(a)->4A(d), 3A(c)->6A(f)
+      S48    -2.225857609833        21.260   DOSS7(24.1) 1A(a)->5A(e), 2A(b)->6A(f); DOSS1(8.5) 1A(a)->6A(f), 2A(b)->5A(e); OSS_DES30(6.6) 2A(b)->6A(f), 3A(c),3A(c)->5A(e),5A(e); DOSS3(6.6) 2A(b)->5A(e), 3A(c)->4A(d)
+      S49    -2.211675563539        21.646   OSS_DES3(10.1) 1A(a)->6A(f), 2A(b),2A(b)->5A(e),5A(e); TOSS_SPS_2(6.4) 1A(a)->5A(e), 2A(b)->6A(f), 3A(c)->4A(d); OSS_DES6(6.3) 2A(b)->5A(e), 3A(c),3A(c)->4A(d),4A(d); OSS_DES14(6.2) 1A(a),1A(a)->5A(e),5A(e), 3A(c)->4A(d); DOSS_DES7(6.1) 1A(a),1A(a)->5A(e),5A(e), 2A(b)->6A(f), 3A(c)->4A(d); DOSS_DES5(5.3) 1A(a)->6A(f), 2A(b),2A(b)->4A(d),4A(d), 3A(c)->5A(e); DOSS_DES6(5.3) 1A(a)->6A(f), 2A(b)->4A(d), 3A(c),3A(c)->5A(e),5A(e); OSS_DDES3(5.2) 1A(a)->6A(f), 2A(b),2A(b)->5A(e),5A(e), 3A(c),3A(c)->4A(d),4A(d); TOSS_SPS_0(5.2) 1A(a)->6A(f), 2A(b)->5A(e), 3A(c)->4A(d); OSS_DES16(5.1) 2A(b),2A(b)->6A(f),6A(f), 3A(c)->4A(d)
       ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
       w_j = c_j (S c)_j = Chirgwin-Coulson weight of configuration j in the state, sum_j w_j = 100 %;
       listed: the 3 largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
@@ -4839,56 +4762,56 @@ Scratch directory: /tmp/
 
       State           E [Eh]  E-E(S0) [eV]   Leading configurations (w_j in %)
       -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-      ref    -3.007153047385         0.000   S0 of cassette 0
-      T1     -2.991141754267         0.436   T_PPS3(19.4) 3A(c)->4A(d); T_PPS2(17.2) 2A(b)->5A(e); T_PPS9(16.0) 3A(c)->4A(d); T_PPS1(11.7) 1A(a)->6A(f); T_PPS17(8.9) 2A(b)->5A(e); T_PPS4(5.0) 1A(a)->6A(f)
-      T2     -2.933349516862         2.008   T_PPS16(16.6) 1A(a)->4A(d); T_PPS13(14.7) 1A(a)->4A(d); T_PPS18(13.3) 3A(c)->6A(f); T_PPS12(10.4) 3A(c)->6A(f); T_PPS17(7.7) 2A(b)->5A(e)
-      T3     -2.872403500200         3.667   T_PPS5(19.9) 2A(b)->4A(d); T_PPS11(17.5) 2A(b)->4A(d); T_PPS6(17.4) 3A(c)->5A(e); T_PPS15(15.1) 3A(c)->5A(e); T_PPS7(6.5) 1A(a)->5A(e); T_PPS10(6.4) 1A(a)->5A(e); T_PPS14(6.2) 2A(b)->6A(f); T_PPS8(5.8) 2A(b)->6A(f)
-      T4     -2.823209702531         5.005   T_DES29(6.6) 1A(a)->4A(d), 3A(c),3A(c)->5A(e),5A(e); T_DES33(5.8) 1A(a)->4A(d), 2A(b),2A(b)->5A(e),5A(e); T_DES22(5.6) 2A(b),2A(b)->4A(d),4A(d), 3A(c)->6A(f); T_DES35(5.5) 1A(a)->4A(d), 3A(c),3A(c)->6A(f),6A(f); T_DES32(5.5) 1A(a),1A(a)->4A(d),4A(d), 3A(c)->6A(f); T_DES5(5.0) 1A(a)->6A(f), 3A(c),3A(c)->4A(d),4A(d)
-      T5     -2.739489571389         7.283   T_PPS7(11.8) 1A(a)->5A(e); T_OSS20(10.4) 1A(a)->5A(e), 2A(b)->4A(d); T_OSS12(9.9) 2A(b)->4A(d), 3A(c)->5A(e); T_OSS11(8.7) 2A(b)->4A(d), 3A(c)->5A(e); T_PPS8(8.2) 2A(b)->6A(f); T_OSS19(7.3) 1A(a)->5A(e), 2A(b)->4A(d); T_OSS30(6.8) 2A(b)->6A(f), 3A(c)->5A(e); T_PPS10(5.4) 1A(a)->5A(e)
-      T6     -2.723882803534         7.708   T_PPS4(11.2) 1A(a)->6A(f); T_PPS9(9.3) 3A(c)->4A(d); T_PPS3(8.9) 3A(c)->4A(d); T_PPS1(8.5) 1A(a)->6A(f); T_OSS28(5.9) 1A(a)->4A(d), 3A(c)->5A(e); T_OSS21(5.6) 1A(a)->5A(e), 3A(c)->6A(f); T_OSS15(5.4) 1A(a)->5A(e), 3A(c)->4A(d); T_OSS23(5.2) 2A(b)->4A(d), 3A(c)->6A(f); T_OSS26(5.0) 1A(a)->4A(d), 2A(b)->6A(f)
-      T7     -2.687471712234         8.699   T_DES10(13.8) 2A(b),2A(b)->4A(d),4A(d), 3A(c)->5A(e); T_DES17(12.0) 1A(a)->5A(e), 3A(c),3A(c)->4A(d),4A(d); T_DES12(11.6) 2A(b)->4A(d), 3A(c),3A(c)->5A(e),5A(e); T_DES18(7.7) 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d); T_OSS31(6.0) 1A(a)->4A(d), 2A(b)->5A(e)
-      T8     -2.668203276869         9.223   T_OSS6(33.7) 2A(b)->5A(e), 3A(c)->4A(d); T_PPS15(11.3) 3A(c)->5A(e); T_PPS6(11.0) 3A(c)->5A(e); T_OSS11(9.2) 2A(b)->4A(d), 3A(c)->5A(e); T_PPS5(9.2) 2A(b)->4A(d); T_PPS11(8.3) 2A(b)->4A(d); T_OSS12(7.2) 2A(b)->4A(d), 3A(c)->5A(e)
-      T9     -2.661698775194         9.400   T_PPS13(16.7) 1A(a)->4A(d); T_PPS16(16.2) 1A(a)->4A(d); T_OSS16(7.6) 1A(a)->5A(e), 3A(c)->4A(d); T_PPS12(6.1) 3A(c)->6A(f); T_DES6(5.4) 2A(b)->5A(e), 3A(c),3A(c)->4A(d),4A(d); T_PPS18(5.1) 3A(c)->6A(f)
-      T10    -2.642803325789         9.914   T_DES6(22.9) 2A(b)->5A(e), 3A(c),3A(c)->4A(d),4A(d); T_DES31(7.8) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->5A(e); T_PPS18(6.5) 3A(c)->6A(f); T_PPS12(6.3) 3A(c)->6A(f)
-      T11    -2.629072028814        10.288   T_PPS14(10.5) 2A(b)->6A(f); T_PPS10(9.6) 1A(a)->5A(e); T_PPS8(7.8) 2A(b)->6A(f); T_OSS5(7.1) 2A(b)->5A(e), 3A(c)->4A(d); T_PPS7(6.9) 1A(a)->5A(e); T_OSS4(6.5) 1A(a)->6A(f), 3A(c)->4A(d); T_OSS20(6.2) 1A(a)->5A(e), 2A(b)->4A(d); T_OSS6(5.7) 2A(b)->5A(e), 3A(c)->4A(d); T_OSS30(5.7) 2A(b)->6A(f), 3A(c)->5A(e)
+      ref    -3.007153047388         0.000   S0 of cassette 0
+      T1     -2.991141754271         0.436   T_PPS3(19.4) 3A(c)->4A(d); T_PPS2(17.2) 2A(b)->5A(e); T_PPS9(16.0) 3A(c)->4A(d); T_PPS1(11.7) 1A(a)->6A(f); T_PPS17(8.9) 2A(b)->5A(e); T_PPS4(5.0) 1A(a)->6A(f)
+      T2     -2.933349516866         2.008   T_PPS16(16.6) 1A(a)->4A(d); T_PPS13(14.7) 1A(a)->4A(d); T_PPS18(13.3) 3A(c)->6A(f); T_PPS12(10.4) 3A(c)->6A(f); T_PPS17(7.7) 2A(b)->5A(e)
+      T3     -2.872403500201         3.667   T_PPS5(19.9) 2A(b)->4A(d); T_PPS11(17.5) 2A(b)->4A(d); T_PPS6(17.4) 3A(c)->5A(e); T_PPS15(15.1) 3A(c)->5A(e); T_PPS7(6.5) 1A(a)->5A(e); T_PPS10(6.4) 1A(a)->5A(e); T_PPS14(6.2) 2A(b)->6A(f); T_PPS8(5.8) 2A(b)->6A(f)
+      T4     -2.823209702534         5.005   T_DES29(6.6) 1A(a)->4A(d), 3A(c),3A(c)->5A(e),5A(e); T_DES33(5.8) 1A(a)->4A(d), 2A(b),2A(b)->5A(e),5A(e); T_DES22(5.6) 2A(b),2A(b)->4A(d),4A(d), 3A(c)->6A(f); T_DES35(5.5) 1A(a)->4A(d), 3A(c),3A(c)->6A(f),6A(f); T_DES32(5.5) 1A(a),1A(a)->4A(d),4A(d), 3A(c)->6A(f); T_DES5(5.0) 1A(a)->6A(f), 3A(c),3A(c)->4A(d),4A(d)
+      T5     -2.739489571393         7.283   T_PPS7(11.8) 1A(a)->5A(e); T_OSS20(10.4) 1A(a)->5A(e), 2A(b)->4A(d); T_OSS12(9.9) 2A(b)->4A(d), 3A(c)->5A(e); T_OSS11(8.7) 2A(b)->4A(d), 3A(c)->5A(e); T_PPS8(8.2) 2A(b)->6A(f); T_OSS19(7.3) 1A(a)->5A(e), 2A(b)->4A(d); T_OSS30(6.8) 2A(b)->6A(f), 3A(c)->5A(e); T_PPS10(5.4) 1A(a)->5A(e)
+      T6     -2.723882803537         7.708   T_PPS4(11.2) 1A(a)->6A(f); T_PPS9(9.3) 3A(c)->4A(d); T_PPS3(8.9) 3A(c)->4A(d); T_PPS1(8.5) 1A(a)->6A(f); T_OSS28(5.9) 1A(a)->4A(d), 3A(c)->5A(e); T_OSS21(5.6) 1A(a)->5A(e), 3A(c)->6A(f); T_OSS15(5.4) 1A(a)->5A(e), 3A(c)->4A(d); T_OSS23(5.2) 2A(b)->4A(d), 3A(c)->6A(f); T_OSS26(5.0) 1A(a)->4A(d), 2A(b)->6A(f)
+      T7     -2.687471712235         8.699   T_DES10(13.8) 2A(b),2A(b)->4A(d),4A(d), 3A(c)->5A(e); T_DES17(12.0) 1A(a)->5A(e), 3A(c),3A(c)->4A(d),4A(d); T_DES12(11.6) 2A(b)->4A(d), 3A(c),3A(c)->5A(e),5A(e); T_DES18(7.7) 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d); T_OSS31(6.0) 1A(a)->4A(d), 2A(b)->5A(e)
+      T8     -2.668203276867         9.223   T_OSS6(33.7) 2A(b)->5A(e), 3A(c)->4A(d); T_PPS15(11.3) 3A(c)->5A(e); T_PPS6(11.0) 3A(c)->5A(e); T_OSS11(9.2) 2A(b)->4A(d), 3A(c)->5A(e); T_PPS5(9.2) 2A(b)->4A(d); T_PPS11(8.3) 2A(b)->4A(d); T_OSS12(7.2) 2A(b)->4A(d), 3A(c)->5A(e)
+      T9     -2.661698775191         9.400   T_PPS13(16.7) 1A(a)->4A(d); T_PPS16(16.2) 1A(a)->4A(d); T_OSS16(7.6) 1A(a)->5A(e), 3A(c)->4A(d); T_PPS12(6.1) 3A(c)->6A(f); T_DES6(5.4) 2A(b)->5A(e), 3A(c),3A(c)->4A(d),4A(d); T_PPS18(5.1) 3A(c)->6A(f)
+      T10    -2.642803325792         9.914   T_DES6(22.9) 2A(b)->5A(e), 3A(c),3A(c)->4A(d),4A(d); T_DES31(7.8) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->5A(e); T_PPS18(6.5) 3A(c)->6A(f); T_PPS12(6.3) 3A(c)->6A(f)
+      T11    -2.629072028813        10.288   T_PPS14(10.5) 2A(b)->6A(f); T_PPS10(9.6) 1A(a)->5A(e); T_PPS8(7.8) 2A(b)->6A(f); T_OSS5(7.1) 2A(b)->5A(e), 3A(c)->4A(d); T_PPS7(6.9) 1A(a)->5A(e); T_OSS4(6.5) 1A(a)->6A(f), 3A(c)->4A(d); T_OSS20(6.2) 1A(a)->5A(e), 2A(b)->4A(d); T_OSS6(5.7) 2A(b)->5A(e), 3A(c)->4A(d); T_OSS30(5.7) 2A(b)->6A(f), 3A(c)->5A(e)
       T12    -2.608136711168        10.858   T_OSS5(23.8) 2A(b)->5A(e), 3A(c)->4A(d); T_OSS12(7.6) 2A(b)->4A(d), 3A(c)->5A(e); T_OSS11(7.3) 2A(b)->4A(d), 3A(c)->5A(e); T_PPS6(5.1) 3A(c)->5A(e); T_PPS5(5.1) 2A(b)->4A(d)
-      T13    -2.606259995569        10.909   T_PPS9(14.3) 3A(c)->4A(d); T_PPS3(13.0) 3A(c)->4A(d); T_OSS15(6.7) 1A(a)->5A(e), 3A(c)->4A(d); T_PPS17(6.6) 2A(b)->5A(e); T_OSS18(6.0) 2A(b)->6A(f), 3A(c)->4A(d)
-      T14    -2.589797407708        11.357   T_OSS17(11.2) 2A(b)->6A(f), 3A(c)->4A(d); T_OSS7(10.3) 1A(a)->6A(f), 2A(b)->4A(d); T_OSS9(10.2) 1A(a)->6A(f), 3A(c)->5A(e); T_OSS15(10.2) 1A(a)->5A(e), 3A(c)->4A(d); T_OSS26(9.8) 1A(a)->4A(d), 2A(b)->6A(f); T_OSS27(7.5) 1A(a)->4A(d), 3A(c)->5A(e)
-      T15    -2.575154386710        11.755   T_OSS31(15.8) 1A(a)->4A(d), 2A(b)->5A(e); T_OSS3(15.5) 1A(a)->6A(f), 3A(c)->4A(d); T_OSS34(14.0) 1A(a)->4A(d), 3A(c)->6A(f); T_OSS19(8.9) 1A(a)->5A(e), 2A(b)->4A(d); T_OSS12(5.8) 2A(b)->4A(d), 3A(c)->5A(e)
-      T16    -2.571594131133        11.852   T_DES17(10.3) 1A(a)->5A(e), 3A(c),3A(c)->4A(d),4A(d); T_DES12(9.3) 2A(b)->4A(d), 3A(c),3A(c)->5A(e),5A(e); T_DES18(8.6) 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d); T_DES21(8.0) 1A(a)->5A(e), 2A(b),2A(b)->4A(d),4A(d); T_OSS36(5.7) 2A(b)->5A(e), 3A(c)->6A(f); T_PPS10(5.3) 1A(a)->5A(e)
+      T13    -2.606259995571        10.909   T_PPS9(14.3) 3A(c)->4A(d); T_PPS3(13.0) 3A(c)->4A(d); T_OSS15(6.7) 1A(a)->5A(e), 3A(c)->4A(d); T_PPS17(6.6) 2A(b)->5A(e); T_OSS18(6.0) 2A(b)->6A(f), 3A(c)->4A(d)
+      T14    -2.589797407707        11.357   T_OSS17(11.2) 2A(b)->6A(f), 3A(c)->4A(d); T_OSS7(10.3) 1A(a)->6A(f), 2A(b)->4A(d); T_OSS9(10.2) 1A(a)->6A(f), 3A(c)->5A(e); T_OSS15(10.2) 1A(a)->5A(e), 3A(c)->4A(d); T_OSS26(9.8) 1A(a)->4A(d), 2A(b)->6A(f); T_OSS27(7.5) 1A(a)->4A(d), 3A(c)->5A(e)
+      T15    -2.575154386709        11.755   T_OSS31(15.8) 1A(a)->4A(d), 2A(b)->5A(e); T_OSS3(15.5) 1A(a)->6A(f), 3A(c)->4A(d); T_OSS34(14.0) 1A(a)->4A(d), 3A(c)->6A(f); T_OSS19(8.9) 1A(a)->5A(e), 2A(b)->4A(d); T_OSS12(5.8) 2A(b)->4A(d), 3A(c)->5A(e)
+      T16    -2.571594131134        11.852   T_DES17(10.3) 1A(a)->5A(e), 3A(c),3A(c)->4A(d),4A(d); T_DES12(9.3) 2A(b)->4A(d), 3A(c),3A(c)->5A(e),5A(e); T_DES18(8.6) 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d); T_DES21(8.0) 1A(a)->5A(e), 2A(b),2A(b)->4A(d),4A(d); T_OSS36(5.7) 2A(b)->5A(e), 3A(c)->6A(f); T_PPS10(5.3) 1A(a)->5A(e)
       T17    -2.565082802586        12.029   T_OSS12(14.2) 2A(b)->4A(d), 3A(c)->5A(e); T_OSS33(13.6) 1A(a)->4A(d), 3A(c)->6A(f); T_OSS11(11.5) 2A(b)->4A(d), 3A(c)->5A(e); T_OSS3(8.5) 1A(a)->6A(f), 3A(c)->4A(d); T_OSS36(7.9) 2A(b)->5A(e), 3A(c)->6A(f)
       T18    -2.563961833747        12.060   T_DES6(18.4) 2A(b)->5A(e), 3A(c),3A(c)->4A(d),4A(d); T_DES34(5.5) 2A(b),2A(b)->5A(e),5A(e), 3A(c)->6A(f); T_DES32(4.6) 1A(a),1A(a)->4A(d),4A(d), 3A(c)->6A(f)
-      T19    -2.557509453027        12.235   T_OSS16(16.2) 1A(a)->5A(e), 3A(c)->4A(d); T_OSS18(15.0) 2A(b)->6A(f), 3A(c)->4A(d); T_OSS17(6.5) 2A(b)->6A(f), 3A(c)->4A(d); T_PPS16(5.6) 1A(a)->4A(d)
-      T20    -2.544349615735        12.594   T_PPS2(8.6) 2A(b)->5A(e); T_PPS18(8.0) 3A(c)->6A(f); T_OSS24(7.2) 2A(b)->4A(d), 3A(c)->6A(f); T_OSS28(6.6) 1A(a)->4A(d), 3A(c)->5A(e); T_PPS17(6.0) 2A(b)->5A(e); T_PPS12(5.9) 3A(c)->6A(f)
-      T21    -2.536345230437        12.811   T_OSS4(28.3) 1A(a)->6A(f), 3A(c)->4A(d); T_OSS3(11.6) 1A(a)->6A(f), 3A(c)->4A(d); T_OSS6(10.9) 2A(b)->5A(e), 3A(c)->4A(d); T_OSS14(6.1) 1A(a)->5A(e), 2A(b)->6A(f)
+      T19    -2.557509453029        12.235   T_OSS16(16.2) 1A(a)->5A(e), 3A(c)->4A(d); T_OSS18(15.0) 2A(b)->6A(f), 3A(c)->4A(d); T_OSS17(6.5) 2A(b)->6A(f), 3A(c)->4A(d); T_PPS16(5.6) 1A(a)->4A(d)
+      T20    -2.544349615736        12.594   T_PPS2(8.6) 2A(b)->5A(e); T_PPS18(8.0) 3A(c)->6A(f); T_OSS24(7.2) 2A(b)->4A(d), 3A(c)->6A(f); T_OSS28(6.6) 1A(a)->4A(d), 3A(c)->5A(e); T_PPS17(6.0) 2A(b)->5A(e); T_PPS12(5.9) 3A(c)->6A(f)
+      T21    -2.536345230439        12.811   T_OSS4(28.3) 1A(a)->6A(f), 3A(c)->4A(d); T_OSS3(11.6) 1A(a)->6A(f), 3A(c)->4A(d); T_OSS6(10.9) 2A(b)->5A(e), 3A(c)->4A(d); T_OSS14(6.1) 1A(a)->5A(e), 2A(b)->6A(f)
       T22    -2.533604686879        12.886   T_OSS13(12.1) 1A(a)->5A(e), 2A(b)->6A(f); T_DES10(9.5) 2A(b),2A(b)->4A(d),4A(d), 3A(c)->5A(e); T_PPS8(7.2) 2A(b)->6A(f); T_OSS14(7.0) 1A(a)->5A(e), 2A(b)->6A(f); T_PPS7(5.8) 1A(a)->5A(e)
       T23    -2.529042316687        13.010   T_DES4(19.0) 2A(b),2A(b)->5A(e),5A(e), 3A(c)->4A(d); T_PPS1(14.1) 1A(a)->6A(f); T_DES5(12.6) 1A(a)->6A(f), 3A(c),3A(c)->4A(d),4A(d)
-      T24    -2.513879393427        13.423   T_OSS28(12.6) 1A(a)->4A(d), 3A(c)->5A(e); T_OSS23(10.7) 2A(b)->4A(d), 3A(c)->6A(f); T_OSS9(9.0) 1A(a)->6A(f), 3A(c)->5A(e); T_OSS7(8.9) 1A(a)->6A(f), 2A(b)->4A(d); T_OSS22(8.7) 1A(a)->5A(e), 3A(c)->6A(f); T_OSS24(5.3) 2A(b)->4A(d), 3A(c)->6A(f)
-      T25    -2.513204089110        13.441   T_OSS32(17.1) 1A(a)->4A(d), 2A(b)->5A(e); T_OSS35(10.9) 2A(b)->5A(e), 3A(c)->6A(f); T_OSS5(9.8) 2A(b)->5A(e), 3A(c)->4A(d); T_OSS19(9.1) 1A(a)->5A(e), 2A(b)->4A(d); T_OSS1(8.7) 1A(a)->6A(f), 2A(b)->5A(e); T_OSS2(6.3) 1A(a)->6A(f), 2A(b)->5A(e)
-      T26    -2.507336751258        13.601   T_PPS4(9.3) 1A(a)->6A(f); T_OSS27(8.0) 1A(a)->4A(d), 3A(c)->5A(e); T_OSS15(7.9) 1A(a)->5A(e), 3A(c)->4A(d); T_DES5(7.1) 1A(a)->6A(f), 3A(c),3A(c)->4A(d),4A(d); T_OSS26(5.6) 1A(a)->4A(d), 2A(b)->6A(f); T_OSS8(5.6) 1A(a)->6A(f), 2A(b)->4A(d); T_OSS17(5.4) 2A(b)->6A(f), 3A(c)->4A(d)
-      T27    -2.504647517121        13.674   T_OSS33(9.3) 1A(a)->4A(d), 3A(c)->6A(f); T_DES18(8.6) 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d); T_OSS34(7.0) 1A(a)->4A(d), 3A(c)->6A(f); T_DES17(6.8) 1A(a)->5A(e), 3A(c),3A(c)->4A(d),4A(d); T_DES10(6.2) 2A(b),2A(b)->4A(d),4A(d), 3A(c)->5A(e); T_OSS29(5.3) 2A(b)->6A(f), 3A(c)->5A(e)
+      T24    -2.513879393426        13.423   T_OSS28(12.6) 1A(a)->4A(d), 3A(c)->5A(e); T_OSS23(10.7) 2A(b)->4A(d), 3A(c)->6A(f); T_OSS9(9.0) 1A(a)->6A(f), 3A(c)->5A(e); T_OSS7(8.9) 1A(a)->6A(f), 2A(b)->4A(d); T_OSS22(8.7) 1A(a)->5A(e), 3A(c)->6A(f); T_OSS24(5.3) 2A(b)->4A(d), 3A(c)->6A(f)
+      T25    -2.513204089112        13.441   T_OSS32(17.1) 1A(a)->4A(d), 2A(b)->5A(e); T_OSS35(10.9) 2A(b)->5A(e), 3A(c)->6A(f); T_OSS5(9.8) 2A(b)->5A(e), 3A(c)->4A(d); T_OSS19(9.1) 1A(a)->5A(e), 2A(b)->4A(d); T_OSS1(8.7) 1A(a)->6A(f), 2A(b)->5A(e); T_OSS2(6.3) 1A(a)->6A(f), 2A(b)->5A(e)
+      T26    -2.507336751257        13.601   T_PPS4(9.3) 1A(a)->6A(f); T_OSS27(8.0) 1A(a)->4A(d), 3A(c)->5A(e); T_OSS15(7.9) 1A(a)->5A(e), 3A(c)->4A(d); T_DES5(7.1) 1A(a)->6A(f), 3A(c),3A(c)->4A(d),4A(d); T_OSS26(5.6) 1A(a)->4A(d), 2A(b)->6A(f); T_OSS8(5.6) 1A(a)->6A(f), 2A(b)->4A(d); T_OSS17(5.4) 2A(b)->6A(f), 3A(c)->4A(d)
+      T27    -2.504647517122        13.674   T_OSS33(9.3) 1A(a)->4A(d), 3A(c)->6A(f); T_DES18(8.6) 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d); T_OSS34(7.0) 1A(a)->4A(d), 3A(c)->6A(f); T_DES17(6.8) 1A(a)->5A(e), 3A(c),3A(c)->4A(d),4A(d); T_DES10(6.2) 2A(b),2A(b)->4A(d),4A(d), 3A(c)->5A(e); T_OSS29(5.3) 2A(b)->6A(f), 3A(c)->5A(e)
       T28    -2.483380388740        14.253   T_DES22(13.0) 2A(b),2A(b)->4A(d),4A(d), 3A(c)->6A(f); T_DES29(11.8) 1A(a)->4A(d), 3A(c),3A(c)->5A(e),5A(e); T_OSS7(7.4) 1A(a)->6A(f), 2A(b)->4A(d); T_DES33(6.3) 1A(a)->4A(d), 2A(b),2A(b)->5A(e),5A(e); T_OSS16(5.7) 1A(a)->5A(e), 3A(c)->4A(d); T_OSS9(5.4) 1A(a)->6A(f), 3A(c)->5A(e); T_DES32(5.1) 1A(a),1A(a)->4A(d),4A(d), 3A(c)->6A(f)
-      T29    -2.475565475546        14.465   T_OSS15(8.3) 1A(a)->5A(e), 3A(c)->4A(d); T_OSS27(8.2) 1A(a)->4A(d), 3A(c)->5A(e); T_DES31(7.2) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->5A(e); T_OSS17(5.4) 2A(b)->6A(f), 3A(c)->4A(d); T_DES1(5.2) 1A(a),1A(a)->6A(f),6A(f), 2A(b)->5A(e); T_DES5(5.0) 1A(a)->6A(f), 3A(c),3A(c)->4A(d),4A(d)
+      T29    -2.475565475548        14.465   T_OSS15(8.3) 1A(a)->5A(e), 3A(c)->4A(d); T_OSS27(8.2) 1A(a)->4A(d), 3A(c)->5A(e); T_DES31(7.2) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->5A(e); T_OSS17(5.4) 2A(b)->6A(f), 3A(c)->4A(d); T_DES1(5.2) 1A(a),1A(a)->6A(f),6A(f), 2A(b)->5A(e); T_DES5(5.0) 1A(a)->6A(f), 3A(c),3A(c)->4A(d),4A(d)
       T30    -2.459864210685        14.892   T_OSS34(13.4) 1A(a)->4A(d), 3A(c)->6A(f); T_OSS33(11.7) 1A(a)->4A(d), 3A(c)->6A(f); T_OSS31(9.5) 1A(a)->4A(d), 2A(b)->5A(e); T_DES12(9.0) 2A(b)->4A(d), 3A(c),3A(c)->5A(e),5A(e); T_DES10(7.0) 2A(b),2A(b)->4A(d),4A(d), 3A(c)->5A(e); T_DES26(6.7) 1A(a),1A(a)->4A(d),4A(d), 3A(c)->5A(e); T_DES17(6.1) 1A(a)->5A(e), 3A(c),3A(c)->4A(d),4A(d); T_DES18(5.1) 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d)
       T31    -2.438963727475        15.461   T_DOSS_SPS_3(11.3) 1A(a)->5A(e), 2A(b)->4A(d), 3A(c)->6A(f); T_OSS24(8.4) 2A(b)->4A(d), 3A(c)->6A(f); T_DES29(6.6) 1A(a)->4A(d), 3A(c),3A(c)->5A(e),5A(e); T_OSS21(6.3) 1A(a)->5A(e), 3A(c)->6A(f); T_OSS23(5.4) 2A(b)->4A(d), 3A(c)->6A(f)
-      T32    -2.436700743971        15.523   T_OSS1(19.1) 1A(a)->6A(f), 2A(b)->5A(e); T_OSS5(8.6) 2A(b)->5A(e), 3A(c)->4A(d); T_PPS7(5.9) 1A(a)->5A(e); T_OSS36(5.5) 2A(b)->5A(e), 3A(c)->6A(f); T_OSS31(5.2) 1A(a)->4A(d), 2A(b)->5A(e); T_DES25(5.0) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->6A(f)
+      T32    -2.436700743973        15.523   T_OSS1(19.1) 1A(a)->6A(f), 2A(b)->5A(e); T_OSS5(8.6) 2A(b)->5A(e), 3A(c)->4A(d); T_PPS7(5.9) 1A(a)->5A(e); T_OSS36(5.5) 2A(b)->5A(e), 3A(c)->6A(f); T_OSS31(5.2) 1A(a)->4A(d), 2A(b)->5A(e); T_DES25(5.0) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->6A(f)
       T33    -2.433802645881        15.602   T_OSS17(10.4) 2A(b)->6A(f), 3A(c)->4A(d); T_OSS23(8.2) 2A(b)->4A(d), 3A(c)->6A(f); T_DES34(5.8) 2A(b),2A(b)->5A(e),5A(e), 3A(c)->6A(f); T_DES22(5.4) 2A(b),2A(b)->4A(d),4A(d), 3A(c)->6A(f); T_OSS26(5.3) 1A(a)->4A(d), 2A(b)->6A(f); T_OSS28(5.2) 1A(a)->4A(d), 3A(c)->5A(e)
-      T34    -2.428438130200        15.748   T_OSS20(15.6) 1A(a)->5A(e), 2A(b)->4A(d); T_OSS19(11.1) 1A(a)->5A(e), 2A(b)->4A(d); T_OSS13(6.6) 1A(a)->5A(e), 2A(b)->6A(f); T_DES19(6.1) 1A(a),1A(a)->5A(e),5A(e), 2A(b)->4A(d); T_PPS7(5.3) 1A(a)->5A(e)
-      T35    -2.426664826450        15.796   T_DES4(9.5) 2A(b),2A(b)->5A(e),5A(e), 3A(c)->4A(d); T_OSS22(7.0) 1A(a)->5A(e), 3A(c)->6A(f); T_OSS10(6.6) 1A(a)->6A(f), 3A(c)->5A(e); T_DES33(6.4) 1A(a)->4A(d), 2A(b),2A(b)->5A(e),5A(e); T_OSS18(5.6) 2A(b)->6A(f), 3A(c)->4A(d); T_DES5(5.1) 1A(a)->6A(f), 3A(c),3A(c)->4A(d),4A(d)
-      T36    -2.416722244142        16.066   T_DES21(12.3) 1A(a)->5A(e), 2A(b),2A(b)->4A(d),4A(d); T_OSS29(12.0) 2A(b)->6A(f), 3A(c)->5A(e); T_DES19(5.9) 1A(a),1A(a)->5A(e),5A(e), 2A(b)->4A(d); T_OSS19(5.7) 1A(a)->5A(e), 2A(b)->4A(d); T_DES30(5.2) 2A(b)->6A(f), 3A(c),3A(c)->5A(e),5A(e)
-      T37    -2.411055256658        16.221   T_OSS30(14.0) 2A(b)->6A(f), 3A(c)->5A(e); T_OSS36(7.9) 2A(b)->5A(e), 3A(c)->6A(f); T_PPS14(7.8) 2A(b)->6A(f); T_PPS8(7.0) 2A(b)->6A(f); T_DES26(5.5) 1A(a),1A(a)->4A(d),4A(d), 3A(c)->5A(e)
-      T38    -2.409736733023        16.257   T_DES31(11.1) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->5A(e); T_DES5(7.8) 1A(a)->6A(f), 3A(c),3A(c)->4A(d),4A(d); T_DES29(7.8) 1A(a)->4A(d), 3A(c),3A(c)->5A(e),5A(e); T_DES3(7.3) 1A(a)->6A(f), 2A(b),2A(b)->5A(e),5A(e)
-      T39    -2.398798974526        16.554   T_DES1(11.4) 1A(a),1A(a)->6A(f),6A(f), 2A(b)->5A(e); T_OSS8(9.3) 1A(a)->6A(f), 2A(b)->4A(d); T_DES4(9.2) 2A(b),2A(b)->5A(e),5A(e), 3A(c)->4A(d); T_OSS10(7.2) 1A(a)->6A(f), 3A(c)->5A(e); T_OSS25(6.0) 1A(a)->4A(d), 2A(b)->6A(f); T_DES2(5.5) 1A(a),1A(a)->6A(f),6A(f), 3A(c)->4A(d)
-      T40    -2.396192561327        16.625   T_DES26(15.2) 1A(a),1A(a)->4A(d),4A(d), 3A(c)->5A(e); T_OSS36(8.9) 2A(b)->5A(e), 3A(c)->6A(f); T_DES24(8.3) 2A(b)->4A(d), 3A(c),3A(c)->6A(f),6A(f); T_OSS29(5.4) 2A(b)->6A(f), 3A(c)->5A(e)
-      T41    -2.391737823684        16.746   T_DES32(19.2) 1A(a),1A(a)->4A(d),4A(d), 3A(c)->6A(f); T_DES36(11.9) 2A(b)->5A(e), 3A(c),3A(c)->6A(f),6A(f); T_DES22(9.8) 2A(b),2A(b)->4A(d),4A(d), 3A(c)->6A(f); T_DES31(5.8) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->5A(e); T_DES34(5.6) 2A(b),2A(b)->5A(e),5A(e), 3A(c)->6A(f); T_DES16(5.4) 2A(b),2A(b)->6A(f),6A(f), 3A(c)->4A(d)
-      T42    -2.383983896979        16.957   T_DES25(17.3) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->6A(f); T_DES21(11.4) 1A(a)->5A(e), 2A(b),2A(b)->4A(d),4A(d); T_DES17(7.5) 1A(a)->5A(e), 3A(c),3A(c)->4A(d),4A(d); T_DES12(6.5) 2A(b)->4A(d), 3A(c),3A(c)->5A(e),5A(e); T_OSS_DES25(5.8) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->6A(f), 3A(c)->5A(e)
-      T43    -2.382270421853        17.004   T_OSS26(12.7) 1A(a)->4A(d), 2A(b)->6A(f); T_OSS21(12.6) 1A(a)->5A(e), 3A(c)->6A(f); T_OSS9(7.4) 1A(a)->6A(f), 3A(c)->5A(e); T_OSS7(5.1) 1A(a)->6A(f), 2A(b)->4A(d); T_DES34(5.1) 2A(b),2A(b)->5A(e),5A(e), 3A(c)->6A(f)
-      T44    -2.373856771276        17.233   T_DES15(11.4) 1A(a)->5A(e), 2A(b),2A(b)->6A(f),6A(f); T_DES13(9.0) 1A(a),1A(a)->5A(e),5A(e), 2A(b)->6A(f); T_DES8(7.6) 1A(a),1A(a)->6A(f),6A(f), 3A(c)->5A(e); T_DES7(6.6) 1A(a),1A(a)->6A(f),6A(f), 2A(b)->4A(d); T_OSS_DES26(6.5) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->6A(f), 3A(c)->5A(e)
-      T45    -2.370950117640        17.312   T_DES11(22.9) 1A(a)->6A(f), 3A(c),3A(c)->5A(e),5A(e); T_DES9(20.6) 1A(a)->6A(f), 2A(b),2A(b)->4A(d),4A(d); T_DES33(13.9) 1A(a)->4A(d), 2A(b),2A(b)->5A(e),5A(e); T_DES22(5.0) 2A(b),2A(b)->4A(d),4A(d), 3A(c)->6A(f)
-      T46    -2.370714828487        17.318   T_DES30(17.5) 2A(b)->6A(f), 3A(c),3A(c)->5A(e),5A(e); T_DES25(7.7) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->6A(f); T_OSS_DES17(6.6) 1A(a)->5A(e), 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d); T_DES10(6.5) 2A(b),2A(b)->4A(d),4A(d), 3A(c)->5A(e); T_DES24(6.2) 2A(b)->4A(d), 3A(c),3A(c)->6A(f),6A(f); T_DES18(5.6) 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d)
-      T47    -2.359974665988        17.611   T_DOSS_SPS_2(13.8) 1A(a)->5A(e), 2A(b)->6A(f), 3A(c)->4A(d); T_DES34(7.2) 2A(b),2A(b)->5A(e),5A(e), 3A(c)->6A(f); T_OSS18(6.6) 2A(b)->6A(f), 3A(c)->4A(d); T_OSS8(5.0) 1A(a)->6A(f), 2A(b)->4A(d)
-      T48    -2.352810045200        17.806   T_DES23(16.0) 1A(a)->5A(e), 3A(c),3A(c)->6A(f),6A(f); T_OSS_DES18(10.2) 1A(a)->5A(e), 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d); T_OSS_DES23(8.8) 1A(a)->5A(e), 2A(b)->4A(d), 3A(c),3A(c)->6A(f),6A(f); T_OSS_DES5(6.4) 1A(a)->6A(f), 2A(b)->5A(e), 3A(c),3A(c)->4A(d),4A(d); T_DES25(5.9) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->6A(f)
-      T49    -2.347625747372        17.947   T_DES27(9.2) 1A(a)->4A(d), 2A(b),2A(b)->6A(f),6A(f); T_DES2(8.4) 1A(a),1A(a)->6A(f),6A(f), 3A(c)->4A(d); T_DOSS_SPS_4(6.7) 1A(a)->4A(d), 2A(b)->6A(f), 3A(c)->5A(e); T_DES35(5.7) 1A(a)->4A(d), 3A(c),3A(c)->6A(f),6A(f); T_DES3(5.4) 1A(a)->6A(f), 2A(b),2A(b)->5A(e),5A(e)
+      T34    -2.428438130201        15.748   T_OSS20(15.6) 1A(a)->5A(e), 2A(b)->4A(d); T_OSS19(11.1) 1A(a)->5A(e), 2A(b)->4A(d); T_OSS13(6.6) 1A(a)->5A(e), 2A(b)->6A(f); T_DES19(6.1) 1A(a),1A(a)->5A(e),5A(e), 2A(b)->4A(d); T_PPS7(5.3) 1A(a)->5A(e)
+      T35    -2.426664826452        15.796   T_DES4(9.5) 2A(b),2A(b)->5A(e),5A(e), 3A(c)->4A(d); T_OSS22(7.0) 1A(a)->5A(e), 3A(c)->6A(f); T_OSS10(6.6) 1A(a)->6A(f), 3A(c)->5A(e); T_DES33(6.4) 1A(a)->4A(d), 2A(b),2A(b)->5A(e),5A(e); T_OSS18(5.6) 2A(b)->6A(f), 3A(c)->4A(d); T_DES5(5.1) 1A(a)->6A(f), 3A(c),3A(c)->4A(d),4A(d)
+      T36    -2.416722244144        16.066   T_DES21(12.3) 1A(a)->5A(e), 2A(b),2A(b)->4A(d),4A(d); T_OSS29(12.0) 2A(b)->6A(f), 3A(c)->5A(e); T_DES19(5.9) 1A(a),1A(a)->5A(e),5A(e), 2A(b)->4A(d); T_OSS19(5.7) 1A(a)->5A(e), 2A(b)->4A(d); T_DES30(5.2) 2A(b)->6A(f), 3A(c),3A(c)->5A(e),5A(e)
+      T37    -2.411055256660        16.221   T_OSS30(14.0) 2A(b)->6A(f), 3A(c)->5A(e); T_OSS36(7.9) 2A(b)->5A(e), 3A(c)->6A(f); T_PPS14(7.8) 2A(b)->6A(f); T_PPS8(7.0) 2A(b)->6A(f); T_DES26(5.5) 1A(a),1A(a)->4A(d),4A(d), 3A(c)->5A(e)
+      T38    -2.409736733024        16.257   T_DES31(11.1) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->5A(e); T_DES5(7.8) 1A(a)->6A(f), 3A(c),3A(c)->4A(d),4A(d); T_DES29(7.8) 1A(a)->4A(d), 3A(c),3A(c)->5A(e),5A(e); T_DES3(7.3) 1A(a)->6A(f), 2A(b),2A(b)->5A(e),5A(e)
+      T39    -2.398798974525        16.554   T_DES1(11.4) 1A(a),1A(a)->6A(f),6A(f), 2A(b)->5A(e); T_OSS8(9.3) 1A(a)->6A(f), 2A(b)->4A(d); T_DES4(9.2) 2A(b),2A(b)->5A(e),5A(e), 3A(c)->4A(d); T_OSS10(7.2) 1A(a)->6A(f), 3A(c)->5A(e); T_OSS25(6.0) 1A(a)->4A(d), 2A(b)->6A(f); T_DES2(5.5) 1A(a),1A(a)->6A(f),6A(f), 3A(c)->4A(d)
+      T40    -2.396192561325        16.625   T_DES26(15.2) 1A(a),1A(a)->4A(d),4A(d), 3A(c)->5A(e); T_OSS36(8.9) 2A(b)->5A(e), 3A(c)->6A(f); T_DES24(8.3) 2A(b)->4A(d), 3A(c),3A(c)->6A(f),6A(f); T_OSS29(5.4) 2A(b)->6A(f), 3A(c)->5A(e)
+      T41    -2.391737823682        16.746   T_DES32(19.2) 1A(a),1A(a)->4A(d),4A(d), 3A(c)->6A(f); T_DES36(11.9) 2A(b)->5A(e), 3A(c),3A(c)->6A(f),6A(f); T_DES22(9.8) 2A(b),2A(b)->4A(d),4A(d), 3A(c)->6A(f); T_DES31(5.8) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->5A(e); T_DES34(5.6) 2A(b),2A(b)->5A(e),5A(e), 3A(c)->6A(f); T_DES16(5.4) 2A(b),2A(b)->6A(f),6A(f), 3A(c)->4A(d)
+      T42    -2.383983896981        16.957   T_DES25(17.3) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->6A(f); T_DES21(11.4) 1A(a)->5A(e), 2A(b),2A(b)->4A(d),4A(d); T_DES17(7.5) 1A(a)->5A(e), 3A(c),3A(c)->4A(d),4A(d); T_DES12(6.5) 2A(b)->4A(d), 3A(c),3A(c)->5A(e),5A(e); T_OSS_DES25(5.8) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->6A(f), 3A(c)->5A(e)
+      T43    -2.382270421851        17.004   T_OSS26(12.7) 1A(a)->4A(d), 2A(b)->6A(f); T_OSS21(12.6) 1A(a)->5A(e), 3A(c)->6A(f); T_OSS9(7.4) 1A(a)->6A(f), 3A(c)->5A(e); T_OSS7(5.1) 1A(a)->6A(f), 2A(b)->4A(d); T_DES34(5.1) 2A(b),2A(b)->5A(e),5A(e), 3A(c)->6A(f)
+      T44    -2.373856771274        17.233   T_DES15(11.4) 1A(a)->5A(e), 2A(b),2A(b)->6A(f),6A(f); T_DES13(9.0) 1A(a),1A(a)->5A(e),5A(e), 2A(b)->6A(f); T_DES8(7.6) 1A(a),1A(a)->6A(f),6A(f), 3A(c)->5A(e); T_DES7(6.6) 1A(a),1A(a)->6A(f),6A(f), 2A(b)->4A(d); T_OSS_DES26(6.5) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->6A(f), 3A(c)->5A(e)
+      T45    -2.370950117639        17.312   T_DES11(22.9) 1A(a)->6A(f), 3A(c),3A(c)->5A(e),5A(e); T_DES9(20.6) 1A(a)->6A(f), 2A(b),2A(b)->4A(d),4A(d); T_DES33(13.9) 1A(a)->4A(d), 2A(b),2A(b)->5A(e),5A(e); T_DES22(5.0) 2A(b),2A(b)->4A(d),4A(d), 3A(c)->6A(f)
+      T46    -2.370714828485        17.318   T_DES30(17.5) 2A(b)->6A(f), 3A(c),3A(c)->5A(e),5A(e); T_DES25(7.7) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->6A(f); T_OSS_DES17(6.6) 1A(a)->5A(e), 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d); T_DES10(6.5) 2A(b),2A(b)->4A(d),4A(d), 3A(c)->5A(e); T_DES24(6.2) 2A(b)->4A(d), 3A(c),3A(c)->6A(f),6A(f); T_DES18(5.6) 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d)
+      T47    -2.359974665989        17.611   T_DOSS_SPS_2(13.8) 1A(a)->5A(e), 2A(b)->6A(f), 3A(c)->4A(d); T_DES34(7.2) 2A(b),2A(b)->5A(e),5A(e), 3A(c)->6A(f); T_OSS18(6.6) 2A(b)->6A(f), 3A(c)->4A(d); T_OSS8(5.0) 1A(a)->6A(f), 2A(b)->4A(d)
+      T48    -2.352810045197        17.806   T_DES23(16.0) 1A(a)->5A(e), 3A(c),3A(c)->6A(f),6A(f); T_OSS_DES18(10.2) 1A(a)->5A(e), 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d); T_OSS_DES23(8.8) 1A(a)->5A(e), 2A(b)->4A(d), 3A(c),3A(c)->6A(f),6A(f); T_OSS_DES5(6.4) 1A(a)->6A(f), 2A(b)->5A(e), 3A(c),3A(c)->4A(d),4A(d); T_DES25(5.9) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->6A(f)
+      T49    -2.347625747371        17.947   T_DES27(9.2) 1A(a)->4A(d), 2A(b),2A(b)->6A(f),6A(f); T_DES2(8.4) 1A(a),1A(a)->6A(f),6A(f), 3A(c)->4A(d); T_DOSS_SPS_4(6.7) 1A(a)->4A(d), 2A(b)->6A(f), 3A(c)->5A(e); T_DES35(5.7) 1A(a)->4A(d), 3A(c),3A(c)->6A(f),6A(f); T_DES3(5.4) 1A(a)->6A(f), 2A(b),2A(b)->5A(e),5A(e)
       T50    -2.341825036201        18.104   T_DES20(7.6) 1A(a),1A(a)->5A(e),5A(e), 3A(c)->6A(f); T_DES3(7.2) 1A(a)->6A(f), 2A(b),2A(b)->5A(e),5A(e); T_DES35(6.6) 1A(a)->4A(d), 3A(c),3A(c)->6A(f),6A(f); T_OSS_DES21(5.6) 1A(a)->5A(e), 2A(b),2A(b)->4A(d),4A(d), 3A(c)->6A(f); T_OSS_DES10(5.5) 1A(a)->6A(f), 2A(b),2A(b)->4A(d),4A(d), 3A(c)->5A(e); T_DES14(5.2) 1A(a),1A(a)->5A(e),5A(e), 3A(c)->4A(d); T_OSS26(5.0) 1A(a)->4A(d), 2A(b)->6A(f)
       -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
       w_j = c_j (S c)_j = Chirgwin-Coulson weight of configuration j in the state, sum_j w_j = 100 %;
@@ -4945,12 +4868,12 @@ Scratch directory: /tmp/
 
       State           E [Eh]  E-E(S0) [eV]  E-E(S0) [kcal/mol]  lambda [nm]    f_len   Main configurations (w_j in %)
       --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-      S0     -3.007153047385         0.000                0.00            -        -   PPS1(13.9); DOSS6(13.4) 2A(b)->4A(d), 3A(c)->5A(e); PPS3(12.1)
-      T1     -2.991141754267         0.436               10.05            -        -   T_PPS3(19.4) 3A(c)->4A(d); T_PPS2(17.2) 2A(b)->5A(e); T_PPS9(16.0) 3A(c)->4A(d)
-      T2     -2.933349516862         2.008               46.31            -        -   T_PPS16(16.6) 1A(a)->4A(d); T_PPS13(14.7) 1A(a)->4A(d); T_PPS18(13.3) 3A(c)->6A(f)
-      S1     -2.929705374599         2.107               48.60        588.3  0.00000   DOSS10(11.3) 1A(a)->5A(e), 2A(b)->4A(d); DOSS15(10.0) 2A(b)->6A(f), 3A(c)->5A(e); DOSS2(9.5) 1A(a)->6A(f), 3A(c)->4A(d)
-      T3     -2.872403500200         3.667               84.56            -        -   T_PPS5(19.9) 2A(b)->4A(d); T_PPS11(17.5) 2A(b)->4A(d); T_PPS6(17.4) 3A(c)->5A(e)
-      S2     -2.787148124430         5.987              138.06        207.1  0.00000   DOSS3(12.8) 2A(b)->5A(e), 3A(c)->4A(d); DES5(6.8) 2A(b),2A(b)->4A(d),4A(d); DES11(6.7) 2A(b),2A(b)->4A(d),4A(d)
+      S0     -3.007153047388         0.000                0.00            -        -   PPS1(13.9); DOSS6(13.4) 2A(b)->4A(d), 3A(c)->5A(e); PPS3(12.1)
+      T1     -2.991141754271         0.436               10.05            -        -   T_PPS3(19.4) 3A(c)->4A(d); T_PPS2(17.2) 2A(b)->5A(e); T_PPS9(16.0) 3A(c)->4A(d)
+      T2     -2.933349516866         2.008               46.31            -        -   T_PPS16(16.6) 1A(a)->4A(d); T_PPS13(14.7) 1A(a)->4A(d); T_PPS18(13.3) 3A(c)->6A(f)
+      S1     -2.929705374602         2.107               48.60        588.3  0.00000   DOSS10(11.3) 1A(a)->5A(e), 2A(b)->4A(d); DOSS15(10.0) 2A(b)->6A(f), 3A(c)->5A(e); DOSS2(9.5) 1A(a)->6A(f), 3A(c)->4A(d)
+      T3     -2.872403500201         3.667               84.56            -        -   T_PPS5(19.9) 2A(b)->4A(d); T_PPS11(17.5) 2A(b)->4A(d); T_PPS6(17.4) 3A(c)->5A(e)
+      S2     -2.787148124429         5.987              138.06        207.1  0.00000   DOSS3(12.8) 2A(b)->5A(e), 3A(c)->4A(d); DES5(6.8) 2A(b),2A(b)->4A(d),4A(d); DES11(6.7) 2A(b),2A(b)->4A(d),4A(d)
       --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
       Printed states of the first cassette of each spin multiplicity, ordered by energy.
       lambda, f_len: - for a spin multiplicity other than S0's (no spin-orbit coupling).
@@ -4960,7 +4883,7 @@ Scratch directory: /tmp/
 
       Spins  Low-spin state   High-spin state    E(low spin) [Eh]   E(high spin) [Eh]    Gap [eV]        J [Eh]   J [cm^-1]  Lowering(lo) [eV]  Lowering(hi) [eV]
       -----------------------------------------------------------------------------------------------------------------------------------------------------------
-      S/T    S0 (cassette 0)  T1 (cassette 1)     -3.007153047385     -2.991141754267       0.436     -0.008006    -1757.04              6.319              6.790
+      S/T    S0 (cassette 0)  T1 (cassette 1)     -3.007153047388     -2.991141754271       0.436     -0.008006    -1757.04              6.319              6.790
       -----------------------------------------------------------------------------------------------------------------------------------------------------------
       Spins = the two spin multiplicities compared (S, D, T, Qa, Q, Sx, Sp by 2S = 0..6). Low-/high-spin state = lowest state of each multiplicity over all cassettes.
       Gap = E(high spin) - E(low spin). Lowering(lo/hi) = SI lowering of that state, min_i H_ii - E.
@@ -4969,19 +4892,19 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:08 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:55 2026
 Module time:
-	user time   =       0.08 seconds =       0.00 minutes
+	user time   =       0.07 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.51 seconds =       0.01 minutes
+	user time   =       0.44 seconds =       0.01 minutes
 	system time =       0.01 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
     store -1 on Davidson: 50 lowest roots.................................................PASSED
     store -1 on Davidson: roots = direct roots............................................PASSED
 
-    Psi4 stopped on: Friday, 11 December 2026 08:20PM
-    Psi4 wall time for execution: 0:00:00.55
+    Psi4 stopped on: Saturday, 12 December 2026 01:59AM
+    Psi4 wall time for execution: 0:00:00.47
 
 *** Psi4 exiting successfully. Buy a developer a beer!

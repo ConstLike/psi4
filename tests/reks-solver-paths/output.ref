@@ -1,9 +1,9 @@
 
     -----------------------------------------------------------------------
           Psi4: An Open-Source Ab Initio Electronic Structure Package
-                               Psi4 1.12a1.dev712 
+                               Psi4 1.12a1.dev724 
 
-                         Git: Rev {kk/reks.v42} 3b36757 dirty
+                         Git: Rev {kk/reks.v42} b9bba3d 
 
 
     D. G. A. Smith, L. A. Burns, A. C. Simmonett, R. M. Parrish,
@@ -32,9 +32,9 @@
     -----------------------------------------------------------------------
 
 
-    Psi4 started on: Friday, 11 December 2026 08:19PM
+    Psi4 started on: Saturday, 12 December 2026 01:59AM
 
-    Process ID: 39633
+    Process ID: 77959
     Host:       constlike
     PSIDATADIR: /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4
     Memory:     500.0 MiB
@@ -119,7 +119,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:36 2026
+*** at Sat Dec 12 01:59:24 2026
 
    => Loading Basis Set <=
 
@@ -652,14 +652,14 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:36 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:24 2026
 Module time:
-	user time   =       0.48 seconds =       0.01 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.46 seconds =       0.01 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.48 seconds =       0.01 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.46 seconds =       0.01 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
     TRAH -> GVB-DIIS ORB: E_SA............................................................PASSED
   Threads set to 1 by Python driver.
@@ -673,7 +673,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:36 2026
+*** at Sat Dec 12 01:59:24 2026
 
    => Loading Basis Set <=
 
@@ -1208,13 +1208,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:37 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:25 2026
 Module time:
-	user time   =       0.85 seconds =       0.01 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.83 seconds =       0.01 minutes
+	system time =       0.02 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       1.35 seconds =       0.02 minutes
+	user time   =       1.31 seconds =       0.02 minutes
 	system time =       0.02 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
     TRAH -> GVB-DIIS CFM: E_SA............................................................PASSED
@@ -1229,7 +1229,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:37 2026
+*** at Sat Dec 12 01:59:25 2026
 
    => Loading Basis Set <=
 
@@ -1790,13 +1790,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:41 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:29 2026
 Module time:
-	user time   =       3.66 seconds =       0.06 minutes
+	user time   =       3.57 seconds =       0.06 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          4 seconds =       0.07 minutes
 Total time:
-	user time   =       5.03 seconds =       0.08 minutes
+	user time   =       4.90 seconds =       0.08 minutes
 	system time =       0.03 seconds =       0.00 minutes
 	total time  =          5 seconds =       0.08 minutes
     TRAH, static level shift: E_SA........................................................PASSED
@@ -1811,7 +1811,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:41 2026
+*** at Sat Dec 12 01:59:29 2026
 
    => Loading Basis Set <=
 
@@ -2341,13 +2341,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:41 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:29 2026
 Module time:
-	user time   =       0.29 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	user time   =       0.28 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       5.35 seconds =       0.09 minutes
+	user time   =       5.20 seconds =       0.09 minutes
 	system time =       0.04 seconds =       0.00 minutes
 	total time  =          5 seconds =       0.08 minutes
     GVB-DIIS, gate streak 1: E_SA.........................................................PASSED
@@ -2362,7 +2362,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:41 2026
+*** at Sat Dec 12 01:59:29 2026
 
    => Loading Basis Set <=
 
@@ -2895,14 +2895,14 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:41 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:29 2026
 Module time:
-	user time   =       0.36 seconds =       0.01 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.34 seconds =       0.01 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       5.73 seconds =       0.10 minutes
-	system time =       0.05 seconds =       0.00 minutes
+	user time   =       5.56 seconds =       0.09 minutes
+	system time =       0.04 seconds =       0.00 minutes
 	total time  =          5 seconds =       0.08 minutes
     GVB-DIIS, Tikhonov ridge always: E_SA.................................................PASSED
   Threads set to 1 by Python driver.
@@ -2916,7 +2916,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:41 2026
+*** at Sat Dec 12 01:59:29 2026
 
    => Loading Basis Set <=
 
@@ -3449,14 +3449,14 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:42 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:30 2026
 Module time:
-	user time   =       0.36 seconds =       0.01 minutes
+	user time   =       0.34 seconds =       0.01 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       6.11 seconds =       0.10 minutes
-	system time =       0.06 seconds =       0.00 minutes
+	user time   =       5.92 seconds =       0.10 minutes
+	system time =       0.05 seconds =       0.00 minutes
 	total time  =          6 seconds =       0.10 minutes
     GVB-DIIS, one-step cycle window: E_SA.................................................PASSED
   Threads set to 1 by Python driver.
@@ -3470,7 +3470,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:42 2026
+*** at Sat Dec 12 01:59:30 2026
 
    => Loading Basis Set <=
 
@@ -3999,20 +3999,20 @@ PsiException: Could not converge SCF iterations in 6 iterations.
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:42 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:30 2026
 Module time:
-	user time   =       0.20 seconds =       0.00 minutes
+	user time   =       0.19 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       6.33 seconds =       0.11 minutes
-	system time =       0.06 seconds =       0.00 minutes
+	user time   =       6.13 seconds =       0.10 minutes
+	system time =       0.05 seconds =       0.00 minutes
 	total time  =          6 seconds =       0.10 minutes
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <stopped.npy> to </tmp/output.h4.39633.180.npy> for internal processing
+ Copying restart file <stopped.npy> to </tmp/output.h4.77959.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -4021,7 +4021,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:42 2026
+*** at Sat Dec 12 01:59:30 2026
 
    => Loading Basis Set <=
 
@@ -4271,7 +4271,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h4.39633.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4.77959.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -4557,14 +4557,14 @@ PsiException: Could not converge SCF iterations in 1 iterations.
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:42 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:30 2026
 Module time:
-	user time   =       0.07 seconds =       0.00 minutes
+	user time   =       0.06 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       6.42 seconds =       0.11 minutes
-	system time =       0.06 seconds =       0.00 minutes
+	user time   =       6.22 seconds =       0.10 minutes
+	system time =       0.05 seconds =       0.00 minutes
 	total time  =          6 seconds =       0.10 minutes
     bhhlyp GVB-DIIS ORB: MAXITER E_SA.....................................................PASSED
   Threads set to 1 by Python driver.
@@ -4578,7 +4578,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:42 2026
+*** at Sat Dec 12 01:59:30 2026
 
    => Loading Basis Set <=
 
@@ -5107,20 +5107,20 @@ PsiException: Could not converge SCF iterations in 6 iterations.
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:42 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:30 2026
 Module time:
-	user time   =       0.20 seconds =       0.00 minutes
+	user time   =       0.19 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       6.65 seconds =       0.11 minutes
-	system time =       0.07 seconds =       0.00 minutes
+	user time   =       6.44 seconds =       0.11 minutes
+	system time =       0.06 seconds =       0.00 minutes
 	total time  =          6 seconds =       0.10 minutes
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <stopped.npy> to </tmp/output.h4.39633.180.npy> for internal processing
+ Copying restart file <stopped.npy> to </tmp/output.h4.77959.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -5129,7 +5129,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:42 2026
+*** at Sat Dec 12 01:59:30 2026
 
    => Loading Basis Set <=
 
@@ -5379,7 +5379,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h4.39633.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4.77959.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -5665,14 +5665,14 @@ PsiException: Could not converge SCF iterations in 1 iterations.
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:42 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:30 2026
 Module time:
 	user time   =       0.07 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       6.74 seconds =       0.11 minutes
-	system time =       0.07 seconds =       0.00 minutes
+	user time   =       6.53 seconds =       0.11 minutes
+	system time =       0.06 seconds =       0.00 minutes
 	total time  =          6 seconds =       0.10 minutes
     bhhlyp GVB-DIIS CFM: MAXITER E_SA.....................................................PASSED
   Threads set to 1 by Python driver.
@@ -5686,7 +5686,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:42 2026
+*** at Sat Dec 12 01:59:30 2026
 
    => Loading Basis Set <=
 
@@ -6214,20 +6214,20 @@ PsiException: Could not converge SCF iterations in 6 iterations.
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:43 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:31 2026
 Module time:
-	user time   =       0.75 seconds =       0.01 minutes
+	user time   =       0.71 seconds =       0.01 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       7.53 seconds =       0.13 minutes
-	system time =       0.08 seconds =       0.00 minutes
+	user time   =       7.27 seconds =       0.12 minutes
+	system time =       0.07 seconds =       0.00 minutes
 	total time  =          7 seconds =       0.12 minutes
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <stopped.npy> to </tmp/output.h4.39633.180.npy> for internal processing
+ Copying restart file <stopped.npy> to </tmp/output.h4.77959.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -6236,7 +6236,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:43 2026
+*** at Sat Dec 12 01:59:31 2026
 
    => Loading Basis Set <=
 
@@ -6483,7 +6483,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h4.39633.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4.77959.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -6771,14 +6771,14 @@ PsiException: Could not converge SCF iterations in 1 iterations.
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:43 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:31 2026
 Module time:
-	user time   =       0.17 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.16 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       7.72 seconds =       0.13 minutes
-	system time =       0.09 seconds =       0.00 minutes
+	user time   =       7.45 seconds =       0.12 minutes
+	system time =       0.07 seconds =       0.00 minutes
 	total time  =          7 seconds =       0.12 minutes
     pbe TRAH: MAXITER E_SA................................................................PASSED
   Threads set to 1 by Python driver.
@@ -6792,7 +6792,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:43 2026
+*** at Sat Dec 12 01:59:31 2026
 
    => Loading Basis Set <=
 
@@ -7320,20 +7320,20 @@ PsiException: Could not converge SCF iterations in 6 iterations.
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:44 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:32 2026
 Module time:
-	user time   =       0.40 seconds =       0.01 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	user time   =       0.39 seconds =       0.01 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       8.14 seconds =       0.14 minutes
-	system time =       0.09 seconds =       0.00 minutes
+	user time   =       7.86 seconds =       0.13 minutes
+	system time =       0.08 seconds =       0.00 minutes
 	total time  =          8 seconds =       0.13 minutes
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <stopped.npy> to </tmp/output.h4.39633.180.npy> for internal processing
+ Copying restart file <stopped.npy> to </tmp/output.h4.77959.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -7342,7 +7342,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:44 2026
+*** at Sat Dec 12 01:59:32 2026
 
    => Loading Basis Set <=
 
@@ -7589,7 +7589,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h4.39633.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4.77959.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -7877,18 +7877,18 @@ PsiException: Could not converge SCF iterations in 1 iterations.
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:44 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:32 2026
 Module time:
 	user time   =       0.16 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       8.33 seconds =       0.14 minutes
-	system time =       0.10 seconds =       0.00 minutes
+	user time   =       8.05 seconds =       0.13 minutes
+	system time =       0.08 seconds =       0.00 minutes
 	total time  =          8 seconds =       0.13 minutes
     pbe TRAH -> GVB-DIIS ORB: MAXITER E_SA................................................PASSED
 
-    Psi4 stopped on: Friday, 11 December 2026 08:19PM
-    Psi4 wall time for execution: 0:00:08.49
+    Psi4 stopped on: Saturday, 12 December 2026 01:59AM
+    Psi4 wall time for execution: 0:00:08.20
 
 *** Psi4 exiting successfully. Buy a developer a beer!

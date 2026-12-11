@@ -1,9 +1,9 @@
 
     -----------------------------------------------------------------------
           Psi4: An Open-Source Ab Initio Electronic Structure Package
-                               Psi4 1.12a1.dev712 
+                               Psi4 1.12a1.dev724 
 
-                         Git: Rev {kk/reks.v42} 3b36757 dirty
+                         Git: Rev {kk/reks.v42} b9bba3d 
 
 
     D. G. A. Smith, L. A. Burns, A. C. Simmonett, R. M. Parrish,
@@ -32,9 +32,9 @@
     -----------------------------------------------------------------------
 
 
-    Psi4 started on: Friday, 11 December 2026 08:19PM
+    Psi4 started on: Saturday, 12 December 2026 01:59AM
 
-    Process ID: 39797
+    Process ID: 78080
     Host:       constlike
     PSIDATADIR: /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4
     Memory:     500.0 MiB
@@ -124,11 +124,11 @@ for regime, regime_solvers in runs.items():
             si_wfn = wfn
         tag = f"{regime} {solver}"
         compare_values(e_ref, e_sa, 8, f"{tag}: E_SA")  #TEST
-        compare_values(fon_ref, wfn.array_variable("REKS FON").np.ravel(), 6, f"{tag}: bonding FONs")  #TEST
-        compare_values(ssr0, variable("SSR ENERGIES").np.ravel(), 5, f"{tag}: SSR energies 2S=0")  #TEST
-        compare_values(ssr2, variable("REKS SECTOR 1 SSR ENERGIES K=1").np.ravel(), 5,  #TEST
+        compare_values(fon_ref, wfn.array_variable("SA-REKS FON").np.ravel(), 6, f"{tag}: bonding FONs")  #TEST
+        compare_values(ssr0, variable("SSR TOTAL ENERGIES").np.ravel(), 5, f"{tag}: SSR energies 2S=0")  #TEST
+        compare_values(ssr2, variable("SSR TOTAL ENERGIES (IN CASSETTE 1)").np.ravel(), 5,  #TEST
                        f"{tag}: SSR energies 2S=2")  #TEST
-        compare_values(ssr4, variable("REKS SECTOR 2 SSR ENERGIES K=2").np.ravel(), 5,  #TEST
+        compare_values(ssr4, variable("SSR TOTAL ENERGIES (IN CASSETTE 2)").np.ravel(), 5,  #TEST
                        f"{tag}: SSR energies 2S=4")  #TEST
         niter = int(variable("SCF ITERATIONS"))
         compare_values(True, niter <= 80, f"{tag}: iterations")  #TEST
@@ -146,25 +146,26 @@ compare_values([si_wfn.get_config_energy(k) for k in range(H.shape[0])], np.diag
 
 mol = h4_chain([0.0, 1.5, 3.1, 4.5])
 e_sa, wfn = reks("GVB-DIIS ORB", "closed", {"reks_report_level": 3})
-mu_ssr = variable("SSR PERMANENT DIPOLES").np
+n_store = int(variable("SSR STORED STATES"))
+mu_ssr = np.array([variable(f"SSR ROOT {k} DIPOLE") for k in range(n_store)])
 mu_nuc = np.array([mol.nuclear_dipole()[i] for i in range(3)])
 dipole_ints = [m.np for m in core.MintsHelper(wfn.basisset()).ao_dipole()]
-occupations = variable("SSR NATURAL OCCUPATIONS").np
+occupations = np.array([variable(f"SSR ROOT {k} NATURAL OCCUPATIONS").np.ravel() for k in range(n_store)])
 for k in range(mu_ssr.shape[0]):
-    no = variable(f"SSR NATURAL ORBITALS AO STATE={k}").np
+    no = wfn.array_variable(f"SSR ROOT {k} (IN CASSETTE 0) NATURAL ORBITALS").np
     density = (no * occupations[k]) @ no.T
     mu_k = mu_nuc + np.array([np.vdot(density, d) for d in dipole_ints])
     compare_values(4.0, occupations[k].sum(), 10, f"uneven chain: state {k} occupations")  #TEST
     compare_values(mu_k, mu_ssr[k], 8, f"uneven chain: state {k} dipole")  #TEST
 compare_values(True, np.abs(mu_ssr[:, 2]).max() > 1.0e-2, "uneven chain: nonzero dipoles")  #TEST
-compare_values([0.0088968831, 0.0002381081, -0.0657000743],variable("SSR PERMANENT DIPOLES").np[:3, 2], 5,  #TEST
+compare_values([0.0088968831, 0.0002381081, -0.0657000743],mu_ssr[:3, 2], 5,  #TEST
                "uneven chain: mu_z of states 0-2 [D]")  #TEST
 --------------------------------------------------------------------------
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_closed.npy> to </tmp/output.default.39797.180.npy> for internal processing
+ Copying restart file <h4_closed.npy> to </tmp/output.default.78080.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -173,7 +174,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:53 2026
+*** at Sat Dec 12 01:59:40 2026
 
    => Loading Basis Set <=
 
@@ -454,7 +455,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.default.39797.180.npy, no projection.
+  Reading orbitals from file /tmp/output.default.78080.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -1772,15 +1773,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:53 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:41 2026
 Module time:
-	user time   =       0.33 seconds =       0.01 minutes
-	system time =       0.00 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	user time   =       0.31 seconds =       0.01 minutes
+	system time =       0.01 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       0.33 seconds =       0.01 minutes
-	system time =       0.00 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	user time   =       0.31 seconds =       0.01 minutes
+	system time =       0.01 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
     closed GVB-DIIS ORB: E_SA.............................................................PASSED
     closed GVB-DIIS ORB: bonding FONs.....................................................PASSED
     closed GVB-DIIS ORB: SSR energies 2S=0................................................PASSED
@@ -1791,7 +1792,7 @@ Total time:
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_closed.npy> to </tmp/output.default.39797.180.npy> for internal processing
+ Copying restart file <h4_closed.npy> to </tmp/output.default.78080.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -1800,7 +1801,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:53 2026
+*** at Sat Dec 12 01:59:41 2026
 
    => Loading Basis Set <=
 
@@ -2081,7 +2082,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.default.39797.180.npy, no projection.
+  Reading orbitals from file /tmp/output.default.78080.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -3399,13 +3400,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:54 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:41 2026
 Module time:
-	user time   =       0.33 seconds =       0.01 minutes
-	system time =       0.01 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	user time   =       0.32 seconds =       0.01 minutes
+	system time =       0.00 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.69 seconds =       0.01 minutes
+	user time   =       0.65 seconds =       0.01 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
     closed GVB-DIIS CFM: E_SA.............................................................PASSED
@@ -3418,7 +3419,7 @@ Total time:
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_opening.npy> to </tmp/output.default.39797.180.npy> for internal processing
+ Copying restart file <h4_opening.npy> to </tmp/output.default.78080.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -3427,7 +3428,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:54 2026
+*** at Sat Dec 12 01:59:41 2026
 
    => Loading Basis Set <=
 
@@ -3603,7 +3604,7 @@ Scratch directory: /tmp/
     S_half_                      1                 8 x 8         0.000
     ---------------------------------------------------------------------
     TOTAL                                                        0.000
-    [MEM] rss=0.083GiB  peak=0.087GiB
+    [MEM] rss=0.081GiB  peak=0.087GiB
 
 
    =========================================================================
@@ -3773,10 +3774,10 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.default.39797.180.npy, no projection.
+  Reading orbitals from file /tmp/output.default.78080.180.npy, no projection.
 
-  REKS READ: transporting FON [1.7844230578467117, 1.4909257645073877] from saved wavefunction
-  REKS READ: transporting REKS M_FON [1.99999999, 1.99999999] from saved wavefunction
+  REKS READ: transporting SA-REKS FON (IN SPIN SECTOR 0) [1.7844230578467117, 1.4909257645073877] from saved wavefunction
+  REKS READ: transporting SA-REKS M FON (IN SPIN SECTOR 0) [1.99999999, 1.99999999] from saved wavefunction
   ==> Integral Setup <==
 
   Using in-core PK algorithm.
@@ -4111,7 +4112,7 @@ Scratch directory: /tmp/
     eps(3) =  -0.202913
     eps(4) =   0.772334
     eps(5) =   0.798816
-[TIME] iter=1  total=91.534ms  form_G=20.044ms  build_sa_focks=19.391ms  build_sa_focks_MO=0.030ms  compute_sa_energies=0.387ms  compute_weighting_factors=0.154ms  form_F=0.346ms  build_generalized_fock=0.048ms  form_C=70.677ms  combined_step=70.304ms  form_D=0.026ms  build_base_densities=0.006ms  jk_compute_sa=0.029ms  jk_compute_active_eri=0.040ms  xc_compute_sa_uv=19.298ms  xc_hessian_aa=69.813ms
+[TIME] iter=1  total=89.249ms  form_G=20.646ms  build_sa_focks=20.214ms  build_sa_focks_MO=0.032ms  compute_sa_energies=0.251ms  compute_weighting_factors=0.094ms  form_F=0.258ms  build_generalized_fock=0.038ms  form_C=67.934ms  combined_step=67.532ms  form_D=0.024ms  build_base_densities=0.006ms  jk_compute_sa=0.027ms  jk_compute_active_eri=0.036ms  xc_compute_sa_uv=20.124ms  xc_hessian_aa=67.045ms
    @REKS iter   1:    -1.76879948788921   -1.76880e+00   1.02484e-02 TRAH/SHIFT
 
   === Active Orbitals (after form_D) ===
@@ -4384,7 +4385,7 @@ Scratch directory: /tmp/
     eps(3) =  -0.203599
     eps(4) =   0.773278
     eps(5) =   0.800193
-[TIME] iter=2  total=90.814ms  form_G=19.327ms  build_sa_focks=18.947ms  build_sa_focks_MO=0.021ms  compute_sa_energies=0.216ms  compute_weighting_factors=0.080ms  form_F=0.237ms  build_generalized_fock=0.038ms  form_C=70.755ms  combined_step=70.360ms  form_D=0.029ms  build_base_densities=0.006ms  jk_compute_sa=0.036ms  jk_compute_active_eri=0.037ms  xc_compute_sa_uv=18.857ms  xc_hessian_aa=69.888ms
+[TIME] iter=2  total=87.017ms  form_G=18.895ms  build_sa_focks=18.499ms  build_sa_focks_MO=0.020ms  compute_sa_energies=0.223ms  compute_weighting_factors=0.088ms  form_F=0.264ms  build_generalized_fock=0.040ms  form_C=67.326ms  combined_step=66.950ms  form_D=0.028ms  build_base_densities=0.007ms  jk_compute_sa=0.035ms  jk_compute_active_eri=0.043ms  xc_compute_sa_uv=18.395ms  xc_hessian_aa=66.480ms
    @REKS iter   2:    -1.76943406263585   -6.34575e-04   6.93441e-03 TRAH/SHIFT
 
   === Active Orbitals (after form_D) ===
@@ -4650,7 +4651,7 @@ Scratch directory: /tmp/
     eps(3) =  -0.202883
     eps(4) =   0.774114
     eps(5) =   0.800970
-[TIME] iter=3  total=90.710ms  form_G=19.753ms  build_sa_focks=19.371ms  build_sa_focks_MO=0.019ms  compute_sa_energies=0.224ms  compute_weighting_factors=0.081ms  form_F=0.169ms  build_generalized_fock=0.048ms  form_C=70.359ms  combined_step=69.988ms  form_D=0.026ms  build_base_densities=0.006ms  jk_compute_sa=0.031ms  jk_compute_active_eri=0.032ms  xc_compute_sa_uv=19.292ms  xc_hessian_aa=69.487ms
+[TIME] iter=3  total=86.875ms  form_G=18.904ms  build_sa_focks=18.526ms  build_sa_focks_MO=0.021ms  compute_sa_energies=0.221ms  compute_weighting_factors=0.077ms  form_F=0.161ms  build_generalized_fock=0.038ms  form_C=67.324ms  combined_step=66.974ms  form_D=0.030ms  build_base_densities=0.007ms  jk_compute_sa=0.034ms  jk_compute_active_eri=0.033ms  xc_compute_sa_uv=18.439ms  xc_hessian_aa=66.518ms
    @REKS iter   3:    -1.76970572297194   -2.71660e-04   4.68281e-03 TRAH/SHIFT
 
   === Active Orbitals (after form_D) ===
@@ -4917,7 +4918,7 @@ Scratch directory: /tmp/
     eps(3) =  -0.202428
     eps(4) =   0.774659
     eps(5) =   0.801487
-[TIME] iter=4  total=90.610ms  form_G=19.930ms  build_sa_focks=19.534ms  build_sa_focks_MO=0.020ms  compute_sa_energies=0.228ms  compute_weighting_factors=0.087ms  form_F=0.170ms  build_generalized_fock=0.041ms  form_C=70.058ms  combined_step=69.643ms  form_D=0.027ms  build_base_densities=0.006ms  jk_compute_sa=0.032ms  jk_compute_active_eri=0.036ms  xc_compute_sa_uv=19.450ms  xc_hessian_aa=69.200ms
+[TIME] iter=4  total=87.225ms  form_G=18.969ms  build_sa_focks=18.577ms  build_sa_focks_MO=0.022ms  compute_sa_energies=0.219ms  compute_weighting_factors=0.093ms  form_F=0.169ms  build_generalized_fock=0.041ms  form_C=67.577ms  combined_step=67.236ms  form_D=0.026ms  build_base_densities=0.006ms  jk_compute_sa=0.033ms  jk_compute_active_eri=0.032ms  xc_compute_sa_uv=18.489ms  xc_hessian_aa=66.808ms
    @REKS iter   4:    -1.76982737920035   -1.21656e-04   3.17934e-03 TRAH/SHIFT
 
   === Active Orbitals (after form_D) ===
@@ -5184,7 +5185,7 @@ Scratch directory: /tmp/
     eps(3) =  -0.202047
     eps(4) =   0.775104
     eps(5) =   0.801908
-[TIME] iter=5  total=91.167ms  form_G=19.498ms  build_sa_focks=19.127ms  build_sa_focks_MO=0.020ms  compute_sa_energies=0.217ms  compute_weighting_factors=0.079ms  form_F=0.164ms  build_generalized_fock=0.038ms  form_C=71.046ms  combined_step=70.640ms  form_D=0.025ms  build_base_densities=0.006ms  jk_compute_sa=0.034ms  jk_compute_active_eri=0.035ms  xc_compute_sa_uv=19.041ms  xc_hessian_aa=70.148ms
+[TIME] iter=5  total=87.133ms  form_G=19.201ms  build_sa_focks=18.812ms  build_sa_focks_MO=0.021ms  compute_sa_energies=0.234ms  compute_weighting_factors=0.078ms  form_F=0.168ms  build_generalized_fock=0.040ms  form_C=67.272ms  combined_step=66.902ms  form_D=0.023ms  build_base_densities=0.006ms  jk_compute_sa=0.027ms  jk_compute_active_eri=0.040ms  xc_compute_sa_uv=18.730ms  xc_hessian_aa=66.439ms
    @REKS iter   5:    -1.76989296759017   -6.55884e-05   1.92083e-03 TRAH/SHIFT
 
   === Active Orbitals (after form_D) ===
@@ -5451,7 +5452,7 @@ Scratch directory: /tmp/
     eps(3) =  -0.201793
     eps(4) =   0.775419
     eps(5) =   0.802205
-[TIME] iter=6  total=89.360ms  form_G=19.675ms  build_sa_focks=19.268ms  build_sa_focks_MO=0.020ms  compute_sa_energies=0.246ms  compute_weighting_factors=0.082ms  form_F=0.165ms  build_generalized_fock=0.039ms  form_C=69.099ms  combined_step=68.734ms  form_D=0.029ms  build_base_densities=0.008ms  jk_compute_sa=0.034ms  jk_compute_active_eri=0.038ms  xc_compute_sa_uv=19.185ms  xc_hessian_aa=68.289ms
+[TIME] iter=6  total=86.792ms  form_G=18.698ms  build_sa_focks=18.304ms  build_sa_focks_MO=0.017ms  compute_sa_energies=0.233ms  compute_weighting_factors=0.078ms  form_F=0.158ms  build_generalized_fock=0.037ms  form_C=67.532ms  combined_step=67.179ms  form_D=0.029ms  build_base_densities=0.007ms  jk_compute_sa=0.036ms  jk_compute_active_eri=0.039ms  xc_compute_sa_uv=18.224ms  xc_hessian_aa=66.753ms
    @REKS iter   6:    -1.76992016046435   -2.71929e-05   1.01211e-03 TRAH/SHIFT
 
   === Active Orbitals (after form_D) ===
@@ -5718,7 +5719,7 @@ Scratch directory: /tmp/
     eps(3) =  -0.201655
     eps(4) =   0.775606
     eps(5) =   0.802380
-[TIME] iter=7  total=91.439ms  form_G=20.031ms  build_sa_focks=19.628ms  build_sa_focks_MO=0.021ms  compute_sa_energies=0.238ms  compute_weighting_factors=0.083ms  form_F=0.191ms  build_generalized_fock=0.043ms  form_C=70.687ms  combined_step=70.305ms  form_D=0.028ms  build_base_densities=0.007ms  jk_compute_sa=0.035ms  jk_compute_active_eri=0.037ms  xc_compute_sa_uv=19.538ms  xc_hessian_aa=69.824ms
+[TIME] iter=7  total=86.367ms  form_G=18.798ms  build_sa_focks=18.417ms  build_sa_focks_MO=0.017ms  compute_sa_energies=0.229ms  compute_weighting_factors=0.078ms  form_F=0.159ms  build_generalized_fock=0.037ms  form_C=67.040ms  combined_step=66.692ms  form_D=0.025ms  build_base_densities=0.007ms  jk_compute_sa=0.027ms  jk_compute_active_eri=0.030ms  xc_compute_sa_uv=18.348ms  xc_hessian_aa=66.246ms
    @REKS iter   7:    -1.76992850716860   -8.34670e-06   4.56689e-04 TRAH/SHIFT
 
   === Active Orbitals (after form_D) ===
@@ -5985,7 +5986,7 @@ Scratch directory: /tmp/
     eps(3) =  -0.201598
     eps(4) =   0.775697
     eps(5) =   0.802467
-[TIME] iter=8  total=91.075ms  form_G=20.053ms  build_sa_focks=19.640ms  build_sa_focks_MO=0.021ms  compute_sa_energies=0.243ms  compute_weighting_factors=0.086ms  form_F=0.194ms  build_generalized_fock=0.049ms  form_C=70.388ms  combined_step=69.900ms  form_D=0.029ms  build_base_densities=0.008ms  jk_compute_sa=0.036ms  jk_compute_active_eri=0.037ms  xc_compute_sa_uv=19.551ms  xc_hessian_aa=69.386ms
+[TIME] iter=8  total=86.062ms  form_G=18.653ms  build_sa_focks=18.285ms  build_sa_focks_MO=0.017ms  compute_sa_energies=0.214ms  compute_weighting_factors=0.077ms  form_F=0.159ms  build_generalized_fock=0.036ms  form_C=66.843ms  combined_step=66.479ms  form_D=0.026ms  build_base_densities=0.006ms  jk_compute_sa=0.034ms  jk_compute_active_eri=0.029ms  xc_compute_sa_uv=18.206ms  xc_hessian_aa=66.033ms
    @REKS iter   8:    -1.76993034524333   -1.83807e-06   1.74015e-04 TRAH/SHIFT
 
   === Active Orbitals (after form_D) ===
@@ -6252,7 +6253,7 @@ Scratch directory: /tmp/
     eps(3) =  -0.201578
     eps(4) =   0.775736
     eps(5) =   0.802504
-[TIME] iter=9  total=90.844ms  form_G=19.657ms  build_sa_focks=19.269ms  build_sa_focks_MO=0.019ms  compute_sa_energies=0.225ms  compute_weighting_factors=0.081ms  form_F=0.174ms  build_generalized_fock=0.041ms  form_C=70.576ms  combined_step=70.184ms  form_D=0.028ms  build_base_densities=0.006ms  jk_compute_sa=0.034ms  jk_compute_active_eri=0.036ms  xc_compute_sa_uv=19.187ms  xc_hessian_aa=69.710ms
+[TIME] iter=9  total=87.031ms  form_G=18.957ms  build_sa_focks=18.542ms  build_sa_focks_MO=0.021ms  compute_sa_energies=0.243ms  compute_weighting_factors=0.084ms  form_F=0.177ms  build_generalized_fock=0.042ms  form_C=67.407ms  combined_step=67.032ms  form_D=0.033ms  build_base_densities=0.006ms  jk_compute_sa=0.036ms  jk_compute_active_eri=0.037ms  xc_compute_sa_uv=18.445ms  xc_hessian_aa=66.548ms
    @REKS iter   9:    -1.76993063929672   -2.94053e-07   4.59438e-05 TRAH/SHIFT
 
   === Active Orbitals (after form_D) ===
@@ -6519,7 +6520,7 @@ Scratch directory: /tmp/
     eps(3) =  -0.201577
     eps(4) =   0.775746
     eps(5) =   0.802514
-[TIME] iter=10  total=90.627ms  form_G=20.193ms  build_sa_focks=19.789ms  build_sa_focks_MO=0.021ms  compute_sa_energies=0.237ms  compute_weighting_factors=0.083ms  form_F=0.178ms  build_generalized_fock=0.041ms  form_C=69.793ms  combined_step=69.446ms  form_D=0.027ms  build_base_densities=0.007ms  jk_compute_sa=0.033ms  jk_compute_active_eri=0.036ms  xc_compute_sa_uv=19.702ms  xc_hessian_aa=69.012ms
+[TIME] iter=10  total=86.611ms  form_G=18.600ms  build_sa_focks=18.213ms  build_sa_focks_MO=0.017ms  compute_sa_energies=0.217ms  compute_weighting_factors=0.082ms  form_F=0.160ms  build_generalized_fock=0.040ms  form_C=67.425ms  combined_step=67.081ms  form_D=0.035ms  build_base_densities=0.008ms  jk_compute_sa=0.038ms  jk_compute_active_eri=0.030ms  xc_compute_sa_uv=18.130ms  xc_hessian_aa=66.651ms
    @REKS iter  10:    -1.76993066156397   -2.22672e-08   8.86456e-06 TRAH/SHIFT
 
   === Active Orbitals (after form_D) ===
@@ -6786,7 +6787,7 @@ Scratch directory: /tmp/
     eps(3) =  -0.201578
     eps(4) =   0.775747
     eps(5) =   0.802516
-[TIME] iter=11  total=89.971ms  form_G=19.813ms  build_sa_focks=19.412ms  build_sa_focks_MO=0.023ms  compute_sa_energies=0.240ms  compute_weighting_factors=0.081ms  form_F=0.170ms  build_generalized_fock=0.039ms  form_C=69.512ms  combined_step=69.146ms  form_D=0.026ms  build_base_densities=0.007ms  jk_compute_sa=0.033ms  jk_compute_active_eri=0.037ms  xc_compute_sa_uv=19.316ms  xc_hessian_aa=68.687ms
+[TIME] iter=11  total=86.922ms  form_G=18.816ms  build_sa_focks=18.432ms  build_sa_focks_MO=0.023ms  compute_sa_energies=0.227ms  compute_weighting_factors=0.080ms  form_F=0.165ms  build_generalized_fock=0.039ms  form_C=67.428ms  combined_step=67.082ms  form_D=0.024ms  build_base_densities=0.005ms  jk_compute_sa=0.033ms  jk_compute_active_eri=0.040ms  xc_compute_sa_uv=18.342ms  xc_hessian_aa=66.650ms
    @REKS iter  11:    -1.76993066246433   -9.00358e-10   1.39371e-06 TRAH/SHIFT
 
   === Active Orbitals (after form_D) ===
@@ -7053,7 +7054,7 @@ Scratch directory: /tmp/
     eps(3) =  -0.201578
     eps(4) =   0.775747
     eps(5) =   0.802517
-[TIME] iter=12  total=90.203ms  form_G=19.235ms  build_sa_focks=18.839ms  build_sa_focks_MO=0.017ms  compute_sa_energies=0.233ms  compute_weighting_factors=0.081ms  form_F=0.166ms  build_generalized_fock=0.038ms  form_C=70.387ms  combined_step=70.023ms  form_D=0.029ms  build_base_densities=0.007ms  jk_compute_sa=0.036ms  jk_compute_active_eri=0.031ms  xc_compute_sa_uv=18.761ms  xc_hessian_aa=69.535ms
+[TIME] iter=12  total=86.528ms  form_G=18.722ms  build_sa_focks=18.354ms  build_sa_focks_MO=0.017ms  compute_sa_energies=0.212ms  compute_weighting_factors=0.077ms  form_F=0.159ms  build_generalized_fock=0.035ms  form_C=67.238ms  combined_step=66.879ms  form_D=0.028ms  build_base_densities=0.006ms  jk_compute_sa=0.031ms  jk_compute_active_eri=0.035ms  xc_compute_sa_uv=18.280ms  xc_hessian_aa=66.446ms
    @REKS iter  12:    -1.76993066248833   -2.40035e-11   2.04424e-07 TRAH/SHIFT
 
   === Active Orbitals (after form_D) ===
@@ -7320,7 +7321,7 @@ Scratch directory: /tmp/
     eps(3) =  -0.201578
     eps(4) =   0.775747
     eps(5) =   0.802517
-[TIME] iter=13  total=89.998ms  form_G=19.586ms  build_sa_focks=19.194ms  build_sa_focks_MO=0.020ms  compute_sa_energies=0.228ms  compute_weighting_factors=0.081ms  form_F=0.169ms  build_generalized_fock=0.040ms  form_C=69.793ms  combined_step=69.405ms  form_D=0.029ms  build_base_densities=0.007ms  jk_compute_sa=0.036ms  jk_compute_active_eri=0.037ms  xc_compute_sa_uv=19.110ms  xc_hessian_aa=68.958ms
+[TIME] iter=13  total=86.670ms  form_G=18.800ms  build_sa_focks=18.398ms  build_sa_focks_MO=0.021ms  compute_sa_energies=0.241ms  compute_weighting_factors=0.079ms  form_F=0.166ms  build_generalized_fock=0.038ms  form_C=67.203ms  combined_step=66.841ms  form_D=0.029ms  build_base_densities=0.007ms  jk_compute_sa=0.033ms  jk_compute_active_eri=0.037ms  xc_compute_sa_uv=18.310ms  xc_hessian_aa=66.386ms
    @REKS iter  13:    -1.76993066248888   -5.46230e-13   3.23442e-08 TRAH/SHIFT
 
   === Active Orbitals (after form_D) ===
@@ -7587,7 +7588,7 @@ Scratch directory: /tmp/
     eps(3) =  -0.201578
     eps(4) =   0.775747
     eps(5) =   0.802517
-[TIME] iter=14  total=89.389ms  form_G=19.360ms  build_sa_focks=18.986ms  build_sa_focks_MO=0.017ms  compute_sa_energies=0.213ms  compute_weighting_factors=0.080ms  form_F=0.167ms  build_generalized_fock=0.045ms  form_C=69.451ms  combined_step=69.089ms  form_D=0.028ms  build_base_densities=0.007ms  jk_compute_sa=0.050ms  jk_compute_active_eri=0.032ms  xc_compute_sa_uv=18.889ms  xc_hessian_aa=68.633ms
+[TIME] iter=14  total=87.307ms  form_G=18.980ms  build_sa_focks=18.614ms  build_sa_focks_MO=0.028ms  compute_sa_energies=0.212ms  compute_weighting_factors=0.078ms  form_F=0.165ms  build_generalized_fock=0.044ms  form_C=67.689ms  combined_step=67.320ms  form_D=0.026ms  build_base_densities=0.007ms  jk_compute_sa=0.036ms  jk_compute_active_eri=0.035ms  xc_compute_sa_uv=18.517ms  xc_hessian_aa=66.847ms
    @REKS iter  14:    -1.76993066248889   -1.44329e-14   5.43530e-09 TRAH/SHIFT
 
   Energy and wave function converged.
@@ -7626,13 +7627,13 @@ Scratch directory: /tmp/
     Empirical Dispersion Energy =           0.0000000000000000
     VV10 Nonlocal Energy =                  0.0000000000000000
     Total Energy =                         -1.7699306624888882
-[TIME] SCF SUMMARY  iters=14  total=1.276s  form_G=0.276s  build_sa_focks=0.270s  build_sa_focks_MO=0.000s  compute_sa_energies=0.003s  compute_weighting_factors=0.001s  form_F=0.003s  build_generalized_fock=0.001s  form_C=0.983s  combined_step=0.977s  form_D=0.000s  build_base_densities=0.000s  jk_compute_sa=0.000s  jk_compute_active_eri=0.001s  xc_compute_sa_uv=0.269s  xc_hessian_aa=0.971s
-[TIME] SCF SUMMARY f_jk/f_xc  total=1.276s  jk=0.001s (0.1%)  xc=1.240s (97.1%)  other=0.035s (2.8%)
-[TIME] SCF SUMMARY   jk:  jk_compute_sa=0.000s jk_compute_active_eri=0.001s
-[TIME] SCF SUMMARY   xc:  xc_compute_sa_uv=0.269s xc_hessian_aa=0.971s
-[TIME] SCF SUMMARY microstate sweeps (14 calls, thread-summed s): prologue=0.01 xc_x=0.04 xc_d1=0.15 tap=0.04 flush=0.02 (scatter 0.00) meta=0.00 e1=0.00 | proj wall=0.00
-[TIME] SCF SUMMARY kernel response sweeps (14 calls, thread-summed s): prologue=0.01 strings=0.01 xc_eval=0.76 xc_copy=0.02 pieces=0.02 kernel=0.13 project=0.01
-[MEM] SCF SUMMARY  rss=0.089GiB  peak=0.089GiB  base=0.072GiB
+[TIME] SCF SUMMARY  iters=14  total=1.226s  form_G=0.266s  build_sa_focks=0.260s  build_sa_focks_MO=0.000s  compute_sa_energies=0.003s  compute_weighting_factors=0.001s  form_F=0.002s  build_generalized_fock=0.001s  form_C=0.943s  combined_step=0.938s  form_D=0.000s  build_base_densities=0.000s  jk_compute_sa=0.000s  jk_compute_active_eri=0.000s  xc_compute_sa_uv=0.259s  xc_hessian_aa=0.932s
+[TIME] SCF SUMMARY f_jk/f_xc  total=1.226s  jk=0.001s (0.1%)  xc=1.191s (97.1%)  other=0.035s (2.8%)
+[TIME] SCF SUMMARY   jk:  jk_compute_sa=0.000s jk_compute_active_eri=0.000s
+[TIME] SCF SUMMARY   xc:  xc_compute_sa_uv=0.259s xc_hessian_aa=0.932s
+[TIME] SCF SUMMARY microstate sweeps (14 calls, thread-summed s): prologue=0.01 xc_x=0.04 xc_d1=0.15 tap=0.03 flush=0.02 (scatter 0.00) meta=0.00 e1=0.00 | proj wall=0.00
+[TIME] SCF SUMMARY kernel response sweeps (14 calls, thread-summed s): prologue=0.01 strings=0.01 xc_eval=0.73 xc_copy=0.02 pieces=0.02 kernel=0.12 project=0.01
+[MEM] SCF SUMMARY  rss=0.090GiB  peak=0.090GiB  base=0.071GiB
 
   ==> REKS Memory Footprint (converged SCF) <==
 
@@ -7683,7 +7684,7 @@ Scratch directory: /tmp/
     jk_->wK()                    0                 0 x 0         0.000
     ---------------------------------------------------------------------
     TOTAL                                                        0.000
-    [MEM] rss=0.089GiB  peak=0.089GiB
+    [MEM] rss=0.090GiB  peak=0.090GiB
 
 
   === Active Orbitals (after form_D) ===
@@ -8095,94 +8096,94 @@ Scratch directory: /tmp/
   SI overlap diagonal: max_K |sum_L C_L(K) - S_KK| = 0.000e+00 over 1 configs
 
   SI Eigenproblem: standard (S = I), dimension 1
-[TIME] POST-SCF (compute_si done)  total=20.077ms  compute_si=19.909ms  fon_relax=0.914ms  compute_SI_energies=0.322ms  si_selector_packs=0.034ms  si_build_hamiltonian_overlap=0.106ms  si_diagonalize=0.125ms  jk_compute_active_eri=0.038ms  xc_compute_si=18.519ms
-[TIME] compute_si f_jk/f_xc  total=0.020s  jk=0.000s (0.2%)  xc=0.019s (92.2%)  other=0.002s (7.6%)
+[TIME] POST-SCF (compute_si done)  total=19.310ms  compute_si=19.144ms  fon_relax=0.923ms  compute_SI_energies=0.326ms  si_selector_packs=0.033ms  si_build_hamiltonian_overlap=0.111ms  si_diagonalize=0.124ms  jk_compute_active_eri=0.036ms  xc_compute_si=17.692ms
+[TIME] compute_si f_jk/f_xc  total=0.019s  jk=0.000s (0.2%)  xc=0.018s (91.6%)  other=0.002s (8.2%)
 [TIME] compute_si   jk:  jk_compute_active_eri=0.000s
-[TIME] compute_si   xc:  xc_compute_si=0.019s
-[MEM] POST-SCF (compute_si done)  rss=0.087GiB  peak=0.089GiB  use=0.042GiB
+[TIME] compute_si   xc:  xc_compute_si=0.018s
+[MEM] POST-SCF (compute_si done)  rss=0.089GiB  peak=0.090GiB  use=0.042GiB
 [MEM] catalog overlay new=0.000GiB again=0.000GiB resident=0.000GiB maps=0 read=0.00s
-[MEM]   compute_si                     in=   0.089GiB  out=   0.087GiB  d= -0.001GiB  peak=   0.089GiB   use=   0.043->   0.042GiB  calls=1
-[MEM]   fon_relax                      in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   compute_SI_energies            in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   si_selector_packs              in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   si_build_hamiltonian_overlap   in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   si_diagonalize                 in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   jk_compute_active_eri          in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   xc_compute_si                  in=   0.089GiB  out=   0.087GiB  d= -0.001GiB  peak=   0.089GiB   use=   0.043->   0.042GiB  calls=1
-[TIME] POST-SCF (state_properties done)  total=20.680ms  compute_si=19.909ms  fon_relax=0.914ms  compute_SI_energies=0.322ms  si_selector_packs=0.034ms  si_build_hamiltonian_overlap=0.106ms  si_diagonalize=0.125ms  property_cache=0.426ms  state_properties=0.035ms  build_diabatic_rdm=0.039ms  jk_compute_active_eri=0.038ms  xc_compute_si=18.519ms
-[TIME] state_properties f_jk/f_xc  total=0.021s  jk=0.000s (0.2%)  xc=0.019s (89.6%)  other=0.002s (10.3%)
+[MEM]   compute_si                     in=   0.090GiB  out=   0.089GiB  d= -0.002GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   fon_relax                      in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   compute_SI_energies            in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   si_selector_packs              in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   si_build_hamiltonian_overlap   in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   si_diagonalize                 in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   jk_compute_active_eri          in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   xc_compute_si                  in=   0.090GiB  out=   0.089GiB  d= -0.001GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[TIME] POST-SCF (state_properties done)  total=19.955ms  compute_si=19.144ms  fon_relax=0.923ms  compute_SI_energies=0.326ms  si_selector_packs=0.033ms  si_build_hamiltonian_overlap=0.111ms  si_diagonalize=0.124ms  property_cache=0.432ms  state_properties=0.035ms  build_diabatic_rdm=0.038ms  jk_compute_active_eri=0.036ms  xc_compute_si=17.692ms
+[TIME] state_properties f_jk/f_xc  total=0.020s  jk=0.000s (0.2%)  xc=0.018s (88.7%)  other=0.002s (11.2%)
 [TIME] state_properties   jk:  jk_compute_active_eri=0.000s
-[TIME] state_properties   xc:  xc_compute_si=0.019s
-[MEM] POST-SCF (state_properties done)  rss=0.087GiB  peak=0.089GiB  use=0.041GiB
+[TIME] state_properties   xc:  xc_compute_si=0.018s
+[MEM] POST-SCF (state_properties done)  rss=0.089GiB  peak=0.090GiB  use=0.041GiB
 [MEM] catalog overlay new=0.000GiB again=0.000GiB resident=0.000GiB maps=0 read=0.00s
-[MEM]   compute_si                     in=   0.089GiB  out=   0.087GiB  d= -0.001GiB  peak=   0.089GiB   use=   0.043->   0.042GiB  calls=1
-[MEM]   fon_relax                      in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   compute_SI_energies            in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   si_selector_packs              in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   si_build_hamiltonian_overlap   in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   si_diagonalize                 in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   property_cache                 in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   state_properties               in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.041->   0.041GiB  calls=1
-[MEM]   build_diabatic_rdm             in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   jk_compute_active_eri          in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   xc_compute_si                  in=   0.089GiB  out=   0.087GiB  d= -0.001GiB  peak=   0.089GiB   use=   0.043->   0.042GiB  calls=1
-[TIME] POST-SCF (state_nto done)  total=21.023ms  compute_si=19.909ms  fon_relax=0.914ms  compute_SI_energies=0.322ms  si_selector_packs=0.034ms  si_build_hamiltonian_overlap=0.106ms  si_diagonalize=0.125ms  property_cache=0.426ms  state_properties=0.035ms  state_nto=0.275ms  build_diabatic_rdm=0.039ms  jk_compute_active_eri=0.038ms  xc_compute_si=18.519ms
-[TIME] state_nto f_jk/f_xc  total=0.021s  jk=0.000s (0.2%)  xc=0.019s (88.1%)  other=0.002s (11.7%)
+[MEM]   compute_si                     in=   0.090GiB  out=   0.089GiB  d= -0.002GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   fon_relax                      in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   compute_SI_energies            in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   si_selector_packs              in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   si_build_hamiltonian_overlap   in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   si_diagonalize                 in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   property_cache                 in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   state_properties               in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.041->   0.041GiB  calls=1
+[MEM]   build_diabatic_rdm             in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   jk_compute_active_eri          in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   xc_compute_si                  in=   0.090GiB  out=   0.089GiB  d= -0.001GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[TIME] POST-SCF (state_nto done)  total=20.291ms  compute_si=19.144ms  fon_relax=0.923ms  compute_SI_energies=0.326ms  si_selector_packs=0.033ms  si_build_hamiltonian_overlap=0.111ms  si_diagonalize=0.124ms  property_cache=0.432ms  state_properties=0.035ms  state_nto=0.266ms  build_diabatic_rdm=0.038ms  jk_compute_active_eri=0.036ms  xc_compute_si=17.692ms
+[TIME] state_nto f_jk/f_xc  total=0.020s  jk=0.000s (0.2%)  xc=0.018s (87.2%)  other=0.003s (12.6%)
 [TIME] state_nto   jk:  jk_compute_active_eri=0.000s
-[TIME] state_nto   xc:  xc_compute_si=0.019s
-[MEM] POST-SCF (state_nto done)  rss=0.087GiB  peak=0.089GiB  use=0.041GiB
+[TIME] state_nto   xc:  xc_compute_si=0.018s
+[MEM] POST-SCF (state_nto done)  rss=0.089GiB  peak=0.090GiB  use=0.041GiB
 [MEM] catalog overlay new=0.000GiB again=0.000GiB resident=0.000GiB maps=0 read=0.00s
-[MEM]   compute_si                     in=   0.089GiB  out=   0.087GiB  d= -0.001GiB  peak=   0.089GiB   use=   0.043->   0.042GiB  calls=1
-[MEM]   fon_relax                      in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   compute_SI_energies            in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   si_selector_packs              in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   si_build_hamiltonian_overlap   in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   si_diagonalize                 in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   property_cache                 in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   state_properties               in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.041->   0.041GiB  calls=1
-[MEM]   state_nto                      in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.041->   0.041GiB  calls=1
-[MEM]   build_diabatic_rdm             in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   jk_compute_active_eri          in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   xc_compute_si                  in=   0.089GiB  out=   0.087GiB  d= -0.001GiB  peak=   0.089GiB   use=   0.043->   0.042GiB  calls=1
-[TIME] POST-SCF (state_exciton done)  total=21.328ms  compute_si=19.909ms  fon_relax=0.914ms  compute_SI_energies=0.322ms  si_selector_packs=0.034ms  si_build_hamiltonian_overlap=0.106ms  si_diagonalize=0.125ms  property_cache=0.426ms  state_properties=0.035ms  state_nto=0.275ms  state_exciton=0.240ms  build_diabatic_rdm=0.039ms  jk_compute_active_eri=0.038ms  xc_compute_si=18.519ms
-[TIME] state_exciton f_jk/f_xc  total=0.021s  jk=0.000s (0.2%)  xc=0.019s (86.8%)  other=0.003s (13.0%)
+[MEM]   compute_si                     in=   0.090GiB  out=   0.089GiB  d= -0.002GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   fon_relax                      in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   compute_SI_energies            in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   si_selector_packs              in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   si_build_hamiltonian_overlap   in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   si_diagonalize                 in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   property_cache                 in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   state_properties               in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.041->   0.041GiB  calls=1
+[MEM]   state_nto                      in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.041->   0.041GiB  calls=1
+[MEM]   build_diabatic_rdm             in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   jk_compute_active_eri          in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   xc_compute_si                  in=   0.090GiB  out=   0.089GiB  d= -0.001GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[TIME] POST-SCF (state_exciton done)  total=20.594ms  compute_si=19.144ms  fon_relax=0.923ms  compute_SI_energies=0.326ms  si_selector_packs=0.033ms  si_build_hamiltonian_overlap=0.111ms  si_diagonalize=0.124ms  property_cache=0.432ms  state_properties=0.035ms  state_nto=0.266ms  state_exciton=0.238ms  build_diabatic_rdm=0.038ms  jk_compute_active_eri=0.036ms  xc_compute_si=17.692ms
+[TIME] state_exciton f_jk/f_xc  total=0.021s  jk=0.000s (0.2%)  xc=0.018s (85.9%)  other=0.003s (13.9%)
 [TIME] state_exciton   jk:  jk_compute_active_eri=0.000s
-[TIME] state_exciton   xc:  xc_compute_si=0.019s
-[MEM] POST-SCF (state_exciton done)  rss=0.087GiB  peak=0.089GiB  use=0.041GiB
+[TIME] state_exciton   xc:  xc_compute_si=0.018s
+[MEM] POST-SCF (state_exciton done)  rss=0.089GiB  peak=0.090GiB  use=0.041GiB
 [MEM] catalog overlay new=0.000GiB again=0.000GiB resident=0.000GiB maps=0 read=0.00s
-[MEM]   compute_si                     in=   0.089GiB  out=   0.087GiB  d= -0.001GiB  peak=   0.089GiB   use=   0.043->   0.042GiB  calls=1
-[MEM]   fon_relax                      in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   compute_SI_energies            in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   si_selector_packs              in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   si_build_hamiltonian_overlap   in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   si_diagonalize                 in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   property_cache                 in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   state_properties               in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.041->   0.041GiB  calls=1
-[MEM]   state_nto                      in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.041->   0.041GiB  calls=1
-[MEM]   state_exciton                  in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.041->   0.041GiB  calls=1
-[MEM]   build_diabatic_rdm             in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   jk_compute_active_eri          in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   xc_compute_si                  in=   0.089GiB  out=   0.087GiB  d= -0.001GiB  peak=   0.089GiB   use=   0.043->   0.042GiB  calls=1
-[TIME] POST-SCF (state_natural done)  total=21.422ms  compute_si=19.909ms  fon_relax=0.914ms  compute_SI_energies=0.322ms  si_selector_packs=0.034ms  si_build_hamiltonian_overlap=0.106ms  si_diagonalize=0.125ms  property_cache=0.426ms  state_properties=0.035ms  state_nto=0.275ms  state_exciton=0.240ms  state_natural=0.025ms  build_diabatic_rdm=0.039ms  jk_compute_active_eri=0.038ms  xc_compute_si=18.519ms
-[TIME] state_natural f_jk/f_xc  total=0.021s  jk=0.000s (0.2%)  xc=0.019s (86.4%)  other=0.003s (13.4%)
+[MEM]   compute_si                     in=   0.090GiB  out=   0.089GiB  d= -0.002GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   fon_relax                      in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   compute_SI_energies            in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   si_selector_packs              in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   si_build_hamiltonian_overlap   in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   si_diagonalize                 in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   property_cache                 in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   state_properties               in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.041->   0.041GiB  calls=1
+[MEM]   state_nto                      in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.041->   0.041GiB  calls=1
+[MEM]   state_exciton                  in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.041->   0.041GiB  calls=1
+[MEM]   build_diabatic_rdm             in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   jk_compute_active_eri          in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   xc_compute_si                  in=   0.090GiB  out=   0.089GiB  d= -0.001GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[TIME] POST-SCF (state_natural done)  total=20.685ms  compute_si=19.144ms  fon_relax=0.923ms  compute_SI_energies=0.326ms  si_selector_packs=0.033ms  si_build_hamiltonian_overlap=0.111ms  si_diagonalize=0.124ms  property_cache=0.432ms  state_properties=0.035ms  state_nto=0.266ms  state_exciton=0.238ms  state_natural=0.023ms  build_diabatic_rdm=0.038ms  jk_compute_active_eri=0.036ms  xc_compute_si=17.692ms
+[TIME] state_natural f_jk/f_xc  total=0.021s  jk=0.000s (0.2%)  xc=0.018s (85.5%)  other=0.003s (14.3%)
 [TIME] state_natural   jk:  jk_compute_active_eri=0.000s
-[TIME] state_natural   xc:  xc_compute_si=0.019s
-[MEM] POST-SCF (state_natural done)  rss=0.087GiB  peak=0.089GiB  use=0.041GiB
+[TIME] state_natural   xc:  xc_compute_si=0.018s
+[MEM] POST-SCF (state_natural done)  rss=0.089GiB  peak=0.090GiB  use=0.041GiB
 [MEM] catalog overlay new=0.000GiB again=0.000GiB resident=0.000GiB maps=0 read=0.00s
-[MEM]   compute_si                     in=   0.089GiB  out=   0.087GiB  d= -0.001GiB  peak=   0.089GiB   use=   0.043->   0.042GiB  calls=1
-[MEM]   fon_relax                      in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   compute_SI_energies            in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   si_selector_packs              in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   si_build_hamiltonian_overlap   in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   si_diagonalize                 in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   property_cache                 in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   state_properties               in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.041->   0.041GiB  calls=1
-[MEM]   state_nto                      in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.041->   0.041GiB  calls=1
-[MEM]   state_exciton                  in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.041->   0.041GiB  calls=1
-[MEM]   state_natural                  in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.041->   0.041GiB  calls=1
-[MEM]   build_diabatic_rdm             in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   jk_compute_active_eri          in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   xc_compute_si                  in=   0.089GiB  out=   0.087GiB  d= -0.001GiB  peak=   0.089GiB   use=   0.043->   0.042GiB  calls=1
+[MEM]   compute_si                     in=   0.090GiB  out=   0.089GiB  d= -0.002GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   fon_relax                      in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   compute_SI_energies            in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   si_selector_packs              in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   si_build_hamiltonian_overlap   in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   si_diagonalize                 in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   property_cache                 in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   state_properties               in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.041->   0.041GiB  calls=1
+[MEM]   state_nto                      in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.041->   0.041GiB  calls=1
+[MEM]   state_exciton                  in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.041->   0.041GiB  calls=1
+[MEM]   state_natural                  in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.041->   0.041GiB  calls=1
+[MEM]   build_diabatic_rdm             in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   jk_compute_active_eri          in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   xc_compute_si                  in=   0.090GiB  out=   0.089GiB  d= -0.001GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
 
   [MO-CONSISTENCY] Ca_ (post form_C) vs reel_.Ca_fock_transform (used for F_MO / SI):
                          act [   0]          act [   1]          act [   2]          act [   3]          virt[   4]          virt[   5]          virt[   6]          virt[   7]      
@@ -8792,86 +8793,86 @@ Scratch directory: /tmp/
       ----------------------------------------------------------------------------------------------------------------------------------
       Hole (h_A) and electron (e_A) populations of the transition per atom (Lowdin):
       origin and destination of the excited electron; each column sums to Omega of the NTO table.
-[TIME] POST-SCF (state_properties done)  total=22.890ms  compute_si=19.909ms  fon_relax=0.914ms  compute_SI_energies=0.322ms  si_selector_packs=0.034ms  si_build_hamiltonian_overlap=0.106ms  si_diagonalize=0.125ms  property_cache=0.426ms  state_properties=0.067ms  state_nto=0.275ms  state_exciton=0.240ms  state_natural=0.025ms  build_diabatic_rdm=0.066ms  jk_compute_active_eri=0.038ms  xc_compute_si=18.519ms
-[TIME] state_properties f_jk/f_xc  total=0.023s  jk=0.000s (0.2%)  xc=0.019s (80.9%)  other=0.004s (18.9%)
+[TIME] POST-SCF (state_properties done)  total=22.384ms  compute_si=19.144ms  fon_relax=0.923ms  compute_SI_energies=0.326ms  si_selector_packs=0.033ms  si_build_hamiltonian_overlap=0.111ms  si_diagonalize=0.124ms  property_cache=0.432ms  state_properties=0.073ms  state_nto=0.266ms  state_exciton=0.238ms  state_natural=0.023ms  build_diabatic_rdm=0.065ms  jk_compute_active_eri=0.036ms  xc_compute_si=17.692ms
+[TIME] state_properties f_jk/f_xc  total=0.022s  jk=0.000s (0.2%)  xc=0.018s (79.0%)  other=0.005s (20.8%)
 [TIME] state_properties   jk:  jk_compute_active_eri=0.000s
-[TIME] state_properties   xc:  xc_compute_si=0.019s
-[MEM] POST-SCF (state_properties done)  rss=0.087GiB  peak=0.089GiB  use=0.042GiB
+[TIME] state_properties   xc:  xc_compute_si=0.018s
+[MEM] POST-SCF (state_properties done)  rss=0.089GiB  peak=0.090GiB  use=0.042GiB
 [MEM] catalog overlay new=0.000GiB again=0.000GiB resident=0.000GiB maps=0 read=0.00s
-[MEM]   compute_si                     in=   0.089GiB  out=   0.087GiB  d= -0.001GiB  peak=   0.089GiB   use=   0.043->   0.042GiB  calls=1
-[MEM]   fon_relax                      in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   compute_SI_energies            in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   si_selector_packs              in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   si_build_hamiltonian_overlap   in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   si_diagonalize                 in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   property_cache                 in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   state_properties               in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.041->   0.042GiB  calls=2
-[MEM]   state_nto                      in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.041->   0.041GiB  calls=1
-[MEM]   state_exciton                  in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.041->   0.041GiB  calls=1
-[MEM]   state_natural                  in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.041->   0.041GiB  calls=1
-[MEM]   build_diabatic_rdm             in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=2
-[MEM]   jk_compute_active_eri          in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   xc_compute_si                  in=   0.089GiB  out=   0.087GiB  d= -0.001GiB  peak=   0.089GiB   use=   0.043->   0.042GiB  calls=1
-[TIME] POST-SCF (state_nto done)  total=23.103ms  compute_si=19.909ms  fon_relax=0.914ms  compute_SI_energies=0.322ms  si_selector_packs=0.034ms  si_build_hamiltonian_overlap=0.106ms  si_diagonalize=0.125ms  property_cache=0.426ms  state_properties=0.067ms  state_nto=0.408ms  state_exciton=0.240ms  state_natural=0.025ms  build_diabatic_rdm=0.066ms  jk_compute_active_eri=0.038ms  xc_compute_si=18.519ms
-[TIME] state_nto f_jk/f_xc  total=0.023s  jk=0.000s (0.2%)  xc=0.019s (80.2%)  other=0.005s (19.7%)
+[MEM]   compute_si                     in=   0.090GiB  out=   0.089GiB  d= -0.002GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   fon_relax                      in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   compute_SI_energies            in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   si_selector_packs              in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   si_build_hamiltonian_overlap   in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   si_diagonalize                 in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   property_cache                 in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   state_properties               in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.041->   0.042GiB  calls=2
+[MEM]   state_nto                      in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.041->   0.041GiB  calls=1
+[MEM]   state_exciton                  in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.041->   0.041GiB  calls=1
+[MEM]   state_natural                  in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.041->   0.041GiB  calls=1
+[MEM]   build_diabatic_rdm             in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=2
+[MEM]   jk_compute_active_eri          in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   xc_compute_si                  in=   0.090GiB  out=   0.089GiB  d= -0.001GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[TIME] POST-SCF (state_nto done)  total=22.586ms  compute_si=19.144ms  fon_relax=0.923ms  compute_SI_energies=0.326ms  si_selector_packs=0.033ms  si_build_hamiltonian_overlap=0.111ms  si_diagonalize=0.124ms  property_cache=0.432ms  state_properties=0.073ms  state_nto=0.390ms  state_exciton=0.238ms  state_natural=0.023ms  build_diabatic_rdm=0.065ms  jk_compute_active_eri=0.036ms  xc_compute_si=17.692ms
+[TIME] state_nto f_jk/f_xc  total=0.023s  jk=0.000s (0.2%)  xc=0.018s (78.3%)  other=0.005s (21.5%)
 [TIME] state_nto   jk:  jk_compute_active_eri=0.000s
-[TIME] state_nto   xc:  xc_compute_si=0.019s
-[MEM] POST-SCF (state_nto done)  rss=0.087GiB  peak=0.089GiB  use=0.042GiB
+[TIME] state_nto   xc:  xc_compute_si=0.018s
+[MEM] POST-SCF (state_nto done)  rss=0.089GiB  peak=0.090GiB  use=0.042GiB
 [MEM] catalog overlay new=0.000GiB again=0.000GiB resident=0.000GiB maps=0 read=0.00s
-[MEM]   compute_si                     in=   0.089GiB  out=   0.087GiB  d= -0.001GiB  peak=   0.089GiB   use=   0.043->   0.042GiB  calls=1
-[MEM]   fon_relax                      in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   compute_SI_energies            in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   si_selector_packs              in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   si_build_hamiltonian_overlap   in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   si_diagonalize                 in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   property_cache                 in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   state_properties               in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.041->   0.042GiB  calls=2
-[MEM]   state_nto                      in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.041->   0.042GiB  calls=2
-[MEM]   state_exciton                  in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.041->   0.041GiB  calls=1
-[MEM]   state_natural                  in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.041->   0.041GiB  calls=1
-[MEM]   build_diabatic_rdm             in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=2
-[MEM]   jk_compute_active_eri          in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   xc_compute_si                  in=   0.089GiB  out=   0.087GiB  d= -0.001GiB  peak=   0.089GiB   use=   0.043->   0.042GiB  calls=1
-[TIME] POST-SCF (state_exciton done)  total=23.293ms  compute_si=19.909ms  fon_relax=0.914ms  compute_SI_energies=0.322ms  si_selector_packs=0.034ms  si_build_hamiltonian_overlap=0.106ms  si_diagonalize=0.125ms  property_cache=0.426ms  state_properties=0.067ms  state_nto=0.408ms  state_exciton=0.357ms  state_natural=0.025ms  build_diabatic_rdm=0.066ms  jk_compute_active_eri=0.038ms  xc_compute_si=18.519ms
-[TIME] state_exciton f_jk/f_xc  total=0.023s  jk=0.000s (0.2%)  xc=0.019s (79.5%)  other=0.005s (20.3%)
+[MEM]   compute_si                     in=   0.090GiB  out=   0.089GiB  d= -0.002GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   fon_relax                      in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   compute_SI_energies            in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   si_selector_packs              in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   si_build_hamiltonian_overlap   in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   si_diagonalize                 in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   property_cache                 in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   state_properties               in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.041->   0.042GiB  calls=2
+[MEM]   state_nto                      in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.041->   0.042GiB  calls=2
+[MEM]   state_exciton                  in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.041->   0.041GiB  calls=1
+[MEM]   state_natural                  in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.041->   0.041GiB  calls=1
+[MEM]   build_diabatic_rdm             in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=2
+[MEM]   jk_compute_active_eri          in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   xc_compute_si                  in=   0.090GiB  out=   0.089GiB  d= -0.001GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[TIME] POST-SCF (state_exciton done)  total=22.764ms  compute_si=19.144ms  fon_relax=0.923ms  compute_SI_energies=0.326ms  si_selector_packs=0.033ms  si_build_hamiltonian_overlap=0.111ms  si_diagonalize=0.124ms  property_cache=0.432ms  state_properties=0.073ms  state_nto=0.390ms  state_exciton=0.346ms  state_natural=0.023ms  build_diabatic_rdm=0.065ms  jk_compute_active_eri=0.036ms  xc_compute_si=17.692ms
+[TIME] state_exciton f_jk/f_xc  total=0.023s  jk=0.000s (0.2%)  xc=0.018s (77.7%)  other=0.005s (22.1%)
 [TIME] state_exciton   jk:  jk_compute_active_eri=0.000s
-[TIME] state_exciton   xc:  xc_compute_si=0.019s
-[MEM] POST-SCF (state_exciton done)  rss=0.087GiB  peak=0.089GiB  use=0.042GiB
+[TIME] state_exciton   xc:  xc_compute_si=0.018s
+[MEM] POST-SCF (state_exciton done)  rss=0.089GiB  peak=0.090GiB  use=0.042GiB
 [MEM] catalog overlay new=0.000GiB again=0.000GiB resident=0.000GiB maps=0 read=0.00s
-[MEM]   compute_si                     in=   0.089GiB  out=   0.087GiB  d= -0.001GiB  peak=   0.089GiB   use=   0.043->   0.042GiB  calls=1
-[MEM]   fon_relax                      in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   compute_SI_energies            in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   si_selector_packs              in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   si_build_hamiltonian_overlap   in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   si_diagonalize                 in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   property_cache                 in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   state_properties               in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.041->   0.042GiB  calls=2
-[MEM]   state_nto                      in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.041->   0.042GiB  calls=2
-[MEM]   state_exciton                  in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.041->   0.042GiB  calls=2
-[MEM]   state_natural                  in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.041->   0.041GiB  calls=1
-[MEM]   build_diabatic_rdm             in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=2
-[MEM]   jk_compute_active_eri          in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   xc_compute_si                  in=   0.089GiB  out=   0.087GiB  d= -0.001GiB  peak=   0.089GiB   use=   0.043->   0.042GiB  calls=1
-[TIME] POST-SCF (state_natural done)  total=23.392ms  compute_si=19.909ms  fon_relax=0.914ms  compute_SI_energies=0.322ms  si_selector_packs=0.034ms  si_build_hamiltonian_overlap=0.106ms  si_diagonalize=0.125ms  property_cache=0.426ms  state_properties=0.067ms  state_nto=0.408ms  state_exciton=0.357ms  state_natural=0.044ms  build_diabatic_rdm=0.066ms  jk_compute_active_eri=0.038ms  xc_compute_si=18.519ms
-[TIME] state_natural f_jk/f_xc  total=0.023s  jk=0.000s (0.2%)  xc=0.019s (79.2%)  other=0.005s (20.7%)
+[MEM]   compute_si                     in=   0.090GiB  out=   0.089GiB  d= -0.002GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   fon_relax                      in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   compute_SI_energies            in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   si_selector_packs              in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   si_build_hamiltonian_overlap   in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   si_diagonalize                 in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   property_cache                 in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   state_properties               in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.041->   0.042GiB  calls=2
+[MEM]   state_nto                      in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.041->   0.042GiB  calls=2
+[MEM]   state_exciton                  in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.041->   0.042GiB  calls=2
+[MEM]   state_natural                  in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.041->   0.041GiB  calls=1
+[MEM]   build_diabatic_rdm             in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=2
+[MEM]   jk_compute_active_eri          in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   xc_compute_si                  in=   0.090GiB  out=   0.089GiB  d= -0.001GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[TIME] POST-SCF (state_natural done)  total=22.851ms  compute_si=19.144ms  fon_relax=0.923ms  compute_SI_energies=0.326ms  si_selector_packs=0.033ms  si_build_hamiltonian_overlap=0.111ms  si_diagonalize=0.124ms  property_cache=0.432ms  state_properties=0.073ms  state_nto=0.390ms  state_exciton=0.346ms  state_natural=0.041ms  build_diabatic_rdm=0.065ms  jk_compute_active_eri=0.036ms  xc_compute_si=17.692ms
+[TIME] state_natural f_jk/f_xc  total=0.023s  jk=0.000s (0.2%)  xc=0.018s (77.4%)  other=0.005s (22.4%)
 [TIME] state_natural   jk:  jk_compute_active_eri=0.000s
-[TIME] state_natural   xc:  xc_compute_si=0.019s
-[MEM] POST-SCF (state_natural done)  rss=0.087GiB  peak=0.089GiB  use=0.042GiB
+[TIME] state_natural   xc:  xc_compute_si=0.018s
+[MEM] POST-SCF (state_natural done)  rss=0.089GiB  peak=0.090GiB  use=0.042GiB
 [MEM] catalog overlay new=0.000GiB again=0.000GiB resident=0.000GiB maps=0 read=0.00s
-[MEM]   compute_si                     in=   0.089GiB  out=   0.087GiB  d= -0.001GiB  peak=   0.089GiB   use=   0.043->   0.042GiB  calls=1
-[MEM]   fon_relax                      in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   compute_SI_energies            in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   si_selector_packs              in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   si_build_hamiltonian_overlap   in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   si_diagonalize                 in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   property_cache                 in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   state_properties               in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.041->   0.042GiB  calls=2
-[MEM]   state_nto                      in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.041->   0.042GiB  calls=2
-[MEM]   state_exciton                  in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.041->   0.042GiB  calls=2
-[MEM]   state_natural                  in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.041->   0.042GiB  calls=2
-[MEM]   build_diabatic_rdm             in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=2
-[MEM]   jk_compute_active_eri          in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   xc_compute_si                  in=   0.089GiB  out=   0.087GiB  d= -0.001GiB  peak=   0.089GiB   use=   0.043->   0.042GiB  calls=1
+[MEM]   compute_si                     in=   0.090GiB  out=   0.089GiB  d= -0.002GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   fon_relax                      in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   compute_SI_energies            in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   si_selector_packs              in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   si_build_hamiltonian_overlap   in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   si_diagonalize                 in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   property_cache                 in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   state_properties               in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.041->   0.042GiB  calls=2
+[MEM]   state_nto                      in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.041->   0.042GiB  calls=2
+[MEM]   state_exciton                  in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.041->   0.042GiB  calls=2
+[MEM]   state_natural                  in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.041->   0.042GiB  calls=2
+[MEM]   build_diabatic_rdm             in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=2
+[MEM]   jk_compute_active_eri          in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   xc_compute_si                  in=   0.090GiB  out=   0.089GiB  d= -0.001GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
 
   ==> State interaction: cassette 1, 11SI-3SA-REKS(4,4), 2S=2 (triplet) <==
 
@@ -9508,46 +9509,46 @@ Scratch directory: /tmp/
       ----------------------------------------------------------------------------------------------------------------------------------
       Hole (h_A) and electron (e_A) populations of the transition per atom (Lowdin):
       origin and destination of the excited electron; each column sums to Omega of the NTO table.
-[TIME] POST-SCF (state_properties done)  total=24.348ms  compute_si=19.909ms  fon_relax=0.914ms  compute_SI_energies=0.322ms  si_selector_packs=0.034ms  si_build_hamiltonian_overlap=0.106ms  si_diagonalize=0.125ms  property_cache=0.426ms  state_properties=0.077ms  state_nto=0.408ms  state_exciton=0.357ms  state_natural=0.044ms  build_diabatic_rdm=0.077ms  jk_compute_active_eri=0.038ms  xc_compute_si=18.519ms
-[TIME] state_properties f_jk/f_xc  total=0.024s  jk=0.000s (0.2%)  xc=0.019s (76.1%)  other=0.006s (23.8%)
+[TIME] POST-SCF (state_properties done)  total=23.836ms  compute_si=19.144ms  fon_relax=0.923ms  compute_SI_energies=0.326ms  si_selector_packs=0.033ms  si_build_hamiltonian_overlap=0.111ms  si_diagonalize=0.124ms  property_cache=0.432ms  state_properties=0.081ms  state_nto=0.390ms  state_exciton=0.346ms  state_natural=0.041ms  build_diabatic_rdm=0.075ms  jk_compute_active_eri=0.036ms  xc_compute_si=17.692ms
+[TIME] state_properties f_jk/f_xc  total=0.024s  jk=0.000s (0.2%)  xc=0.018s (74.2%)  other=0.006s (25.6%)
 [TIME] state_properties   jk:  jk_compute_active_eri=0.000s
-[TIME] state_properties   xc:  xc_compute_si=0.019s
-[MEM] POST-SCF (state_properties done)  rss=0.087GiB  peak=0.089GiB  use=0.042GiB
+[TIME] state_properties   xc:  xc_compute_si=0.018s
+[MEM] POST-SCF (state_properties done)  rss=0.089GiB  peak=0.090GiB  use=0.042GiB
 [MEM] catalog overlay new=0.000GiB again=0.000GiB resident=0.000GiB maps=0 read=0.00s
-[MEM]   compute_si                     in=   0.089GiB  out=   0.087GiB  d= -0.001GiB  peak=   0.089GiB   use=   0.043->   0.042GiB  calls=1
-[MEM]   fon_relax                      in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   compute_SI_energies            in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   si_selector_packs              in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   si_build_hamiltonian_overlap   in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   si_diagonalize                 in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   property_cache                 in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   state_properties               in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.041->   0.042GiB  calls=3
-[MEM]   state_nto                      in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.041->   0.042GiB  calls=2
-[MEM]   state_exciton                  in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.041->   0.042GiB  calls=2
-[MEM]   state_natural                  in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.041->   0.042GiB  calls=2
-[MEM]   build_diabatic_rdm             in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   jk_compute_active_eri          in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   xc_compute_si                  in=   0.089GiB  out=   0.087GiB  d= -0.001GiB  peak=   0.089GiB   use=   0.043->   0.042GiB  calls=1
-[TIME] POST-SCF (state_natural done)  total=24.432ms  compute_si=19.909ms  fon_relax=0.914ms  compute_SI_energies=0.322ms  si_selector_packs=0.034ms  si_build_hamiltonian_overlap=0.106ms  si_diagonalize=0.125ms  property_cache=0.426ms  state_properties=0.077ms  state_nto=0.408ms  state_exciton=0.357ms  state_natural=0.052ms  build_diabatic_rdm=0.077ms  jk_compute_active_eri=0.038ms  xc_compute_si=18.519ms
-[TIME] state_natural f_jk/f_xc  total=0.024s  jk=0.000s (0.2%)  xc=0.019s (75.8%)  other=0.006s (24.0%)
+[MEM]   compute_si                     in=   0.090GiB  out=   0.089GiB  d= -0.002GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   fon_relax                      in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   compute_SI_energies            in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   si_selector_packs              in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   si_build_hamiltonian_overlap   in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   si_diagonalize                 in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   property_cache                 in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   state_properties               in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.041->   0.042GiB  calls=3
+[MEM]   state_nto                      in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.041->   0.042GiB  calls=2
+[MEM]   state_exciton                  in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.041->   0.042GiB  calls=2
+[MEM]   state_natural                  in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.041->   0.042GiB  calls=2
+[MEM]   build_diabatic_rdm             in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   jk_compute_active_eri          in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   xc_compute_si                  in=   0.090GiB  out=   0.089GiB  d= -0.001GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[TIME] POST-SCF (state_natural done)  total=23.915ms  compute_si=19.144ms  fon_relax=0.923ms  compute_SI_energies=0.326ms  si_selector_packs=0.033ms  si_build_hamiltonian_overlap=0.111ms  si_diagonalize=0.124ms  property_cache=0.432ms  state_properties=0.081ms  state_nto=0.390ms  state_exciton=0.346ms  state_natural=0.048ms  build_diabatic_rdm=0.075ms  jk_compute_active_eri=0.036ms  xc_compute_si=17.692ms
+[TIME] state_natural f_jk/f_xc  total=0.024s  jk=0.000s (0.2%)  xc=0.018s (74.0%)  other=0.006s (25.9%)
 [TIME] state_natural   jk:  jk_compute_active_eri=0.000s
-[TIME] state_natural   xc:  xc_compute_si=0.019s
-[MEM] POST-SCF (state_natural done)  rss=0.087GiB  peak=0.089GiB  use=0.042GiB
+[TIME] state_natural   xc:  xc_compute_si=0.018s
+[MEM] POST-SCF (state_natural done)  rss=0.089GiB  peak=0.090GiB  use=0.042GiB
 [MEM] catalog overlay new=0.000GiB again=0.000GiB resident=0.000GiB maps=0 read=0.00s
-[MEM]   compute_si                     in=   0.089GiB  out=   0.087GiB  d= -0.001GiB  peak=   0.089GiB   use=   0.043->   0.042GiB  calls=1
-[MEM]   fon_relax                      in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   compute_SI_energies            in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   si_selector_packs              in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   si_build_hamiltonian_overlap   in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   si_diagonalize                 in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   property_cache                 in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   state_properties               in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.041->   0.042GiB  calls=3
-[MEM]   state_nto                      in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.041->   0.042GiB  calls=2
-[MEM]   state_exciton                  in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.041->   0.042GiB  calls=2
-[MEM]   state_natural                  in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.041->   0.042GiB  calls=3
-[MEM]   build_diabatic_rdm             in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=3
-[MEM]   jk_compute_active_eri          in=   0.087GiB  out=   0.087GiB  d= +0.000GiB  peak=   0.089GiB   use=   0.042->   0.042GiB  calls=1
-[MEM]   xc_compute_si                  in=   0.089GiB  out=   0.087GiB  d= -0.001GiB  peak=   0.089GiB   use=   0.043->   0.042GiB  calls=1
+[MEM]   compute_si                     in=   0.090GiB  out=   0.089GiB  d= -0.002GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   fon_relax                      in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   compute_SI_energies            in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   si_selector_packs              in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   si_build_hamiltonian_overlap   in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   si_diagonalize                 in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   property_cache                 in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   state_properties               in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.041->   0.042GiB  calls=3
+[MEM]   state_nto                      in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.041->   0.042GiB  calls=2
+[MEM]   state_exciton                  in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.041->   0.042GiB  calls=2
+[MEM]   state_natural                  in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.041->   0.042GiB  calls=3
+[MEM]   build_diabatic_rdm             in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=3
+[MEM]   jk_compute_active_eri          in=   0.089GiB  out=   0.089GiB  d= +0.000GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
+[MEM]   xc_compute_si                  in=   0.090GiB  out=   0.089GiB  d= -0.001GiB  peak=   0.090GiB   use=   0.042->   0.042GiB  calls=1
 
   ==> State interaction: cassette 2, 1SI-3SA-REKS(4,4), 2S=4 (quintet) <==
 
@@ -9771,13 +9772,13 @@ Computation Completed
       Primary references of the REKS/SSR methods used in this run and, under Analysis, of the analysis
       methods whose tables were printed (ACS style).
 
-*** tstop() called on constlike at Fri Dec 11 20:19:55 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:42 2026
 Module time:
-	user time   =       1.30 seconds =       0.02 minutes
+	user time   =       1.26 seconds =       0.02 minutes
 	system time =       0.02 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       2.01 seconds =       0.03 minutes
+	user time   =       1.93 seconds =       0.03 minutes
 	system time =       0.03 seconds =       0.00 minutes
 	total time  =          2 seconds =       0.03 minutes
     opening TRAH: E_SA....................................................................PASSED
@@ -9790,7 +9791,7 @@ Total time:
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_opening.npy> to </tmp/output.default.39797.180.npy> for internal processing
+ Copying restart file <h4_opening.npy> to </tmp/output.default.78080.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -9799,7 +9800,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:55 2026
+*** at Sat Dec 12 01:59:42 2026
 
    => Loading Basis Set <=
 
@@ -10080,7 +10081,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.default.39797.180.npy, no projection.
+  Reading orbitals from file /tmp/output.default.78080.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -11358,15 +11359,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:55 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:43 2026
 Module time:
-	user time   =       0.38 seconds =       0.01 minutes
-	system time =       0.01 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	user time   =       0.37 seconds =       0.01 minutes
+	system time =       0.00 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       2.42 seconds =       0.04 minutes
+	user time   =       2.33 seconds =       0.04 minutes
 	system time =       0.04 seconds =       0.00 minutes
-	total time  =          2 seconds =       0.03 minutes
+	total time  =          3 seconds =       0.05 minutes
     opening GVB-DIIS ORB: E_SA............................................................PASSED
     opening GVB-DIIS ORB: bonding FONs....................................................PASSED
     opening GVB-DIIS ORB: SSR energies 2S=0...............................................PASSED
@@ -11377,7 +11378,7 @@ Total time:
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_opening.npy> to </tmp/output.default.39797.180.npy> for internal processing
+ Copying restart file <h4_opening.npy> to </tmp/output.default.78080.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -11386,7 +11387,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:55 2026
+*** at Sat Dec 12 01:59:43 2026
 
    => Loading Basis Set <=
 
@@ -11667,7 +11668,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.default.39797.180.npy, no projection.
+  Reading orbitals from file /tmp/output.default.78080.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -12945,13 +12946,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:56 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:43 2026
 Module time:
 	user time   =       0.38 seconds =       0.01 minutes
 	system time =       0.00 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       2.83 seconds =       0.05 minutes
+	user time   =       2.73 seconds =       0.05 minutes
 	system time =       0.04 seconds =       0.00 minutes
 	total time  =          3 seconds =       0.05 minutes
     opening GVB-DIIS CFM: E_SA............................................................PASSED
@@ -12964,7 +12965,7 @@ Total time:
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_open.npy> to </tmp/output.default.39797.180.npy> for internal processing
+ Copying restart file <h4_open.npy> to </tmp/output.default.78080.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -12973,7 +12974,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:56 2026
+*** at Sat Dec 12 01:59:43 2026
 
    => Loading Basis Set <=
 
@@ -13254,7 +13255,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.default.39797.180.npy, no projection.
+  Reading orbitals from file /tmp/output.default.78080.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -14394,13 +14395,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:56 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:43 2026
 Module time:
 	user time   =       0.33 seconds =       0.01 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       3.19 seconds =       0.05 minutes
+	user time   =       3.08 seconds =       0.05 minutes
 	system time =       0.05 seconds =       0.00 minutes
 	total time  =          3 seconds =       0.05 minutes
     open GVB-DIIS ORB: E_SA...............................................................PASSED
@@ -14413,7 +14414,7 @@ Total time:
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_open.npy> to </tmp/output.default.39797.180.npy> for internal processing
+ Copying restart file <h4_open.npy> to </tmp/output.default.78080.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -14422,7 +14423,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:56 2026
+*** at Sat Dec 12 01:59:43 2026
 
    => Loading Basis Set <=
 
@@ -14703,7 +14704,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.default.39797.180.npy, no projection.
+  Reading orbitals from file /tmp/output.default.78080.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -15844,15 +15845,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:56 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:44 2026
 Module time:
 	user time   =       0.35 seconds =       0.01 minutes
 	system time =       0.00 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       3.57 seconds =       0.06 minutes
+	user time   =       3.46 seconds =       0.06 minutes
 	system time =       0.05 seconds =       0.00 minutes
-	total time  =          3 seconds =       0.05 minutes
+	total time  =          4 seconds =       0.07 minutes
     open GVB-DIIS CFM: E_SA...............................................................PASSED
     open GVB-DIIS CFM: bonding FONs.......................................................PASSED
     open GVB-DIIS CFM: SSR energies 2S=0..................................................PASSED
@@ -15867,7 +15868,7 @@ Total time:
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_closed.npy> to </tmp/output.default.39797.180.npy> for internal processing
+ Copying restart file <h4_closed.npy> to </tmp/output.default.78080.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -15876,7 +15877,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:56 2026
+*** at Sat Dec 12 01:59:44 2026
 
    => Loading Basis Set <=
 
@@ -16157,7 +16158,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.default.39797.180.npy, following orbitals to the new
+  Reading orbitals from file /tmp/output.default.78080.180.npy, following orbitals to the new
   geometry (diabatic transport: fixed MO coefficients + block Lowdin).
 
   ==> Integral Setup <==
@@ -17492,13 +17493,13 @@ Computation Completed
       Primary references of the REKS/SSR methods used in this run and, under Analysis, of the analysis
       methods whose tables were printed (ACS style).
 
-*** tstop() called on constlike at Fri Dec 11 20:19:57 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:44 2026
 Module time:
-	user time   =       0.33 seconds =       0.01 minutes
+	user time   =       0.32 seconds =       0.01 minutes
 	system time =       0.01 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       3.93 seconds =       0.07 minutes
+	user time   =       3.81 seconds =       0.06 minutes
 	system time =       0.06 seconds =       0.00 minutes
 	total time  =          4 seconds =       0.07 minutes
     uneven chain: state 0 occupations.....................................................PASSED
@@ -17536,7 +17537,7 @@ Total time:
     uneven chain: nonzero dipoles.........................................................PASSED
     uneven chain: mu_z of states 0-2 [D]..................................................PASSED
 
-    Psi4 stopped on: Friday, 11 December 2026 08:19PM
-    Psi4 wall time for execution: 0:00:04.05
+    Psi4 stopped on: Saturday, 12 December 2026 01:59AM
+    Psi4 wall time for execution: 0:00:03.90
 
 *** Psi4 exiting successfully. Buy a developer a beer!

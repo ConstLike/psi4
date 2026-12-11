@@ -1,9 +1,9 @@
 
     -----------------------------------------------------------------------
           Psi4: An Open-Source Ab Initio Electronic Structure Package
-                               Psi4 1.12a1.dev712 
+                               Psi4 1.12a1.dev724 
 
-                         Git: Rev {kk/reks.v42} 3b36757 dirty
+                         Git: Rev {kk/reks.v42} b9bba3d 
 
 
     D. G. A. Smith, L. A. Burns, A. C. Simmonett, R. M. Parrish,
@@ -32,9 +32,9 @@
     -----------------------------------------------------------------------
 
 
-    Psi4 started on: Friday, 11 December 2026 08:20PM
+    Psi4 started on: Saturday, 12 December 2026 01:59AM
 
-    Process ID: 39888
+    Process ID: 78198
     Host:       constlike
     PSIDATADIR: /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4
     Memory:     500.0 MiB
@@ -98,7 +98,7 @@ CASES = [
     # option ranges
     ("report_level", {'reks': [2, 2], 'reks_report_level': 9}, ["REKS_REPORT_LEVEL", "got 9"], H2, 1),
     ("interp_delta", {'reks': [2, 2], 'reks_fon_interp_delta': -0.1}, ["REKS_FON_INTERP_DELTA"], H2, 1),
-    ("print_states", {'reks': [2, 2], 'si_reks_print_states': -2}, ["SI_REKS_PRINT_STATES", "-2"], H2, 1),
+    ("report_states", {'reks': [2, 2], 'si_reks_report_states': -2}, ["SI_REKS_REPORT_STATES", "-2"], H2, 1),
     ("overlap_cutoff", {'reks': [2, 2], 'si_reks_overlap_cutoff': 0.0}, ["SI_REKS_OVERLAP_CUTOFF"], H2, 1),
     ("gate_streak", {'reks': [2, 2], 'reks_gvb_diis': True, 'reks_gvb_gate_streak': 0},
      ["REKS_GVB_GATE_STREAK"], H2, 1),
@@ -145,8 +145,8 @@ CASES = [
      ["SA_REKS_2SPIN [2]", "2S=0 PPS + OSS"], H4, 1),
     ("si_property_for_flat", {'reks': [4, 4], 'si_reks_property_for': ['S1']},
      ["SI_REKS_PROPERTY_FOR", "not a list"], H4, 1),
-    ("fon_bound_margin", {'reks': [4, 4], 'reks_fon_micro_bound_margin': 0.0},
-     ["REKS_FON_MICRO_BOUND_MARGIN", "(0, 1)"], H4, 1),
+    ("fon_min", {'reks': [4, 4], 'reks_fon_min': 0.0},
+     ["REKS_FON_MIN", "(0, 1)"], H4, 1),
     ("si_2spin_manifold", {'reks': [4, 4], 'si_reks_configs': [[[0, 1]]], 'si_reks_2spin': [6]},
      ["2S=6", "available 2S: 0, 2, 4"], H4, 1),
     ("si_2spin_count", {'reks': [4, 4], 'sa_reks_configs': [[0, 2, 3], [0, 1]], 'sa_reks_weights': [0.2] * 5,
@@ -193,8 +193,8 @@ CASES = [
      ["expected 3 weights (SA_REKS_CONFIGS=3 + SA_REKS_EXTRA=0), got 2"], H4, 1),
     ("first_si_configs_before_store", {'reks': [4, 4], 'si_reks_configs': [[[0, 100]]], 'si_reks_store_states': [1, 1]},
      ["SI_REKS_CONFIGS: config index (local) 100"], H4, 1),
-    ("first_si_configs_before_print_states", {'reks': [4, 4], 'si_reks_configs': [[[0, 100]]],
-                                              'si_reks_print_states': -2},
+    ("first_si_configs_before_report_states", {'reks': [4, 4], 'si_reks_configs': [[[0, 100]]],
+                                              'si_reks_report_states': -2},
      ["SI_REKS_CONFIGS: config index (local) 100"], H4, 1),
     ("first_dh_source_value_before_si_configs", {'reks': [4, 4], 'si_reks_configs': [[[0, 100]]], 'si_reks_dh': True,
                                                  'si_reks_dh_source': ['VAN_VLECK']},
@@ -562,14 +562,20 @@ compare_strings("|a,a_| |b,b_| |a,b_| |a,b|", " ".join(labels), "microstate labe
 compare_integers(0, wfn.get_n_scheme(0), "geminal 0 is SCF-optimized (scheme 0)")  #TEST
 compare_integers(0, int(wfn.has_si_gradient_deck()), "energy() builds no gradient deck")  #TEST
 
-# FON accessors: n_a + n_b = 2, fon_vector = n_a, f = x^(1 - (x + delta) / (2 (1 + delta))), x = n_a n_b
+# FON accessors: n_a + n_b = 2, f = x^(1 - (x + delta) / (2 (1 + delta))), x = n_a n_b
 n_a, n_b = wfn.get_fon_p(0), wfn.get_fon_q(0)
 compare_values(2.0, n_a + n_b, 12, "n_a + n_b = 2")  #TEST
-compare_values(n_a, wfn.fon_vector(0, 0)[0], 14, "fon_vector(0, 0) = get_fon_p(0)")  #TEST
 delta = psi4.core.get_option('SCF', 'REKS_FON_INTERP_DELTA')
 x = n_a * n_b
 f_ab = x**(1.0 - 0.5 * (x + delta) / (1.0 + delta))
 compare_values(f_ab, wfn.get_f_value(0), 12, "get_f_value(0) = f(n_a n_b)")  #TEST
+
+# Spin sectors by 2S (two_s): 0 = the lowest sector of this run; guess_fon seeds nothing for a 2S the run lacks
+compare_values(n_a, wfn.get_fon_p(0, two_s=0), 14, "get_fon_p(0, two_s=0) = get_fon_p(0)")  #TEST
+fon_0 = wfn.array_variable("SA-REKS FON (IN SPIN SECTOR 0)")
+compare_values(n_a, fon_0.np[0, 0], 14, "SA-REKS FON (IN SPIN SECTOR 0) = get_fon_p(0)")  #TEST
+compare_integers(1, int(wfn.guess_fon(fon_0, two_s=0)), "guess_fon(two_s=0) seeds the 2S=0 sector")  #TEST
+compare_integers(0, int(wfn.guess_fon(fon_0, two_s=4)), "guess_fon(two_s=4): no 2S=4 sector")  #TEST
 
 # Energies: E_PPS = n_a/2 E(a a_) + n_b/2 E(b b_) + f (E(a b) - E(a b_)); E_T1 = E(a b);
 # E_SA = (E_PPS + E_OSS) / 2 (default SA pool); SI Hamiltonian diagonal = configuration energies
@@ -591,19 +597,6 @@ neutral = [wfn.get_fon_p(5), wfn.get_fon_q(0, 9), wfn.get_fon_p(0, 0, 9), wfn.ge
            wfn.get_config_energy(-1), wfn.get_config_energy(9), wfn.get_config_energy(0, 9), wfn.get_lagrangian(-1), wfn.get_lagrangian(1)]
 compare_integers(1, int(all(v == 0.0 for v in neutral)), "out-of-range FON / f / E_K / Lagrangian = 0")  #TEST
 compare_integers(-1, wfn.get_n_scheme(-1), "get_n_scheme out of range = -1")  #TEST
-
-# set_fon_vector moves E_K; restoring n_a restores E_K
-wfn.set_fon_vector(0, 0, [1.2])
-compare_values(0.8, wfn.get_fon_q(0), 14, "set_fon_vector: n_b = 2 - n_a")  #TEST
-compare_integers(1, int(abs(wfn.get_config_energy(0) - E_K[0]) > 1e-4), "set_fon_vector moves E_PPS")  #TEST
-wfn.set_fon_vector(0, 0, [n_a])
-compare_values(E_K[0], wfn.get_config_energy(0), 13, "set_fon_vector restore: E_PPS")  #TEST
-try:  #TEST
-    wfn.set_fon_vector(0, 0, [1.0, 1.0])  #TEST
-except RuntimeError as e:  #TEST
-    compare_integers(1, int("FON DOF count" in str(e)), "set_fon_vector wrong length raises")  #TEST
-else:  #TEST
-    compare_integers(1, 0, "set_fon_vector wrong length raises")  #TEST
 
 # SCF hooks on the finalized wavefunction raise naming the hook; the results of record stay
 for hook in ["guess", "form_D", "form_G", "form_initial_F", "form_F", "form_C", "compute_E"]:  #TEST
@@ -633,7 +626,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:05 2026
+*** at Sat Dec 12 01:59:51 2026
 
    => Loading Basis Set <=
 
@@ -759,7 +752,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:05 2026
+*** at Sat Dec 12 01:59:51 2026
 
    => Loading Basis Set <=
 
@@ -887,7 +880,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:05 2026
+*** at Sat Dec 12 01:59:51 2026
 
    => Loading Basis Set <=
 
@@ -1015,7 +1008,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:05 2026
+*** at Sat Dec 12 01:59:51 2026
 
    => Loading Basis Set <=
 
@@ -1142,7 +1135,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:05 2026
+*** at Sat Dec 12 01:59:51 2026
 
    => Loading Basis Set <=
 
@@ -1268,7 +1261,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:05 2026
+*** at Sat Dec 12 01:59:51 2026
 
    => Loading Basis Set <=
 
@@ -1350,7 +1343,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:05 2026
+*** at Sat Dec 12 01:59:51 2026
 
    => Loading Basis Set <=
 
@@ -1476,7 +1469,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:05 2026
+*** at Sat Dec 12 01:59:51 2026
 
    => Loading Basis Set <=
 
@@ -1618,7 +1611,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:05 2026
+*** at Sat Dec 12 01:59:51 2026
 
    => Loading Basis Set <=
 
@@ -1700,7 +1693,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:05 2026
+*** at Sat Dec 12 01:59:51 2026
 
    => Loading Basis Set <=
 
@@ -1781,7 +1774,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:05 2026
+*** at Sat Dec 12 01:59:51 2026
 
    => Loading Basis Set <=
 
@@ -1846,13 +1839,13 @@ Scratch directory: /tmp/
 
 
   ========================= REKS INPUT ERROR =========================
-  SI_REKS_PRINT_STATES: -2; give the number of states to print, 0 = none, -1 = all.
+  SI_REKS_REPORT_STATES: -2; give the number of states to report, 0 = none, -1 = all.
   ====================================================================
 
 
-  print_states raised RuntimeError: Fatal Error: REKS input error: SI_REKS_PRINT_STATES: -2; give the number of states to print, 0 = none, -1 = all.
-    print_states: 'SI_REKS_PRINT_STATES'..................................................PASSED
-    print_states: '-2'....................................................................PASSED
+  report_states raised RuntimeError: Fatal Error: REKS input error: SI_REKS_REPORT_STATES: -2; give the number of states to report, 0 = none, -1 = all.
+    report_states: 'SI_REKS_REPORT_STATES'................................................PASSED
+    report_states: '-2'...................................................................PASSED
 
 Scratch directory: /tmp/
    => Libint2 <=
@@ -1863,7 +1856,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:05 2026
+*** at Sat Dec 12 01:59:51 2026
 
    => Loading Basis Set <=
 
@@ -1944,7 +1937,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:05 2026
+*** at Sat Dec 12 01:59:51 2026
 
    => Loading Basis Set <=
 
@@ -2025,7 +2018,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:51 2026
 
    => Loading Basis Set <=
 
@@ -2108,7 +2101,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:51 2026
 
    => Loading Basis Set <=
 
@@ -2191,7 +2184,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:51 2026
 
    => Loading Basis Set <=
 
@@ -2274,7 +2267,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:51 2026
 
    => Loading Basis Set <=
 
@@ -2361,7 +2354,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:51 2026
 
    => Loading Basis Set <=
 
@@ -2447,7 +2440,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:51 2026
 
    => Loading Basis Set <=
 
@@ -2530,7 +2523,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:51 2026
 
    => Loading Basis Set <=
 
@@ -2613,7 +2606,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -2696,7 +2689,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -2779,7 +2772,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -2864,7 +2857,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -2947,7 +2940,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -3075,7 +3068,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -3203,7 +3196,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -3331,7 +3324,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -3463,7 +3456,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -3591,7 +3584,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -3719,7 +3712,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -3847,7 +3840,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -3977,7 +3970,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -4194,7 +4187,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -4261,13 +4254,13 @@ Scratch directory: /tmp/
 
 
   ========================= REKS INPUT ERROR =========================
-  REKS_FON_MICRO_BOUND_MARGIN must lie in (0, 1).
+  REKS_FON_MIN must lie in (0, 1).
   ====================================================================
 
 
-  fon_bound_margin raised RuntimeError: Fatal Error: REKS input error: REKS_FON_MICRO_BOUND_MARGIN must lie in (0, 1).
-    fon_bound_margin: 'REKS_FON_MICRO_BOUND_MARGIN'.......................................PASSED
-    fon_bound_margin: '(0, 1)'............................................................PASSED
+  fon_min raised RuntimeError: Fatal Error: REKS input error: REKS_FON_MIN must lie in (0, 1).
+    fon_min: 'REKS_FON_MIN'...............................................................PASSED
+    fon_min: '(0, 1)'.....................................................................PASSED
 
 Scratch directory: /tmp/
    => Libint2 <=
@@ -4278,7 +4271,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -4406,7 +4399,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -4534,7 +4527,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -4662,7 +4655,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -4790,7 +4783,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -4918,7 +4911,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -5046,7 +5039,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -5173,7 +5166,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -5300,7 +5293,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -5425,7 +5418,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -5551,7 +5544,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -5677,7 +5670,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -5759,7 +5752,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -5886,7 +5879,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -6013,7 +6006,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -6143,7 +6136,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -6271,7 +6264,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -6399,7 +6392,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -6525,7 +6518,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -6652,7 +6645,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -6779,7 +6772,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -6894,8 +6887,8 @@ Scratch directory: /tmp/
   ====================================================================
 
 
-  first_si_configs_before_print_states raised RuntimeError: Fatal Error: REKS input error: SI_REKS_CONFIGS: config index (local) 100 is out of range [0, 18) for SI group 0 (2S=0).
-    first_si_configs_before_print_states: 'SI_REKS_CONFIGS: config index (local) 100'.....PASSED
+  first_si_configs_before_report_states raised RuntimeError: Fatal Error: REKS input error: SI_REKS_CONFIGS: config index (local) 100 is out of range [0, 18) for SI group 0 (2S=0).
+    first_si_configs_before_report_states: 'SI_REKS_CONFIGS: config index (local) 100'....PASSED
 
 Scratch directory: /tmp/
    => Libint2 <=
@@ -6906,7 +6899,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:52 2026
 
    => Loading Basis Set <=
 
@@ -7033,7 +7026,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -7160,7 +7153,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -7287,7 +7280,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -7415,7 +7408,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -7543,7 +7536,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -7672,7 +7665,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -7801,7 +7794,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -7929,7 +7922,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -8057,7 +8050,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -8185,7 +8178,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -8313,7 +8306,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -8441,7 +8434,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -8569,7 +8562,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -8697,7 +8690,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -8827,7 +8820,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -8906,7 +8899,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -8984,7 +8977,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -9063,7 +9056,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -9142,7 +9135,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -9221,7 +9214,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -9300,7 +9293,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -9377,7 +9370,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -9503,7 +9496,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -9629,7 +9622,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -9755,7 +9748,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -9831,7 +9824,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -9958,7 +9951,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -10087,7 +10080,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -10215,7 +10208,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -10343,7 +10336,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -10469,7 +10462,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -10597,7 +10590,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -10725,7 +10718,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -10853,7 +10846,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -10981,7 +10974,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -11110,7 +11103,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -11307,7 +11300,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -11504,7 +11497,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -11702,7 +11695,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -11902,7 +11895,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -12099,7 +12092,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -12296,7 +12289,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -12493,7 +12486,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -12690,7 +12683,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -12888,7 +12881,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -13085,7 +13078,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -13302,7 +13295,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -13511,7 +13504,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -13717,7 +13710,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -13932,7 +13925,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -14145,7 +14138,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -14271,7 +14264,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -14399,7 +14392,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -14527,7 +14520,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -14655,7 +14648,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -14783,7 +14776,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -14912,7 +14905,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -15040,7 +15033,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -15168,7 +15161,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -15297,7 +15290,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -15426,7 +15419,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -15624,7 +15617,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -15992,7 +15985,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -16195,7 +16188,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -16489,7 +16482,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -16658,14 +16651,14 @@ Properties computed using the SCF density matrix
 
  ------------------------------------------------------------------------------------
 
-*** tstop() called on constlike at Fri Dec 11 20:20:09 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:55 2026
 Module time:
-	user time   =       0.19 seconds =       0.00 minutes
-	system time =       0.03 seconds =       0.00 minutes
+	user time   =       0.22 seconds =       0.00 minutes
+	system time =       0.04 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       3.44 seconds =       0.06 minutes
-	system time =       0.09 seconds =       0.00 minutes
+	user time   =       3.52 seconds =       0.06 minutes
+	system time =       0.10 seconds =       0.00 minutes
 	total time  =          4 seconds =       0.07 minutes
 
 Scratch directory: /tmp/
@@ -16677,7 +16670,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:09 2026
+*** at Sat Dec 12 01:59:55 2026
 
    => Loading Basis Set <=
 
@@ -16854,14 +16847,14 @@ Properties computed using the SCF density matrix
 
  ------------------------------------------------------------------------------------
 
-*** tstop() called on constlike at Fri Dec 11 20:20:09 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:55 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       3.49 seconds =       0.06 minutes
-	system time =       0.09 seconds =       0.00 minutes
+	user time   =       3.58 seconds =       0.06 minutes
+	system time =       0.11 seconds =       0.00 minutes
 	total time  =          4 seconds =       0.07 minutes
 
 Scratch directory: /tmp/
@@ -16873,7 +16866,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:09 2026
+*** at Sat Dec 12 01:59:55 2026
 
    => Loading Basis Set <=
 
@@ -16954,7 +16947,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:09 2026
+*** at Sat Dec 12 01:59:55 2026
 
    => Loading Basis Set <=
 
@@ -17035,7 +17028,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:09 2026
+*** at Sat Dec 12 01:59:55 2026
 
    => Loading Basis Set <=
 
@@ -17117,7 +17110,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:09 2026
+*** at Sat Dec 12 01:59:55 2026
 
    => Loading Basis Set <=
 
@@ -17199,7 +17192,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:09 2026
+*** at Sat Dec 12 01:59:55 2026
 
    => Loading Basis Set <=
 
@@ -17280,7 +17273,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:09 2026
+*** at Sat Dec 12 01:59:55 2026
 
    => Loading Basis Set <=
 
@@ -17362,7 +17355,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:09 2026
+*** at Sat Dec 12 01:59:55 2026
 
    => Loading Basis Set <=
 
@@ -17443,7 +17436,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:09 2026
+*** at Sat Dec 12 01:59:55 2026
 
    => Loading Basis Set <=
 
@@ -17524,7 +17517,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:09 2026
+*** at Sat Dec 12 01:59:55 2026
 
    => Loading Basis Set <=
 
@@ -17605,7 +17598,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:09 2026
+*** at Sat Dec 12 01:59:55 2026
 
    => Loading Basis Set <=
 
@@ -17687,7 +17680,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:09 2026
+*** at Sat Dec 12 01:59:55 2026
 
    => Loading Basis Set <=
 
@@ -17775,7 +17768,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:09 2026
+*** at Sat Dec 12 01:59:55 2026
 
 
   basis_guess raised ValidationError: BASIS_GUESS is not available with REKS. Converge REKS in the smaller basis and read its orbitals (GUESS READ / restart_file): they are projected onto the target basis pair by pair.
@@ -17790,7 +17783,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:09 2026
+*** at Sat Dec 12 01:59:55 2026
 
    => Loading Basis Set <=
 
@@ -17964,7 +17957,7 @@ Scratch directory: /tmp/
     read_missing: 'no saved orbitals'.....................................................PASSED
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:09 2026
+*** at Sat Dec 12 01:59:55 2026
 
 
   property_unknown raised ValidationError: SCF Property: REKS state analysis 'BOGUS' is not recognized.
@@ -17972,7 +17965,7 @@ Scratch directory: /tmp/
     property_unknown: 'not recognized'....................................................PASSED
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:09 2026
+*** at Sat Dec 12 01:59:55 2026
 
 
   property_response raised ValidationError: SCF Property: 'DIPOLE_POLARIZABILITIES' is a linear-response property, not available for REFERENCE REKS.
@@ -18015,7 +18008,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:09 2026
+*** at Sat Dec 12 01:59:55 2026
 
    => Loading Basis Set <=
 
@@ -18191,7 +18184,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:09 2026
+*** at Sat Dec 12 01:59:55 2026
 
    => Loading Basis Set <=
 
@@ -18366,7 +18359,7 @@ Scratch directory: /tmp/
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <reks_input_errors_rhf.npy> to </tmp/output.err_window_length.39888.180.npy> for internal processing
+ Copying restart file <reks_input_errors_rhf.npy> to </tmp/output.err_window_length.78198.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -18375,7 +18368,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:09 2026
+*** at Sat Dec 12 01:59:55 2026
 
    => Loading Basis Set <=
 
@@ -18557,7 +18550,7 @@ Scratch directory: /tmp/
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <reks_input_errors_rhf.npy> to </tmp/output.err_window_token.39888.180.npy> for internal processing
+ Copying restart file <reks_input_errors_rhf.npy> to </tmp/output.err_window_token.78198.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -18566,7 +18559,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:09 2026
+*** at Sat Dec 12 01:59:55 2026
 
    => Loading Basis Set <=
 
@@ -18748,7 +18741,7 @@ Scratch directory: /tmp/
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <reks_input_errors_rhf.npy> to </tmp/output.err_window_range.39888.180.npy> for internal processing
+ Copying restart file <reks_input_errors_rhf.npy> to </tmp/output.err_window_range.78198.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -18757,7 +18750,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:09 2026
+*** at Sat Dec 12 01:59:55 2026
 
    => Loading Basis Set <=
 
@@ -18939,7 +18932,7 @@ Scratch directory: /tmp/
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <reks_input_errors_rhf.npy> to </tmp/output.err_window_repeat.39888.180.npy> for internal processing
+ Copying restart file <reks_input_errors_rhf.npy> to </tmp/output.err_window_repeat.78198.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -18948,7 +18941,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:09 2026
+*** at Sat Dec 12 01:59:55 2026
 
    => Loading Basis Set <=
 
@@ -19130,7 +19123,7 @@ Scratch directory: /tmp/
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <reks_input_errors_rhf_tz.npy> to </tmp/output.err_read_puream.39888.180.npy> for internal processing
+ Copying restart file <reks_input_errors_rhf_tz.npy> to </tmp/output.err_read_puream.78198.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -19139,7 +19132,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:09 2026
+*** at Sat Dec 12 01:59:55 2026
 
    => Loading Basis Set <=
 
@@ -19368,7 +19361,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:09 2026
+*** at Sat Dec 12 01:59:55 2026
 
    => Loading Basis Set <=
 
@@ -19565,7 +19558,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:09 2026
+*** at Sat Dec 12 01:59:55 2026
 
    => Loading Basis Set <=
 
@@ -19684,7 +19677,7 @@ Scratch directory: /tmp/
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <reks_input_errors_rhf.npy> to </tmp/output.named_restart.39888.180.npy> for internal processing
+ Copying restart file <reks_input_errors_rhf.npy> to </tmp/output.named_restart.78198.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -19693,7 +19686,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:09 2026
+*** at Sat Dec 12 01:59:55 2026
 
    => Loading Basis Set <=
 
@@ -19868,7 +19861,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-2 entry H          line    44 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
 
-  Reading orbitals from file /tmp/output.named_restart.39888.180.npy, no projection.
+  Reading orbitals from file /tmp/output.named_restart.78198.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -20062,19 +20055,19 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:09 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:55 2026
 Module time:
 	user time   =       0.02 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       4.17 seconds =       0.07 minutes
-	system time =       0.10 seconds =       0.00 minutes
+	user time   =       4.30 seconds =       0.07 minutes
+	system time =       0.12 seconds =       0.00 minutes
 	total time  =          4 seconds =       0.07 minutes
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <normal.npy> to </tmp/output.named_restart.39888.180.npy> for internal processing
+ Copying restart file <normal.npy> to </tmp/output.named_restart.78198.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -20083,7 +20076,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:09 2026
+*** at Sat Dec 12 01:59:55 2026
 
    => Loading Basis Set <=
 
@@ -20258,7 +20251,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-2 entry H          line    44 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
 
-  Reading orbitals from file /tmp/output.named_restart.39888.180.npy, no projection.
+  Reading orbitals from file /tmp/output.named_restart.78198.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -20452,19 +20445,19 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:09 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:55 2026
 Module time:
 	user time   =       0.02 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       4.21 seconds =       0.07 minutes
-	system time =       0.10 seconds =       0.00 minutes
+	user time   =       4.34 seconds =       0.07 minutes
+	system time =       0.12 seconds =       0.00 minutes
 	total time  =          4 seconds =       0.07 minutes
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <one.npy> to </tmp/output.named_restart.39888.180.npy> for internal processing
+ Copying restart file <one.npy> to </tmp/output.named_restart.78198.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -20473,7 +20466,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:09 2026
+*** at Sat Dec 12 01:59:55 2026
 
    => Loading Basis Set <=
 
@@ -20648,7 +20641,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-2 entry H          line    44 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
 
-  Reading orbitals from file /tmp/output.named_restart.39888.180.npy, no projection.
+  Reading orbitals from file /tmp/output.named_restart.78198.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -20842,15 +20835,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:10 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:55 2026
 Module time:
 	user time   =       0.02 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       4.25 seconds =       0.07 minutes
-	system time =       0.10 seconds =       0.00 minutes
-	total time  =          5 seconds =       0.08 minutes
+	user time   =       4.38 seconds =       0.07 minutes
+	system time =       0.12 seconds =       0.00 minutes
+	total time  =          4 seconds =       0.07 minutes
     restart_file='normal.npy' read as a file..............................................PASSED
     restart_file='one.npy' read as a file.................................................PASSED
 
@@ -20863,7 +20856,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:10 2026
+*** at Sat Dec 12 01:59:56 2026
 
    => Loading Basis Set <=
 
@@ -21030,19 +21023,19 @@ Properties computed using the SCF density matrix
 
  ------------------------------------------------------------------------------------
 
-*** tstop() called on constlike at Fri Dec 11 20:20:10 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:56 2026
 Module time:
 	user time   =       0.03 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       4.30 seconds =       0.07 minutes
-	system time =       0.11 seconds =       0.00 minutes
+	user time   =       4.43 seconds =       0.07 minutes
+	system time =       0.12 seconds =       0.00 minutes
 	total time  =          5 seconds =       0.08 minutes
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <reks_input_errors_he2_sto3g.npy> to </tmp/output.err_window_past_guess.39888.180.npy> for internal processing
+ Copying restart file <reks_input_errors_he2_sto3g.npy> to </tmp/output.err_window_past_guess.78198.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -21051,7 +21044,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:10 2026
+*** at Sat Dec 12 01:59:56 2026
 
    => Loading Basis Set <=
 
@@ -21240,7 +21233,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:10 2026
+*** at Sat Dec 12 01:59:56 2026
 
    => Loading Basis Set <=
 
@@ -21437,7 +21430,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:10 2026
+*** at Sat Dec 12 01:59:56 2026
 
    => Loading Basis Set <=
 
@@ -21736,7 +21729,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:10 2026
+*** at Sat Dec 12 01:59:56 2026
 
    => Loading Basis Set <=
 
@@ -22035,7 +22028,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:10 2026
+*** at Sat Dec 12 01:59:56 2026
 
    => Loading Basis Set <=
 
@@ -22334,7 +22327,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:10 2026
+*** at Sat Dec 12 01:59:56 2026
 
    => Loading Basis Set <=
 
@@ -22633,7 +22626,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:10 2026
+*** at Sat Dec 12 01:59:56 2026
 
    => Loading Basis Set <=
 
@@ -23008,7 +23001,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:10 2026
+*** at Sat Dec 12 01:59:56 2026
 
    => Loading Basis Set <=
 
@@ -23370,21 +23363,21 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:10 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:56 2026
 Module time:
 	user time   =       0.03 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       4.62 seconds =       0.08 minutes
-	system time =       0.11 seconds =       0.00 minutes
+	user time   =       4.75 seconds =       0.08 minutes
+	system time =       0.13 seconds =       0.00 minutes
 	total time  =          5 seconds =       0.08 minutes
 
 Scratch directory: /tmp/
 gradient() will perform analytic gradient computation.
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:10 2026
+*** at Sat Dec 12 01:59:56 2026
 
 
   grad_ref_wfn_no_deck raised RuntimeError: Fatal Error: reksgrad: SI_REKS_GRAD orders targets but the wavefunction carries no gradient deck. Use dertype=0 (finite differences).
@@ -23412,7 +23405,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:10 2026
+*** at Sat Dec 12 01:59:56 2026
 
    => Loading Basis Set <=
 
@@ -23806,14 +23799,14 @@ Computation Completed
       Primary references of the REKS/SSR methods used in this run and, under Analysis, of the analysis
       methods whose tables were printed (ACS style).
 
-*** tstop() called on constlike at Fri Dec 11 20:20:10 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:56 2026
 Module time:
-	user time   =       0.03 seconds =       0.00 minutes
+	user time   =       0.02 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       4.68 seconds =       0.08 minutes
-	system time =       0.12 seconds =       0.00 minutes
+	user time   =       4.81 seconds =       0.08 minutes
+	system time =       0.13 seconds =       0.00 minutes
 	total time  =          5 seconds =       0.08 minutes
     energy returns a REKS wavefunction....................................................PASSED
     catalog shape [1, 4, 4, 4, 1, 0, 2, 0, 1].............................................PASSED
@@ -23821,8 +23814,11 @@ Total time:
     geminal 0 is SCF-optimized (scheme 0).................................................PASSED
     energy() builds no gradient deck......................................................PASSED
     n_a + n_b = 2.........................................................................PASSED
-    fon_vector(0, 0) = get_fon_p(0).......................................................PASSED
     get_f_value(0) = f(n_a n_b)...........................................................PASSED
+    get_fon_p(0, two_s=0) = get_fon_p(0)..................................................PASSED
+    SA-REKS FON (IN SPIN SECTOR 0) = get_fon_p(0).........................................PASSED
+    guess_fon(two_s=0) seeds the 2S=0 sector..............................................PASSED
+    guess_fon(two_s=4): no 2S=4 sector....................................................PASSED
     E_PPS from microstate energies........................................................PASSED
     E_T1 = E(|a,b|).......................................................................PASSED
     E_SA = (E_PPS + E_OSS) / 2............................................................PASSED
@@ -23831,10 +23827,6 @@ Total time:
     C S C^T = 1...........................................................................PASSED
     out-of-range FON / f / E_K / Lagrangian = 0...........................................PASSED
     get_n_scheme out of range = -1........................................................PASSED
-    set_fon_vector: n_b = 2 - n_a.........................................................PASSED
-    set_fon_vector moves E_PPS............................................................PASSED
-    set_fon_vector restore: E_PPS.........................................................PASSED
-    set_fon_vector wrong length raises....................................................PASSED
     guess after finalize raises...........................................................PASSED
     form_D after finalize raises..........................................................PASSED
     form_G after finalize raises..........................................................PASSED
@@ -23846,7 +23838,7 @@ Total time:
     references_block: REKS and SSR........................................................PASSED
     references_block: NAC on request......................................................PASSED
 
-    Psi4 stopped on: Friday, 11 December 2026 08:20PM
-    Psi4 wall time for execution: 0:00:04.85
+    Psi4 stopped on: Saturday, 12 December 2026 01:59AM
+    Psi4 wall time for execution: 0:00:05.02
 
 *** Psi4 exiting successfully. Buy a developer a beer!

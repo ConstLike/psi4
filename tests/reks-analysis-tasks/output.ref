@@ -1,9 +1,9 @@
 
     -----------------------------------------------------------------------
           Psi4: An Open-Source Ab Initio Electronic Structure Package
-                               Psi4 1.12a1.dev712 
+                               Psi4 1.12a1.dev724 
 
-                         Git: Rev {kk/reks.v42} 3b36757 dirty
+                         Git: Rev {kk/reks.v42} b9bba3d 
 
 
     D. G. A. Smith, L. A. Burns, A. C. Simmonett, R. M. Parrish,
@@ -32,9 +32,9 @@
     -----------------------------------------------------------------------
 
 
-    Psi4 started on: Friday, 11 December 2026 08:20PM
+    Psi4 started on: Saturday, 12 December 2026 01:59AM
 
-    Process ID: 39841
+    Process ID: 78156
     Host:       constlike
     PSIDATADIR: /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4
     Memory:     500.0 MiB
@@ -50,7 +50,7 @@
   ==> Input File <==
 
 --------------------------------------------------------------------------
-#! SI-REKS(2,2)/6-31G HeH+ (two fragments, R = 1.5 A): SI_REKS_ANALYSIS tasks, CHANGE_MIN, STORE/PRINT_STATES, ghost fragment, REKS_EKT_OCC_TOL, REKS_CI_TOPOGRAPHY_GAP.
+#! SI-REKS(2,2)/6-31G HeH+ (two fragments, R = 1.5 A): SI_REKS_ANALYSIS tasks, CHANGE_MIN, STORE/REPORT_STATES, ghost fragment, REKS_EKT_OCC_TOL, REKS_CI_TOPOGRAPHY_GAP.
 
 import numpy as np
 
@@ -89,8 +89,16 @@ def arr(wfn, name):
     return np.asarray(wfn.array_variable(name))
 
 
+IN0 = " (IN CASSETTE 0)"
+
+
 def ssr_arrays(wfn):
-    return {k: arr(wfn, k) for k in wfn.array_variables() if k.startswith("SSR") and k.endswith("K=0")}
+    return {k: arr(wfn, k) for k in wfn.array_variables() if k.startswith("SSR") and IN0 in k}
+
+
+def per_root(arrays, prop, n):
+    # Rows k = "SSR ROOT k (IN CASSETTE 0) <prop>" (flattened), k < n.
+    return np.array([arrays[f"SSR ROOT {k}{IN0} {prop}"].ravel() for k in range(n)])
 
 
 def max_dev(ref, val, keys):
@@ -102,31 +110,31 @@ w_all = reks({"si_reks_analysis": ["all"]})
 A = ssr_arrays(w_all)
 E_sa = w_all.energy()
 compare_values(ref_sa, E_sa, 8, "SA-REKS energy")                                        #TEST
-compare_values(ref_ssr, A["SSR ENERGIES K=0"].ravel(), 7, "SSR energies S0, S1, S2")    #TEST
+compare_values(ref_ssr, A["SSR TOTAL ENERGIES (IN CASSETTE 0)"].ravel(), 7, "SSR energies S0, S1, S2")    #TEST
 
 # sum q = +1, sum q_trans = 0, Mayer/Wiberg symmetric, sum n_occ = 2, sum NTO weights = 1.
 n_rep = 3
 for kind in ("MULLIKEN", "LOWDIN"):  #TEST
-    compare_values(np.ones(n_rep), A[f"SSR {kind} CHARGES K=0"].sum(axis=1), TOL, f"{kind} charges sum to +1")  #TEST
-    compare_values(np.zeros(n_rep), A[f"SSR TRANSITION {kind} CHARGES K=0"].sum(axis=1), TOL,  #TEST
+    compare_values(np.ones(n_rep), per_root(A, f"{kind} CHARGES", n_rep).sum(axis=1), TOL, f"{kind} charges sum to +1")  #TEST
+    compare_values(np.zeros(n_rep), A[f"SSR TRANSITION {kind} CHARGES{IN0}"].sum(axis=1), TOL,  #TEST
                    f"{kind} transition charges sum to 0")                                #TEST
 for name in ("MAYER INDICES", "WIBERG LOWDIN INDICES"):
-    B = A[f"SSR {name} K=0"].reshape(n_rep, 2, 2)
+    B = per_root(A, name, n_rep).reshape(n_rep, 2, 2)
     compare_values(0.0, float(np.abs(B - B.transpose(0, 2, 1)).max()), TOL, f"{name.lower()} symmetric")  #TEST
-compare_values(2.0 * np.ones(n_rep), A["SSR NATURAL OCCUPATIONS K=0"].sum(axis=1), TOL,  #TEST
+compare_values(2.0 * np.ones(n_rep), per_root(A, "NATURAL OCCUPATIONS", n_rep).sum(axis=1), TOL,  #TEST
                "natural occupations sum to 2")                                           #TEST
-compare_values(np.ones(n_rep), A["SSR NTO WEIGHTS K=0"].sum(axis=1), TOL, "NTO weights sum to 1")  #TEST
+compare_values(np.ones(n_rep), A["SSR NTO WEIGHTS (IN CASSETTE 0)"].sum(axis=1), TOL, "NTO weights sum to 1")  #TEST
 
 # FCD: V_mn = (E_n - E_m) D_mn / sqrt((D_mm - D_nn)^2 + 4 D_mn^2), D = q(He) - q(H)
 # (state charges on the diagonal, transition charges off it).
-E = A["SSR ENERGIES K=0"].ravel()
+E = A["SSR TOTAL ENERGIES (IN CASSETTE 0)"].ravel()
 pairs = [(I, J) for I in range(n_rep) for J in range(I + 1, n_rep)]
 for kind in ("LOWDIN", "MULLIKEN"):
-    qs, qt = A[f"SSR {kind} CHARGES K=0"], A[f"SSR TRANSITION {kind} CHARGES K=0"]
+    qs, qt = per_root(A, f"{kind} CHARGES", n_rep), A[f"SSR TRANSITION {kind} CHARGES{IN0}"]
     D = np.diag(qs[:, 0] - qs[:, 1])
     for t, (I, J) in enumerate(pairs):
         D[I, J] = D[J, I] = qt[t, 0] - qt[t, 1]
-    V = A[f"SSR FCD {kind} COUPLINGS 1 2 K=0"]
+    V = A[f"SSR FCD {kind} COUPLINGS (FRAGMENTS 1 2){IN0}"]
     dev = max(abs(V[I, J] - (E[J] - E[I]) * D[I, J] / np.sqrt((D[I, I] - D[J, J])**2 + 4 * D[I, J]**2))
               for I, J in pairs)
     compare_values(0.0, dev, TOL, f"FCD {kind} couplings vs two-state formula")          #TEST
@@ -135,39 +143,44 @@ for kind in ("LOWDIN", "MULLIKEN"):
 # blocks; energy and values equal to the default run.
 w_std = reks({"si_reks_analysis": []})
 std = set(ssr_arrays(w_std))
+root_names = lambda prop: [f"SSR ROOT {k}{IN0} {prop}" for k in range(n_rep)]
+from_root0 = lambda prop: [f"SSR ROOT 0{IN0} -> ROOT {J}{IN0} {prop}" for J in range(1, n_rep)]
+every_pair = lambda prop: [f"SSR ROOT {I}{IN0} -> ROOT {J}{IN0} {prop}" for I, J in pairs]
+collections = lambda *stems: [f"SSR {s}{IN0}" for s in stems]
 blocks = {
-    "DIPOLE": ["SSR PERMANENT DIPOLES", "SSR DIFFERENCE DIPOLES"],
-    "QUADRUPOLE": ["SSR QUADRUPOLES", "SSR TRACELESS QUADRUPOLES"],
+    "DIPOLE": root_names("DIPOLE"),
+    "QUADRUPOLE": collections("QUADRUPOLES", "TRACELESS QUADRUPOLES"),
     "TRANSITION_DIPOLE": [],
-    "TRANSITION_QUADRUPOLE": ["SSR TRANSITION QUADRUPOLES"],
-    "E_TDM_VEL": ["SSR VELOCITY TRANSITION DIPOLES", "SSR OSCILLATOR STRENGTHS VELOCITY"],
-    "M_TDM": ["SSR MAGNETIC TRANSITION DIPOLES", "SSR ROTATORY STRENGTHS"],
-    "MULLIKEN_CHARGES": ["SSR MULLIKEN CHARGES"],
-    "LOWDIN_CHARGES": ["SSR LOWDIN CHARGES"],
+    "TRANSITION_QUADRUPOLE": collections("TRANSITION QUADRUPOLES"),
+    "E_TDM_VEL": collections("ELECTRIC TRANSITION DIPOLE MOMENTS (VEL)", "OSCILLATOR STRENGTHS (VEL)")
+                 + from_root0("ELECTRIC TRANSITION DIPOLE MOMENT (VEL)"),
+    "M_TDM": collections("MAGNETIC TRANSITION DIPOLE MOMENTS", "ROTATORY STRENGTHS (LEN)", "ROTATORY STRENGTHS (VEL)")
+             + from_root0("MAGNETIC TRANSITION DIPOLE MOMENT"),
+    "MULLIKEN_CHARGES": root_names("MULLIKEN CHARGES"),
+    "LOWDIN_CHARGES": root_names("LOWDIN CHARGES"),
     "MULLIKEN_SPINS": [],
     "LOWDIN_SPINS": [],
-    "TRANSITION_CHARGES": ["SSR TRANSITION MULLIKEN CHARGES", "SSR TRANSITION LOWDIN CHARGES"],
-    "MAYER_INDICES": ["SSR MAYER INDICES"],
-    "WIBERG_LOWDIN_INDICES": ["SSR WIBERG LOWDIN INDICES"],
+    "TRANSITION_CHARGES": collections("TRANSITION MULLIKEN CHARGES", "TRANSITION LOWDIN CHARGES")
+                          + from_root0("TRANSITION MULLIKEN CHARGES") + from_root0("TRANSITION LOWDIN CHARGES"),
+    "MAYER_INDICES": root_names("MAYER INDICES"),
+    "WIBERG_LOWDIN_INDICES": root_names("WIBERG LOWDIN INDICES"),
     "NO_OCCUPATIONS": [],
-    "DENSITIES": [f"SSR 1-RDM ACTIVE STATE={k}" for k in range(n_rep)] + ["SSR 1-RDM ADIABATIC"],
-    "RADICAL": ["SSR RADICAL INDICES", "SSR UNPAIRED ATOMIC POPULATIONS"],
-    "NTO": ["SSR NTO WEIGHTS"] + [f"SSR NTO {h} AO ROOT {I} -> ROOT {J}" for h in ("HOLES", "PARTICLES")
-                                  for I, J in pairs],
-    "EXCITON": ["SSR EXCITON DESCRIPTORS", "SSR DIFFERENCE DENSITY EIGENVALUES", "SSR CT OMEGA ATOMS",
-                "SSR EXCITON HOLE POPULATIONS", "SSR EXCITON PARTICLE POPULATIONS",
-                "SSR CT FRAGMENT DESCRIPTORS", "SSR CT FRAGMENT HOLE POPULATIONS",
-                "SSR CT FRAGMENT PARTICLE POPULATIONS"] + [f"SSR NDO AO ROOT {I} -> ROOT {J}" for I, J in pairs],
-    "FRAGMENT_COUPLINGS": [f"SSR {c} COUPLINGS 1 2" for c in ("FCD LOWDIN", "FCD MULLIKEN", "FED")],
+    "DENSITIES": collections("ACTIVE 1-RDMS"),
+    "RADICAL": root_names("RADICAL INDICES") + root_names("UNPAIRED ATOMIC POPULATIONS"),
+    "NTO": collections("NTO WEIGHTS") + every_pair("NTO HOLES") + every_pair("NTO PARTICLES"),
+    "EXCITON": collections("EXCITON DESCRIPTORS", "DIFFERENCE DENSITY EIGENVALUES", "CT OMEGA ATOMS",
+                           "EXCITON HOLE POPULATIONS", "EXCITON PARTICLE POPULATIONS", "CT FRAGMENT DESCRIPTORS",
+                           "CT FRAGMENT HOLE POPULATIONS", "CT FRAGMENT PARTICLE POPULATIONS") + every_pair("NDO"),
+    "FRAGMENT_COUPLINGS": collections(*(f"{c} COUPLINGS (FRAGMENTS 1 2)" for c in ("FCD LOWDIN", "FCD MULLIKEN", "FED"))),
 }
 blocks["MULTIPOLE(1)"] = blocks["DIPOLE"]
 blocks["MULTIPOLE(2)"] = blocks["DIPOLE"] + blocks["QUADRUPOLE"] + blocks["TRANSITION_QUADRUPOLE"]
-blocks["MULTIPOLE(3)"] = blocks["MULTIPOLE(2)"] + ["SSR MULTIPOLES L=3", "SSR TRANSITION MULTIPOLES L=3"]
+blocks["MULTIPOLE(3)"] = blocks["MULTIPOLE(2)"] + collections("OCTUPOLES", "TRANSITION OCTUPOLES")
 blocks["ALL"] = sorted(set(sum((v for k, v in blocks.items() if not k.startswith("MULTIPOLE(3")), [])))
 for task, names in blocks.items():
     w = reks({"si_reks_analysis": [task.lower() if task == "ALL" else task]})
     got = ssr_arrays(w)
-    want = std | {f"{n} K=0" for n in names}
+    want = std | set(names)
     compare_integers(1, int(set(got) == want), f"SI_REKS_ANALYSIS [{task}]: stored blocks")       #TEST
     compare_values(E_sa, w.energy(), TOL, f"SI_REKS_ANALYSIS [{task}]: same energy")              #TEST
     shared = sorted(set(got) & set(A))
@@ -183,8 +196,7 @@ off = {"DIPOLE", "QUADRUPOLE", "TRANSITION_QUADRUPOLE", "MULLIKEN_CHARGES", "LOW
        "ALL"}
 w_def = reks()
 got = ssr_arrays(w_def)
-want = std | {f"{n} K=0" for task, names in blocks.items()
-              if task not in off and not task.startswith("MULTIPOLE") for n in names}
+want = std | {n for task, names in blocks.items() if task not in off and not task.startswith("MULTIPOLE") for n in names}
 compare_integers(1, int(set(got) == want), "default SI_REKS_ANALYSIS: stored blocks")         #TEST
 compare_values(0.0, max_dev(A, got, sorted(got)), TOL, "default SI_REKS_ANALYSIS: same values")  #TEST
 
@@ -192,8 +204,8 @@ compare_values(0.0, max_dev(A, got, sorted(got)), TOL, "default SI_REKS_ANALYSIS
 # M_I = sum_A Z_A x^a y^b z^c + tr(D_I mu), D_I = 2 C_core C_core^T + C_act rho_I C_act^T;
 # M_IJ = tr(sym(C_act rho_IJ C_act^T) mu).
 mol = w_all.molecule()
-C = arr(w_all, "REKS C PATH B")
-ncore = int(round(arr(w_all, "REKS NCORE")[0, 0]))
+C = arr(w_all, "SA-REKS ORBITALS")
+ncore = int(w_all.variable("REKS INACTIVE ORBITALS"))
 C_core, C_act = C[:, :ncore], C[:, ncore:ncore + 2]
 mp = [np.asarray(M) for M in core.MintsHelper(w_all.basisset()).ao_multipoles(3, [0.0, 0.0, 0.0])]
 mp1, mp3 = mp[:3], mp[9:19]
@@ -202,16 +214,16 @@ xyz = np.array([[mol.x(i), mol.y(i), mol.z(i)] for i in range(mol.natom())])
 Z = np.array([mol.Z(i) for i in range(mol.natom())])
 nuc1 = Z @ xyz
 nuc3 = np.array([np.sum(Z * xyz[:, 0]**a * xyz[:, 1]**b * xyz[:, 2]**c) for a, b, c in comp])
-rho_ad = A["SSR 1-RDM ADIABATIC K=0"]
+rho_ad = A["SSR ACTIVE 1-RDMS (IN CASSETTE 0)"]
 dev1 = dev3 = devt = 0.0
 for I in range(n_rep):
-    D = 2.0 * C_core @ C_core.T + C_act @ A[f"SSR 1-RDM ACTIVE STATE={I} K=0"] @ C_act.T
-    dev1 = max(dev1, np.abs(nuc1 + [np.sum(D * m) for m in mp1] - A["SSR PERMANENT DIPOLES K=0"][I]).max())
-    dev3 = max(dev3, np.abs(nuc3 + [np.sum(D * m) for m in mp3] - M3["SSR MULTIPOLES L=3 K=0"][I]).max())
+    D = 2.0 * C_core @ C_core.T + C_act @ rho_ad[I * n_rep + I].reshape(2, 2) @ C_act.T
+    dev1 = max(dev1, np.abs(nuc1 + [np.sum(D * m) for m in mp1] - A[f"SSR ROOT {I}{IN0} DIPOLE"].ravel()).max())
+    dev3 = max(dev3, np.abs(nuc3 + [np.sum(D * m) for m in mp3] - M3["SSR OCTUPOLES (IN CASSETTE 0)"][I]).max())
 for t, (I, J) in enumerate(pairs):
     T = C_act @ rho_ad[I * n_rep + J].reshape(2, 2) @ C_act.T
     devt = max(devt, np.abs(np.array([np.sum(0.5 * (T + T.T) * m) for m in mp3])
-                            - M3["SSR TRANSITION MULTIPOLES L=3 K=0"][t]).max())
+                            - M3["SSR TRANSITION OCTUPOLES (IN CASSETTE 0)"][t]).max())
 compare_values(0.0, dev1, TOL, "permanent dipoles vs multipole integrals")              #TEST
 compare_values(0.0, dev3, TOL, "order-3 multipoles vs multipole integrals")             #TEST
 compare_values(0.0, devt, TOL, "order-3 transition multipoles vs multipole integrals")  #TEST
@@ -223,24 +235,28 @@ for cmin in (0.0, 10.0):
     compare_integers(1, int(set(got) == set(A)), f"CHANGE_MIN {cmin}: same blocks")        #TEST
     compare_values(0.0, max_dev(A, got, A), TOL, f"CHANGE_MIN {cmin}: same values")         #TEST
 
-# SI_REKS_STORE_STATES / PRINT_STATES with relaxed S0: stored rows = leading rows of the
-# full arrays, SSR ENERGIES = all roots, relaxed S0 arrays independent of both counts.
+# SI_REKS_STORE_STATES / REPORT_STATES with relaxed S0: stored rows = leading rows of the
+# full arrays, SSR TOTAL ENERGIES = all roots, relaxed S0 arrays independent of both counts.
 relaxed = None
 for store, prnt, n_store in (([-1], 1, 3), ([2], -1, 2), ([0], 0, 0)):
-    w = reks({"si_reks_store_states": store, "si_reks_print_states": prnt, "si_reks_property_for": [[0]],
+    w = reks({"si_reks_store_states": store, "si_reks_report_states": prnt, "si_reks_property_for": [[0]],
               "si_reks_analysis": ["mulliken_charges"]})
-    tag = f"STORE_STATES {store} PRINT_STATES {prnt}"
-    compare_integers(n_store, int(w.variable("SSR STORED STATES K=0")), f"{tag}: stored states")  #TEST
-    compare_values(E, arr(w, "SSR ENERGIES K=0").ravel(), TOL, f"{tag}: every root energy")      #TEST
+    tag = f"STORE_STATES {store} REPORT_STATES {prnt}"
+    compare_integers(n_store, int(w.variable("SSR STORED STATES (IN CASSETTE 0)")), f"{tag}: stored states")  #TEST
+    compare_values(E, arr(w, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel(), TOL, f"{tag}: every root energy")      #TEST
+    roots = [n for n in range(E.size) if w.has_scalar_variable(f"SSR ROOT {n} (IN CASSETTE 0) TOTAL ENERGY")]
+    compare_integers(1, int(roots == list(range(n_store))), f"{tag}: SSR ROOT n TOTAL ENERGY of the stored roots")  #TEST
     if n_store > 0:
-        q = arr(w, "SSR MULLIKEN CHARGES K=0")
-        tdm = arr(w, "SSR TRANSITION DIPOLES K=0")
+        q = per_root(ssr_arrays(w), "MULLIKEN CHARGES", n_store)
+        tdm = arr(w, "SSR ELECTRIC TRANSITION DIPOLE MOMENTS (LEN) (IN CASSETTE 0)")
         n_pair = n_store * (n_store - 1) // 2
         lead = [t for t, (I, J) in enumerate(pairs) if J < n_store]
-        compare_values(A["SSR MULLIKEN CHARGES K=0"][:n_store], q, TOL, f"{tag}: leading state rows")  #TEST
-        compare_values(A["SSR TRANSITION DIPOLES K=0"][lead], tdm, TOL, f"{tag}: pairs among stored")  #TEST
+        compare_values(per_root(A, "MULLIKEN CHARGES", n_store), q, TOL, f"{tag}: leading state rows")  #TEST
+        compare_values(A["SSR ELECTRIC TRANSITION DIPOLE MOMENTS (LEN) (IN CASSETTE 0)"][lead], tdm, TOL, f"{tag}: pairs among stored")  #TEST
     else:  #TEST
-        compare_integers(0, int(w.has_array_variable("SSR MULLIKEN CHARGES K=0")), f"{tag}: no state rows")  #TEST
+        compare_integers(0, int(w.has_array_variable(f"SSR ROOT 0{IN0} MULLIKEN CHARGES")), f"{tag}: no state rows")  #TEST
+    compare_integers(0, int(w.has_array_variable(f"SSR ROOT {n_store}{IN0} MULLIKEN CHARGES")),  #TEST
+                     f"{tag}: no root beyond the stored ones")  #TEST
     rel = {k: arr(w, k) for k in w.array_variables() if "RELAXED" in k}
     if relaxed is None:
         relaxed = rel
@@ -259,26 +275,25 @@ w = reks({"si_reks_analysis": ["EXCITON", "FRAGMENT_COUPLINGS"]}, molecule=he_gh
 got = set(ssr_arrays(w))
 compare_integers(0, len([k for k in got if "FRAGMENT" in k or "FCD" in k or "FED" in k]),  #TEST
                  "ghost fragment: no fragment descriptors or couplings")                   #TEST
-compare_integers(1, int("SSR EXCITON DESCRIPTORS K=0" in got), "ghost fragment: exciton descriptors stored")  #TEST
+compare_integers(1, int("SSR EXCITON DESCRIPTORS (IN CASSETTE 0)" in got), "ghost fragment: exciton descriptors stored")  #TEST
 
 # REKS_EKT_OCC_TOL, SA and relaxed S0/S1: rows = occupations > tol; sum pole = 0.5 sum occ.
 occ_sa = None
 for tol in (1.0e-6, 0.6):
     w = reks({"reks_ekt": True, "reks_ekt_occ_tol": tol})
-    occ = arr(w, "REKS EKT NATURAL OCCUPATIONS").ravel()
-    pole = arr(w, "REKS EKT POLE STRENGTHS").ravel()
+    occ = arr(w, "SA-REKS EKT NATURAL OCCUPATIONS").ravel()
+    pole = arr(w, "SA-REKS EKT POLE STRENGTHS").ravel()
     occ_sa = occ if occ_sa is None else occ_sa
     compare_integers(int(np.sum(occ_sa > tol)), occ.size, f"EKT SA tol {tol}: kept occupations")  #TEST
-    compare_integers(occ.size, arr(w, "REKS EKT IONIZATION ENERGIES").size, f"EKT SA tol {tol}: one IE per kept occupation")  #TEST
+    compare_integers(occ.size, arr(w, "SA-REKS EKT IONIZATION ENERGIES").size, f"EKT SA tol {tol}: one IE per kept occupation")  #TEST
     compare_values(0.5 * occ.sum(), pole.sum(), TOL, f"EKT SA tol {tol}: sum rule")      #TEST
 w = reks({"reks_ekt": True, "reks_ekt_occ_tol": 0.05, "si_reks_property_for": [[0, 1]]})
 for k in (0, 1):
-    tag = f"ROOT {k} CASSETTE 0"
-    occ = arr(w, f"SSR EKT NATURAL OCCUPATIONS {tag}").ravel()
-    pole = arr(w, f"SSR EKT POLE STRENGTHS {tag}").ravel()
+    occ = arr(w, f"SSR ROOT {k} (IN CASSETTE 0) EKT NATURAL OCCUPATIONS").ravel()
+    pole = arr(w, f"SSR ROOT {k} (IN CASSETTE 0) EKT POLE STRENGTHS").ravel()
     compare_values(1.0, float(occ.min() > 0.05), 12, f"EKT S{k} tol 0.05: kept occupations above tol")  #TEST
     compare_values(0.5 * occ.sum(), pole.sum(), TOL, f"EKT S{k} tol 0.05: sum rule")      #TEST
-compare_integers(1, arr(w, "SSR EKT NATURAL OCCUPATIONS ROOT 0 CASSETTE 0").size,  #TEST
+compare_integers(1, arr(w, "SSR ROOT 0 (IN CASSETTE 0) EKT NATURAL OCCUPATIONS").size,  #TEST
                  "EKT S0 tol 0.05: the 0.013 occupation dropped")                          #TEST
 
 # REKS_CI_TOPOGRAPHY_GAP: topography unchanged; last entry = E(S1) - E(S0).
@@ -286,8 +301,8 @@ topo = []
 for gap in (None, 1.0):
     w = reks({"si_reks_grad": [[1, 0]], "si_reks_nac": [[[0, 1]]],
               **({} if gap is None else {"reks_ci_topography_gap": gap})}, driver=gradient)
-    topo.append(arr(w, "SSR CI TOPOGRAPHY 0 1 CASSETTE 0").ravel())
-    e = arr(w, "SSR ENERGIES K=0").ravel()
+    topo.append(arr(w, "SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) CONICAL INTERSECTION TOPOGRAPHY").ravel())
+    e = arr(w, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel()
     compare_values(e[1] - e[0], topo[-1][-1], TOL, f"CI topography gap {gap}: dE = E(S1) - E(S0)")  #TEST
 compare_values(topo[0], topo[1], TOL, "REKS_CI_TOPOGRAPHY_GAP: same topography")         #TEST
 --------------------------------------------------------------------------
@@ -302,7 +317,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:01 2026
+*** at Sat Dec 12 01:59:48 2026
 
    => Loading Basis Set <=
 
@@ -926,13 +941,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:01 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:48 2026
 Module time:
-	user time   =       0.05 seconds =       0.00 minutes
+	user time   =       0.04 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.05 seconds =       0.00 minutes
+	user time   =       0.04 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
     SA-REKS energy........................................................................PASSED
@@ -958,7 +973,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:01 2026
+*** at Sat Dec 12 01:59:48 2026
 
    => Loading Basis Set <=
 
@@ -1313,13 +1328,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:01 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:48 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.11 seconds =       0.00 minutes
+	user time   =       0.10 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
   Threads set to 1 by Python driver.
@@ -1333,7 +1348,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:01 2026
+*** at Sat Dec 12 01:59:48 2026
 
    => Loading Basis Set <=
 
@@ -1706,14 +1721,14 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:01 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:48 2026
 Module time:
-	user time   =       0.05 seconds =       0.00 minutes
+	user time   =       0.04 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.18 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.16 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
     SI_REKS_ANALYSIS [DIPOLE]: stored blocks..............................................PASSED
     SI_REKS_ANALYSIS [DIPOLE]: same energy................................................PASSED
@@ -1729,7 +1744,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:01 2026
+*** at Sat Dec 12 01:59:48 2026
 
    => Loading Basis Set <=
 
@@ -2098,9 +2113,9 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:01 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:48 2026
 Module time:
-	user time   =       0.04 seconds =       0.00 minutes
+	user time   =       0.06 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
@@ -2121,7 +2136,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:01 2026
+*** at Sat Dec 12 01:59:48 2026
 
    => Loading Basis Set <=
 
@@ -2476,13 +2491,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:01 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:48 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.32 seconds =       0.01 minutes
+	user time   =       0.30 seconds =       0.01 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
     SI_REKS_ANALYSIS [TRANSITION_DIPOLE]: stored blocks...................................PASSED
@@ -2499,7 +2514,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:01 2026
+*** at Sat Dec 12 01:59:49 2026
 
    => Loading Basis Set <=
 
@@ -2866,15 +2881,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:01 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:49 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.38 seconds =       0.01 minutes
-	system time =       0.02 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	user time   =       0.36 seconds =       0.01 minutes
+	system time =       0.01 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
     SI_REKS_ANALYSIS [TRANSITION_QUADRUPOLE]: stored blocks...............................PASSED
     SI_REKS_ANALYSIS [TRANSITION_QUADRUPOLE]: same energy.................................PASSED
     SI_REKS_ANALYSIS [TRANSITION_QUADRUPOLE]: same values.................................PASSED
@@ -2889,7 +2904,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:01 2026
+*** at Sat Dec 12 01:59:49 2026
 
    => Loading Basis Set <=
 
@@ -3257,15 +3272,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:01 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:49 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.44 seconds =       0.01 minutes
-	system time =       0.02 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	user time   =       0.42 seconds =       0.01 minutes
+	system time =       0.01 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
     SI_REKS_ANALYSIS [E_TDM_VEL]: stored blocks...........................................PASSED
     SI_REKS_ANALYSIS [E_TDM_VEL]: same energy.............................................PASSED
     SI_REKS_ANALYSIS [E_TDM_VEL]: same values.............................................PASSED
@@ -3280,7 +3295,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:01 2026
+*** at Sat Dec 12 01:59:49 2026
 
    => Loading Basis Set <=
 
@@ -3648,15 +3663,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:01 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:49 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.51 seconds =       0.01 minutes
+	user time   =       0.48 seconds =       0.01 minutes
 	system time =       0.02 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
     SI_REKS_ANALYSIS [M_TDM]: stored blocks...............................................PASSED
     SI_REKS_ANALYSIS [M_TDM]: same energy.................................................PASSED
     SI_REKS_ANALYSIS [M_TDM]: same values.................................................PASSED
@@ -3671,7 +3686,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:01 2026
+*** at Sat Dec 12 01:59:49 2026
 
    => Loading Basis Set <=
 
@@ -4047,13 +4062,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:02 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:49 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.57 seconds =       0.01 minutes
+	user time   =       0.54 seconds =       0.01 minutes
 	system time =       0.02 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
     SI_REKS_ANALYSIS [MULLIKEN_CHARGES]: stored blocks....................................PASSED
@@ -4070,7 +4085,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:02 2026
+*** at Sat Dec 12 01:59:49 2026
 
    => Loading Basis Set <=
 
@@ -4446,14 +4461,14 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:02 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:49 2026
 Module time:
-	user time   =       0.05 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.04 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.64 seconds =       0.01 minutes
-	system time =       0.03 seconds =       0.00 minutes
+	user time   =       0.61 seconds =       0.01 minutes
+	system time =       0.02 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
     SI_REKS_ANALYSIS [LOWDIN_CHARGES]: stored blocks......................................PASSED
     SI_REKS_ANALYSIS [LOWDIN_CHARGES]: same energy........................................PASSED
@@ -4469,7 +4484,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:02 2026
+*** at Sat Dec 12 01:59:49 2026
 
    => Loading Basis Set <=
 
@@ -4824,14 +4839,14 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:02 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:49 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.70 seconds =       0.01 minutes
-	system time =       0.03 seconds =       0.00 minutes
+	user time   =       0.67 seconds =       0.01 minutes
+	system time =       0.02 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
     SI_REKS_ANALYSIS [MULLIKEN_SPINS]: stored blocks......................................PASSED
     SI_REKS_ANALYSIS [MULLIKEN_SPINS]: same energy........................................PASSED
@@ -4847,7 +4862,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:02 2026
+*** at Sat Dec 12 01:59:49 2026
 
    => Loading Basis Set <=
 
@@ -5202,13 +5217,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:02 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:49 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.76 seconds =       0.01 minutes
+	user time   =       0.73 seconds =       0.01 minutes
 	system time =       0.03 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
     SI_REKS_ANALYSIS [LOWDIN_SPINS]: stored blocks........................................PASSED
@@ -5225,7 +5240,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:02 2026
+*** at Sat Dec 12 01:59:49 2026
 
    => Loading Basis Set <=
 
@@ -5597,13 +5612,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:02 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:49 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.83 seconds =       0.01 minutes
+	user time   =       0.79 seconds =       0.01 minutes
 	system time =       0.03 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
     SI_REKS_ANALYSIS [TRANSITION_CHARGES]: stored blocks..................................PASSED
@@ -5620,7 +5635,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:02 2026
+*** at Sat Dec 12 01:59:49 2026
 
    => Loading Basis Set <=
 
@@ -5995,14 +6010,14 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:02 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:49 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.89 seconds =       0.01 minutes
-	system time =       0.04 seconds =       0.00 minutes
+	user time   =       0.86 seconds =       0.01 minutes
+	system time =       0.03 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
     SI_REKS_ANALYSIS [MAYER_INDICES]: stored blocks.......................................PASSED
     SI_REKS_ANALYSIS [MAYER_INDICES]: same energy.........................................PASSED
@@ -6018,7 +6033,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:02 2026
+*** at Sat Dec 12 01:59:49 2026
 
    => Loading Basis Set <=
 
@@ -6389,14 +6404,14 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:02 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:49 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.96 seconds =       0.02 minutes
-	system time =       0.04 seconds =       0.00 minutes
+	user time   =       0.92 seconds =       0.02 minutes
+	system time =       0.03 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
     SI_REKS_ANALYSIS [WIBERG_LOWDIN_INDICES]: stored blocks...............................PASSED
     SI_REKS_ANALYSIS [WIBERG_LOWDIN_INDICES]: same energy.................................PASSED
@@ -6412,7 +6427,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:02 2026
+*** at Sat Dec 12 01:59:49 2026
 
    => Loading Basis Set <=
 
@@ -6767,13 +6782,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:02 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:49 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       1.02 seconds =       0.02 minutes
+	user time   =       0.98 seconds =       0.02 minutes
 	system time =       0.04 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
     SI_REKS_ANALYSIS [NO_OCCUPATIONS]: stored blocks......................................PASSED
@@ -6790,7 +6805,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:02 2026
+*** at Sat Dec 12 01:59:49 2026
 
    => Loading Basis Set <=
 
@@ -7145,13 +7160,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:02 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:49 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       1.08 seconds =       0.02 minutes
+	user time   =       1.04 seconds =       0.02 minutes
 	system time =       0.04 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
     SI_REKS_ANALYSIS [DENSITIES]: stored blocks...........................................PASSED
@@ -7168,7 +7183,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:02 2026
+*** at Sat Dec 12 01:59:49 2026
 
    => Loading Basis Set <=
 
@@ -7539,14 +7554,14 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:02 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:49 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       1.14 seconds =       0.02 minutes
-	system time =       0.05 seconds =       0.00 minutes
+	user time   =       1.11 seconds =       0.02 minutes
+	system time =       0.04 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
     SI_REKS_ANALYSIS [RADICAL]: stored blocks.............................................PASSED
     SI_REKS_ANALYSIS [RADICAL]: same energy...............................................PASSED
@@ -7562,7 +7577,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:02 2026
+*** at Sat Dec 12 01:59:49 2026
 
    => Loading Basis Set <=
 
@@ -7933,14 +7948,14 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:02 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:49 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       1.21 seconds =       0.02 minutes
-	system time =       0.05 seconds =       0.00 minutes
+	user time   =       1.17 seconds =       0.02 minutes
+	system time =       0.04 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
     SI_REKS_ANALYSIS [NTO]: stored blocks.................................................PASSED
     SI_REKS_ANALYSIS [NTO]: same energy...................................................PASSED
@@ -7956,7 +7971,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:02 2026
+*** at Sat Dec 12 01:59:49 2026
 
    => Loading Basis Set <=
 
@@ -8384,14 +8399,14 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:02 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:49 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       1.27 seconds =       0.02 minutes
-	system time =       0.05 seconds =       0.00 minutes
+	user time   =       1.23 seconds =       0.02 minutes
+	system time =       0.04 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
     SI_REKS_ANALYSIS [EXCITON]: stored blocks.............................................PASSED
     SI_REKS_ANALYSIS [EXCITON]: same energy...............................................PASSED
@@ -8407,7 +8422,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:02 2026
+*** at Sat Dec 12 01:59:49 2026
 
    => Loading Basis Set <=
 
@@ -8780,15 +8795,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:02 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:50 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
-Total time:
-	user time   =       1.33 seconds =       0.02 minutes
-	system time =       0.05 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
+Total time:
+	user time   =       1.29 seconds =       0.02 minutes
+	system time =       0.05 seconds =       0.00 minutes
+	total time  =          2 seconds =       0.03 minutes
     SI_REKS_ANALYSIS [FRAGMENT_COUPLINGS]: stored blocks..................................PASSED
     SI_REKS_ANALYSIS [FRAGMENT_COUPLINGS]: same energy....................................PASSED
     SI_REKS_ANALYSIS [FRAGMENT_COUPLINGS]: same values....................................PASSED
@@ -8803,7 +8818,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:02 2026
+*** at Sat Dec 12 01:59:50 2026
 
    => Loading Basis Set <=
 
@@ -9176,15 +9191,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:02 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:50 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       1.39 seconds =       0.02 minutes
-	system time =       0.06 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	user time   =       1.35 seconds =       0.02 minutes
+	system time =       0.05 seconds =       0.00 minutes
+	total time  =          2 seconds =       0.03 minutes
     SI_REKS_ANALYSIS [MULTIPOLE(1)]: stored blocks........................................PASSED
     SI_REKS_ANALYSIS [MULTIPOLE(1)]: same energy..........................................PASSED
     SI_REKS_ANALYSIS [MULTIPOLE(1)]: same values..........................................PASSED
@@ -9199,7 +9214,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:02 2026
+*** at Sat Dec 12 01:59:50 2026
 
    => Loading Basis Set <=
 
@@ -9598,15 +9613,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:02 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:50 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       1.46 seconds =       0.02 minutes
-	system time =       0.06 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	user time   =       1.42 seconds =       0.02 minutes
+	system time =       0.05 seconds =       0.00 minutes
+	total time  =          2 seconds =       0.03 minutes
     SI_REKS_ANALYSIS [MULTIPOLE(2)]: stored blocks........................................PASSED
     SI_REKS_ANALYSIS [MULTIPOLE(2)]: same energy..........................................PASSED
     SI_REKS_ANALYSIS [MULTIPOLE(2)]: same values..........................................PASSED
@@ -9621,7 +9636,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:02 2026
+*** at Sat Dec 12 01:59:50 2026
 
    => Loading Basis Set <=
 
@@ -10039,14 +10054,14 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:03 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:50 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       1.52 seconds =       0.03 minutes
-	system time =       0.06 seconds =       0.00 minutes
+	user time   =       1.48 seconds =       0.02 minutes
+	system time =       0.05 seconds =       0.00 minutes
 	total time  =          2 seconds =       0.03 minutes
     SI_REKS_ANALYSIS [MULTIPOLE(3)]: stored blocks........................................PASSED
     SI_REKS_ANALYSIS [MULTIPOLE(3)]: same energy..........................................PASSED
@@ -10062,7 +10077,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:03 2026
+*** at Sat Dec 12 01:59:50 2026
 
    => Loading Basis Set <=
 
@@ -10686,13 +10701,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:03 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:50 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       1.59 seconds =       0.03 minutes
+	user time   =       1.54 seconds =       0.03 minutes
 	system time =       0.06 seconds =       0.00 minutes
 	total time  =          2 seconds =       0.03 minutes
     SI_REKS_ANALYSIS [ALL]: stored blocks.................................................PASSED
@@ -10709,7 +10724,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:03 2026
+*** at Sat Dec 12 01:59:50 2026
 
    => Loading Basis Set <=
 
@@ -11095,13 +11110,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:03 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:50 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       1.65 seconds =       0.03 minutes
+	user time   =       1.60 seconds =       0.03 minutes
 	system time =       0.06 seconds =       0.00 minutes
 	total time  =          2 seconds =       0.03 minutes
     default SI_REKS_ANALYSIS: stored blocks...............................................PASSED
@@ -11120,7 +11135,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:03 2026
+*** at Sat Dec 12 01:59:50 2026
 
    => Loading Basis Set <=
 
@@ -11748,14 +11763,14 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:03 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:50 2026
 Module time:
-	user time   =       0.05 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.04 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       1.72 seconds =       0.03 minutes
-	system time =       0.07 seconds =       0.00 minutes
+	user time   =       1.67 seconds =       0.03 minutes
+	system time =       0.06 seconds =       0.00 minutes
 	total time  =          2 seconds =       0.03 minutes
     CHANGE_MIN 0.0: same blocks...........................................................PASSED
     CHANGE_MIN 0.0: same values...........................................................PASSED
@@ -11770,7 +11785,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:03 2026
+*** at Sat Dec 12 01:59:50 2026
 
    => Loading Basis Set <=
 
@@ -12362,14 +12377,14 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:03 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:50 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       1.78 seconds =       0.03 minutes
-	system time =       0.07 seconds =       0.00 minutes
+	user time   =       1.73 seconds =       0.03 minutes
+	system time =       0.06 seconds =       0.00 minutes
 	total time  =          2 seconds =       0.03 minutes
     CHANGE_MIN 10.0: same blocks..........................................................PASSED
     CHANGE_MIN 10.0: same values..........................................................PASSED
@@ -12384,7 +12399,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:03 2026
+*** at Sat Dec 12 01:59:50 2026
 
    => Loading Basis Set <=
 
@@ -12789,21 +12804,23 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:03 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:50 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       1.84 seconds =       0.03 minutes
-	system time =       0.07 seconds =       0.00 minutes
+	user time   =       1.79 seconds =       0.03 minutes
+	system time =       0.06 seconds =       0.00 minutes
 	total time  =          2 seconds =       0.03 minutes
-    STORE_STATES [-1] PRINT_STATES 1: stored states.......................................PASSED
-    STORE_STATES [-1] PRINT_STATES 1: every root energy...................................PASSED
-    STORE_STATES [-1] PRINT_STATES 1: leading state rows..................................PASSED
-    STORE_STATES [-1] PRINT_STATES 1: pairs among stored..................................PASSED
-    STORE_STATES [-1] PRINT_STATES 1: relaxed S0 blocks...................................PASSED
-    STORE_STATES [-1] PRINT_STATES 1: relaxed S0 values...................................PASSED
+    STORE_STATES [-1] REPORT_STATES 1: stored states......................................PASSED
+    STORE_STATES [-1] REPORT_STATES 1: every root energy..................................PASSED
+    STORE_STATES [-1] REPORT_STATES 1: SSR ROOT n TOTAL ENERGY of the stored roots........PASSED
+    STORE_STATES [-1] REPORT_STATES 1: leading state rows.................................PASSED
+    STORE_STATES [-1] REPORT_STATES 1: pairs among stored.................................PASSED
+    STORE_STATES [-1] REPORT_STATES 1: no root beyond the stored ones.....................PASSED
+    STORE_STATES [-1] REPORT_STATES 1: relaxed S0 blocks..................................PASSED
+    STORE_STATES [-1] REPORT_STATES 1: relaxed S0 values..................................PASSED
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
@@ -12815,7 +12832,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:03 2026
+*** at Sat Dec 12 01:59:50 2026
 
    => Loading Basis Set <=
 
@@ -13259,21 +13276,23 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:03 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:50 2026
 Module time:
-	user time   =       0.04 seconds =       0.00 minutes
+	user time   =       0.05 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       1.91 seconds =       0.03 minutes
+	user time   =       1.86 seconds =       0.03 minutes
 	system time =       0.07 seconds =       0.00 minutes
 	total time  =          2 seconds =       0.03 minutes
-    STORE_STATES [2] PRINT_STATES -1: stored states.......................................PASSED
-    STORE_STATES [2] PRINT_STATES -1: every root energy...................................PASSED
-    STORE_STATES [2] PRINT_STATES -1: leading state rows..................................PASSED
-    STORE_STATES [2] PRINT_STATES -1: pairs among stored..................................PASSED
-    STORE_STATES [2] PRINT_STATES -1: relaxed S0 blocks...................................PASSED
-    STORE_STATES [2] PRINT_STATES -1: relaxed S0 values...................................PASSED
+    STORE_STATES [2] REPORT_STATES -1: stored states......................................PASSED
+    STORE_STATES [2] REPORT_STATES -1: every root energy..................................PASSED
+    STORE_STATES [2] REPORT_STATES -1: SSR ROOT n TOTAL ENERGY of the stored roots........PASSED
+    STORE_STATES [2] REPORT_STATES -1: leading state rows.................................PASSED
+    STORE_STATES [2] REPORT_STATES -1: pairs among stored.................................PASSED
+    STORE_STATES [2] REPORT_STATES -1: no root beyond the stored ones.....................PASSED
+    STORE_STATES [2] REPORT_STATES -1: relaxed S0 blocks..................................PASSED
+    STORE_STATES [2] REPORT_STATES -1: relaxed S0 values..................................PASSED
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
@@ -13285,7 +13304,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:03 2026
+*** at Sat Dec 12 01:59:50 2026
 
    => Loading Basis Set <=
 
@@ -13659,20 +13678,22 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:03 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:50 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       1.97 seconds =       0.03 minutes
-	system time =       0.08 seconds =       0.00 minutes
+	user time   =       1.92 seconds =       0.03 minutes
+	system time =       0.07 seconds =       0.00 minutes
 	total time  =          2 seconds =       0.03 minutes
-    STORE_STATES [0] PRINT_STATES 0: stored states........................................PASSED
-    STORE_STATES [0] PRINT_STATES 0: every root energy....................................PASSED
-    STORE_STATES [0] PRINT_STATES 0: no state rows........................................PASSED
-    STORE_STATES [0] PRINT_STATES 0: relaxed S0 blocks....................................PASSED
-    STORE_STATES [0] PRINT_STATES 0: relaxed S0 values....................................PASSED
+    STORE_STATES [0] REPORT_STATES 0: stored states.......................................PASSED
+    STORE_STATES [0] REPORT_STATES 0: every root energy...................................PASSED
+    STORE_STATES [0] REPORT_STATES 0: SSR ROOT n TOTAL ENERGY of the stored roots.........PASSED
+    STORE_STATES [0] REPORT_STATES 0: no state rows.......................................PASSED
+    STORE_STATES [0] REPORT_STATES 0: no root beyond the stored ones......................PASSED
+    STORE_STATES [0] REPORT_STATES 0: relaxed S0 blocks...................................PASSED
+    STORE_STATES [0] REPORT_STATES 0: relaxed S0 values...................................PASSED
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
@@ -13684,7 +13705,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:03 2026
+*** at Sat Dec 12 01:59:50 2026
 
    => Loading Basis Set <=
 
@@ -14167,14 +14188,14 @@ Computation Completed
       Primary references of the REKS/SSR methods used in this run and, under Analysis, of the analysis
       methods whose tables were printed (ACS style).
 
-*** tstop() called on constlike at Fri Dec 11 20:20:03 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:50 2026
 Module time:
-	user time   =       0.04 seconds =       0.00 minutes
+	user time   =       0.05 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       2.03 seconds =       0.03 minutes
-	system time =       0.08 seconds =       0.00 minutes
+	user time   =       1.99 seconds =       0.03 minutes
+	system time =       0.07 seconds =       0.00 minutes
 	total time  =          2 seconds =       0.03 minutes
     report level 3: same energy...........................................................PASSED
     references block cites FCD and fragment CT descriptors................................PASSED
@@ -14189,7 +14210,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:03 2026
+*** at Sat Dec 12 01:59:50 2026
 
    => Loading Basis Set <=
 
@@ -14575,14 +14596,14 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:03 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:50 2026
 Module time:
-	user time   =       0.03 seconds =       0.00 minutes
+	user time   =       0.04 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       2.09 seconds =       0.03 minutes
-	system time =       0.08 seconds =       0.00 minutes
+	user time   =       2.05 seconds =       0.03 minutes
+	system time =       0.07 seconds =       0.00 minutes
 	total time  =          2 seconds =       0.03 minutes
     ghost fragment: no fragment descriptors or couplings..................................PASSED
     ghost fragment: exciton descriptors stored............................................PASSED
@@ -14597,7 +14618,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:03 2026
+*** at Sat Dec 12 01:59:50 2026
 
    => Loading Basis Set <=
 
@@ -15000,13 +15021,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:03 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:50 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       2.16 seconds =       0.04 minutes
+	user time   =       2.11 seconds =       0.04 minutes
 	system time =       0.08 seconds =       0.00 minutes
 	total time  =          2 seconds =       0.03 minutes
     EKT SA tol 1e-06: kept occupations....................................................PASSED
@@ -15023,7 +15044,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:03 2026
+*** at Sat Dec 12 01:59:50 2026
 
    => Loading Basis Set <=
 
@@ -15425,13 +15446,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:03 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:50 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       2.22 seconds =       0.04 minutes
+	user time   =       2.17 seconds =       0.04 minutes
 	system time =       0.08 seconds =       0.00 minutes
 	total time  =          2 seconds =       0.03 minutes
     EKT SA tol 0.6: kept occupations......................................................PASSED
@@ -15448,7 +15469,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:03 2026
+*** at Sat Dec 12 01:59:50 2026
 
    => Loading Basis Set <=
 
@@ -15929,15 +15950,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:03 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:51 2026
 Module time:
-	user time   =       0.04 seconds =       0.00 minutes
+	user time   =       0.06 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       2.28 seconds =       0.04 minutes
-	system time =       0.09 seconds =       0.00 minutes
-	total time  =          2 seconds =       0.03 minutes
+	user time   =       2.25 seconds =       0.04 minutes
+	system time =       0.08 seconds =       0.00 minutes
+	total time  =          3 seconds =       0.05 minutes
     EKT S0 tol 0.05: kept occupations above tol...........................................PASSED
     EKT S0 tol 0.05: sum rule.............................................................PASSED
     EKT S1 tol 0.05: kept occupations above tol...........................................PASSED
@@ -15955,7 +15976,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:03 2026
+*** at Sat Dec 12 01:59:51 2026
 
    => Loading Basis Set <=
 
@@ -16381,18 +16402,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:03 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:51 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       2.35 seconds =       0.04 minutes
-	system time =       0.09 seconds =       0.00 minutes
-	total time  =          2 seconds =       0.03 minutes
+	user time   =       2.31 seconds =       0.04 minutes
+	system time =       0.08 seconds =       0.00 minutes
+	total time  =          3 seconds =       0.05 minutes
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:03 2026
+*** at Sat Dec 12 01:59:51 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -16468,15 +16489,15 @@ Total time:
 
       Returned gradient of S1 (cassette 0).
 
-*** tstop() called on constlike at Fri Dec 11 20:20:03 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:51 2026
 Module time:
 	user time   =       0.00 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       2.35 seconds =       0.04 minutes
-	system time =       0.09 seconds =       0.00 minutes
-	total time  =          2 seconds =       0.03 minutes
+	user time   =       2.31 seconds =       0.04 minutes
+	system time =       0.08 seconds =       0.00 minutes
+	total time  =          3 seconds =       0.05 minutes
     CI topography gap None: dE = E(S1) - E(S0)............................................PASSED
   Threads set to 1 by Python driver.
 
@@ -16490,7 +16511,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:03 2026
+*** at Sat Dec 12 01:59:51 2026
 
    => Loading Basis Set <=
 
@@ -16916,18 +16937,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:03 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:51 2026
 Module time:
-	user time   =       0.05 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	user time   =       0.04 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       2.42 seconds =       0.04 minutes
+	user time   =       2.38 seconds =       0.04 minutes
 	system time =       0.09 seconds =       0.00 minutes
-	total time  =          2 seconds =       0.03 minutes
+	total time  =          3 seconds =       0.05 minutes
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:03 2026
+*** at Sat Dec 12 01:59:51 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -17008,7 +17029,7 @@ Total time:
       B                                  5.518050e-01    bifurcating (B < 1)
       ----------------------------------------------------------------------
       g = (G_B - G_A)/2,  h = (E_B - E_A) d_AB,  s = (G_A + G_B)/2;  A = S0, B = S1, G = state gradient.
-      g~, h~ = g, h rotated by phi to mutual orthogonality (SSR CI G, SSR CI H);  s_x, s_y = s along g~/|g~|, h~/|h~|.
+      g~, h~ = g, h rotated by phi to mutual orthogonality (BRANCHING PLANE G, H);  s_x, s_y = s along g~/|g~|, h~/|h~|.
       delta_gh = sqrt((|g~|^2 + |h~|^2)/2),  Delta_gh = (|g~|^2 - |h~|^2)/(|g~|^2 + |h~|^2),
       sigma = sqrt(s_x^2 + s_y^2)/delta_gh,  theta_s = atan2(|s_y|, |s_x|).
       P < 1 peaked, > 1 sloped;  B < 1 bifurcating, > 1 single path.
@@ -17023,19 +17044,19 @@ Total time:
 
       Returned gradient of S1 (cassette 0).
 
-*** tstop() called on constlike at Fri Dec 11 20:20:03 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:51 2026
 Module time:
 	user time   =       0.00 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       2.42 seconds =       0.04 minutes
+	user time   =       2.38 seconds =       0.04 minutes
 	system time =       0.09 seconds =       0.00 minutes
-	total time  =          2 seconds =       0.03 minutes
+	total time  =          3 seconds =       0.05 minutes
     CI topography gap 1.0: dE = E(S1) - E(S0).............................................PASSED
     REKS_CI_TOPOGRAPHY_GAP: same topography...............................................PASSED
 
-    Psi4 stopped on: Friday, 11 December 2026 08:20PM
-    Psi4 wall time for execution: 0:00:02.55
+    Psi4 stopped on: Saturday, 12 December 2026 01:59AM
+    Psi4 wall time for execution: 0:00:02.51
 
 *** Psi4 exiting successfully. Buy a developer a beer!

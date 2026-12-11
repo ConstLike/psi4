@@ -1,9 +1,9 @@
 
     -----------------------------------------------------------------------
           Psi4: An Open-Source Ab Initio Electronic Structure Package
-                               Psi4 1.12a1.dev712 
+                               Psi4 1.12a1.dev724 
 
-                         Git: Rev {kk/reks.v42} 3b36757 dirty
+                         Git: Rev {kk/reks.v42} b9bba3d 
 
 
     D. G. A. Smith, L. A. Burns, A. C. Simmonett, R. M. Parrish,
@@ -32,9 +32,9 @@
     -----------------------------------------------------------------------
 
 
-    Psi4 started on: Friday, 11 December 2026 08:19PM
+    Psi4 started on: Saturday, 12 December 2026 01:59AM
 
-    Process ID: 39803
+    Process ID: 78082
     Host:       constlike
     PSIDATADIR: /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4
     Memory:     500.0 MiB
@@ -107,11 +107,11 @@ psi4.set_options(dict(OPTS, **DECK))
 grad, wfn = psi4.gradient('hf', molecule=mol, environment=environment(mol, SITES), restart_file=seed("h4_bent"),
                           return_wfn=True)
 
-E = np.asarray(wfn.array_variable("SSR ENERGIES K=0").np).ravel()
-G = {r: (np.asarray(wfn.array_variable(f"SSR ROOT {r} GRADIENT CASSETTE 0").np),
-         np.asarray(wfn.array_variable(f"SSR ROOT {r} SITE GRADIENT SITES CASSETTE 0").np)) for r in (0, 1)}
-D01 = (np.asarray(wfn.array_variable("SSR NAC 0 1 CASSETTE 0").np),
-       np.asarray(wfn.array_variable("SSR NAC 0 1 SITE GRADIENT SITES CASSETTE 0").np))
+E = np.asarray(wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np).ravel()
+G = {r: (np.asarray(wfn.array_variable(f"SSR ROOT {r} (IN CASSETTE 0) TOTAL GRADIENT").np),
+         np.asarray(wfn.array_variable(f"SSR ROOT {r} (IN CASSETTE 0) SITE GRADIENT SITES").np)) for r in (0, 1)}
+D01 = (np.asarray(wfn.array_variable("SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) NONADIABATIC COUPLING").np),
+       np.asarray(wfn.array_variable("SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) SITE GRADIENT SITES").np))
 
 # References agree with Richardson FD from one hot seed (atoms h 5e-3, sites h 1e-2; energies for the
 # gradients, SI-state overlaps for the coupling): max |analytic - FD| on atoms / sites g S0 2.9e-11 / 2.2e-11,
@@ -155,7 +155,7 @@ compare_arrays(np.asarray(D01_REF[1]), sign * D01[1], 1.0e-8, "d01: environment 
 # X + s h e_i, s in (-2, -1, -1/2, 1/2, 1, 2), every run from the converged reference (one hot seed),
 # D(h) = [E(-2h) - 8 E(-h) + 8 E(h) - E(2h)] / 12h, Richardson FD = (16 D(h/2) - D(h)) / 15; h 5e-3 bohr on the
 # atoms, 1e-2 bohr on the sites. Coupling: d01(h) = [<S0(-h)|S1(+h)> - <S1(-h)|S0(+h)>] / 4h over the determinant
-# expansions of PPS1, OSS1, OSS2 at each point's FONs (signed FON atoms s_p sqrt(n_p), s = REKS ROOT SIGNS K=0),
+# expansions of PPS1, OSS1, OSS2 at each point's FONs (signed FON atoms s_p sqrt(n_p), s = SSR FON ROOT SIGNS),
 # state signs aligned to the reference by <S_I(ref)|S_I(point)> > 0, Richardson (4 d(h/2) - d(h)) / 3; the
 # expansions come from the ssr2 catalog generator.
 #
@@ -172,7 +172,7 @@ compare_arrays(np.asarray(D01_REF[1]), sign * D01[1], 1.0e-8, "d01: environment 
 #     psi4.set_options(OPTS)
 #     _, w = psi4.energy('hf', molecule=m, environment=environment(m, sites), restart_file="h4_env_state_ref.npy",
 #                        return_wfn=True)
-#     return np.asarray(w.array_variable("SSR ENERGIES K=0").np).ravel()[:2]
+#     return np.asarray(w.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np).ravel()[:2]
 #
 # def stencil(i, h):
 #     def at(d):
@@ -206,13 +206,13 @@ mol = psi4.geometry(H4, name="h4")
 psi4.set_options(dict(OPTS_RD, **DECK))
 _, wfn_rd = psi4.gradient('hf', molecule=mol, environment=environment(mol, SITES), restart_file="h4_bent.npy",
                           return_wfn=True)
-H_rd = np.asarray(wfn_rd.array_variable("SSR HAMILTONIAN K=0").np)
+H_rd = np.asarray(wfn_rd.array_variable("SSR CONFIGURATION HAMILTONIAN (IN CASSETTE 0)").np)
 n_rd = H_rd.shape[0]
 S_rd = np.zeros((n_rd, n_rd))
-sp = np.asarray(wfn_rd.array_variable("SSR OVERLAP SPARSE K=0").np)
+sp = np.asarray(wfn_rd.array_variable("SSR CONFIGURATION OVERLAP SPARSE (IN CASSETTE 0)").np)
 S_rd.flat[sp[:, 0].astype(int)] = sp[:, 1]
-a_rd = np.asarray(wfn_rd.array_variable("SSR COEFFICIENTS K=0").np).reshape(-1, n_rd)
-E_rd = np.asarray(wfn_rd.array_variable("SSR ENERGIES K=0").np).ravel()
+a_rd = np.asarray(wfn_rd.array_variable("SSR CONFIGURATION COEFFICIENTS (IN CASSETTE 0)").np).reshape(-1, n_rd)
+E_rd = np.asarray(wfn_rd.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np).ravel()
 r_P = H_rd @ a_rd[1] - E_rd[1] * S_rd @ a_rd[1]
 s_rd = np.linalg.eigvalsh(S_rd)
 rank_rd = int((s_rd > 1e-10 * s_rd.max()).sum())
@@ -235,8 +235,8 @@ G_RD_REF = {  #TEST
 
 def check_site_gradients(w, refs, label, translational=True):
     for r in (0, 1):
-        g_at = np.asarray(w.array_variable(f"SSR ROOT {r} GRADIENT CASSETTE 0").np)
-        g_st = np.asarray(w.array_variable(f"SSR ROOT {r} SITE GRADIENT SITES CASSETTE 0").np)
+        g_at = np.asarray(w.array_variable(f"SSR ROOT {r} (IN CASSETTE 0) TOTAL GRADIENT").np)
+        g_st = np.asarray(w.array_variable(f"SSR ROOT {r} (IN CASSETTE 0) SITE GRADIENT SITES").np)
         compare_arrays(np.asarray(refs[r][0]), g_at, 1.0e-8, f"{label}: S{r} gradient, QM atoms")  #TEST
         compare_arrays(np.asarray(refs[r][1]), g_st, 1.0e-8, f"{label}: S{r} gradient, sites")  #TEST
         if translational:
@@ -301,7 +301,7 @@ G_C2H4_REF = {  #TEST
          [0.000019511804, -0.000003752735, -0.000026904557], [-0.000001268767, -0.000001119726, 0.000007197824]]),  #TEST
 }  #TEST
 compare_integers(1, int(tuple(wfn_dft.followed_state()) == (0, 1)), "BHHLYP C2H4: followed state S1")  #TEST
-E_dft = np.asarray(wfn_dft.array_variable("SSR ENERGIES K=0").np).ravel()
+E_dft = np.asarray(wfn_dft.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np).ravel()
 compare_arrays(np.asarray(E_C2H4_REF), E_dft[:2], 1.0e-8, "BHHLYP C2H4: E(S0), E(S1) polarized by S1")  #TEST
 check_site_gradients(wfn_dft, G_C2H4_REF, "BHHLYP C2H4", translational=False)
 
@@ -317,7 +317,7 @@ check_site_gradients(wfn_dft, G_C2H4_REF, "BHHLYP C2H4", translational=False)
 #     psi4.set_options(OPTS_C2H4)
 #     _, w = psi4.energy('bhhlyp', molecule=m, environment=environment(m, sites),
 #                        restart_file="c2h4_env_ref.npy", return_wfn=True)
-#     return np.asarray(w.array_variable("SSR ENERGIES K=0").np).ravel()[:2]
+#     return np.asarray(w.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np).ravel()[:2]
 #
 # for i in range(X0.size + SITES_C2H4.size):
 #     def at(d):
@@ -352,7 +352,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:57 2026
+*** at Sat Dec 12 01:59:40 2026
 
    => Loading Basis Set <=
 
@@ -563,7 +563,7 @@ gradient() will perform analytic gradient computation.
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h4.39803.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4.78082.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -1092,18 +1092,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:57 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:40 2026
 Module time:
-	user time   =       0.08 seconds =       0.00 minutes
+	user time   =       0.07 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.08 seconds =       0.00 minutes
+	user time   =       0.07 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:57 2026
+*** at Sat Dec 12 01:59:40 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -1187,13 +1187,13 @@ Total time:
 
       Returned gradient of S1 (cassette 0).
 
-*** tstop() called on constlike at Fri Dec 11 20:19:57 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:40 2026
 Module time:
 	user time   =       0.00 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.09 seconds =       0.00 minutes
+	user time   =       0.07 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
     followed state: S1 of cassette 0......................................................PASSED
@@ -1230,7 +1230,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:57 2026
+*** at Sat Dec 12 01:59:41 2026
 
    => Loading Basis Set <=
 
@@ -1456,7 +1456,7 @@ gradient() will perform analytic gradient computation.
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h4.39803.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4.78082.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -2072,18 +2072,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:57 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:41 2026
 Module time:
 	user time   =       0.08 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.20 seconds =       0.00 minutes
+	user time   =       0.18 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:57 2026
+*** at Sat Dec 12 01:59:41 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -2446,15 +2446,15 @@ Total time:
       Primary references of the REKS/SSR methods used in this run and, under Analysis, of the analysis
       methods whose tables were printed (ACS style).
 
-*** tstop() called on constlike at Fri Dec 11 20:19:57 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:41 2026
 Module time:
 	user time   =       0.00 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.20 seconds =       0.00 minutes
+	user time   =       0.18 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
     rank-deficient cassette: rank 16 of 18................................................PASSED
     rank-deficient cassette: r_P = H c_P - E_P S c_P != 0.................................PASSED
     rank-deficient cassette: S0 gradient, QM atoms........................................PASSED
@@ -2485,7 +2485,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:57 2026
+*** at Sat Dec 12 01:59:41 2026
 
    => Loading Basis Set <=
 
@@ -2758,7 +2758,7 @@ gradient() will perform analytic gradient computation.
     atoms 1-2 entry C          line   111 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
     atoms 3-6 entry H          line    44 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
 
-  Reading orbitals from file /tmp/output.c2h4.39803.180.npy, following orbitals to the new
+  Reading orbitals from file /tmp/output.c2h4.78082.180.npy, following orbitals to the new
   geometry (diabatic transport: fixed MO coefficients + block Lowdin).
 
   ==> Integral Setup <==
@@ -3198,7 +3198,7 @@ gradient() will perform analytic gradient computation.
         10     2.211e-07     4.273e-07        3       0.17
         11     4.698e-08     8.419e-08        3       0.18
         12     8.273e-09     1.465e-08        3       0.20
-        13     8.323e-10     1.507e-09        3       0.22
+        13     8.323e-10     1.507e-09        3       0.21
         14     8.343e-11     1.602e-10        1       0.23
         15     1.496e-11     1.496e-11        0       0.24
       ----------------------------------------------------
@@ -3224,18 +3224,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:02 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:45 2026
 Module time:
-	user time   =       4.22 seconds =       0.07 minutes
-	system time =       0.05 seconds =       0.00 minutes
-	total time  =          5 seconds =       0.08 minutes
+	user time   =       4.12 seconds =       0.07 minutes
+	system time =       0.04 seconds =       0.00 minutes
+	total time  =          4 seconds =       0.07 minutes
 Total time:
-	user time   =       4.46 seconds =       0.07 minutes
-	system time =       0.06 seconds =       0.00 minutes
+	user time   =       4.33 seconds =       0.07 minutes
+	system time =       0.05 seconds =       0.00 minutes
 	total time  =          5 seconds =       0.08 minutes
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:02 2026
+*** at Sat Dec 12 01:59:45 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -3256,7 +3256,7 @@ Total time:
     wK tasked:                  No
     OpenMP threads:              1
     Integrals threads:           1
-    Memory [MiB]:              358
+    Memory [MiB]:              356
     Schwarz Cutoff:          1E-12
     Fitting Condition:       1E-10
 
@@ -3340,13 +3340,13 @@ Total time:
 
       Returned gradient of S1 (cassette 0).
 
-*** tstop() called on constlike at Fri Dec 11 20:20:02 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:45 2026
 Module time:
-	user time   =       0.09 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	user time   =       0.10 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       4.55 seconds =       0.08 minutes
+	user time   =       4.43 seconds =       0.07 minutes
 	system time =       0.06 seconds =       0.00 minutes
 	total time  =          5 seconds =       0.08 minutes
 
@@ -3359,7 +3359,7 @@ Total time:
     BHHLYP C2H4: S1 gradient, QM atoms....................................................PASSED
     BHHLYP C2H4: S1 gradient, sites.......................................................PASSED
 
-    Psi4 stopped on: Friday, 11 December 2026 08:20PM
-    Psi4 wall time for execution: 0:00:04.68
+    Psi4 stopped on: Saturday, 12 December 2026 01:59AM
+    Psi4 wall time for execution: 0:00:04.53
 
 *** Psi4 exiting successfully. Buy a developer a beer!

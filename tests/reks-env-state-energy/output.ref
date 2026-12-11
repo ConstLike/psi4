@@ -1,9 +1,9 @@
 
     -----------------------------------------------------------------------
           Psi4: An Open-Source Ab Initio Electronic Structure Package
-                               Psi4 1.12a1.dev712 
+                               Psi4 1.12a1.dev724 
 
-                         Git: Rev {kk/reks.v42} 3b36757 dirty
+                         Git: Rev {kk/reks.v42} b9bba3d 
 
 
     D. G. A. Smith, L. A. Burns, A. C. Simmonett, R. M. Parrish,
@@ -32,9 +32,9 @@
     -----------------------------------------------------------------------
 
 
-    Psi4 started on: Friday, 11 December 2026 08:20PM
+    Psi4 started on: Saturday, 12 December 2026 01:59AM
 
-    Process ID: 39912
+    Process ID: 78232
     Host:       constlike
     PSIDATADIR: /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4
     Memory:     500.0 MiB
@@ -109,8 +109,7 @@ ONSAGER = [{'name': "ONSAGER", 'potential': onsager, 'kernel': onsager_kernel}]
 
 
 def singlet_roots(wfn):
-    name = next(n for n in wfn.array_variables() if n.endswith("SSR ENERGIES K=0"))
-    return np.asarray(wfn.array_variable(name).np).ravel()
+    return np.asarray(wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np).ravel()
 
 
 def run(opts, env, restart):
@@ -164,7 +163,7 @@ compare_arrays([0, 0, 9, 1, 1], meta[1:], 12, "published polarizer: 2S, cassette
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_bent.npy> to </tmp/output.h4.39912.180.npy> for internal processing
+ Copying restart file <h4_bent.npy> to </tmp/output.h4.78232.180.npy> for internal processing
   PE does not make use of molecular symmetry: further calculations in C1 point group.
   PE geometry must align with POTFILE keyword: resetting coordinates with fixed origin and orientation.
    => Libint2 <=
@@ -175,7 +174,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:55 2026
 
    => Loading Basis Set <=
 
@@ -374,7 +373,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h4.39912.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4.78232.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -877,7 +876,7 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:07 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:55 2026
 Module time:
 	user time   =       0.11 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
@@ -891,7 +890,7 @@ Total time:
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_state_final.npy> to </tmp/output.h4.39912.180.npy> for internal processing
+ Copying restart file <h4_state_final.npy> to </tmp/output.h4.78232.180.npy> for internal processing
   PE does not make use of molecular symmetry: further calculations in C1 point group.
   PE geometry must align with POTFILE keyword: resetting coordinates with fixed origin and orientation.
    => Libint2 <=
@@ -902,7 +901,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:55 2026
 
    => Loading Basis Set <=
 
@@ -1101,7 +1100,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h4.39912.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4.78232.180.npy, no projection.
 
   REKS READ: SI-state polarizer transported (active density, SI vector)
   ==> Integral Setup <==
@@ -1411,20 +1410,20 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:08 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:55 2026
 Module time:
 	user time   =       0.02 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.16 seconds =       0.00 minutes
+	user time   =       0.15 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
     direct: E(S1) = E^F(S1) + |F|^2/(2g) at F = g mu_u....................................PASSED
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_bent.npy> to </tmp/output.h4.39912.180.npy> for internal processing
+ Copying restart file <h4_bent.npy> to </tmp/output.h4.78232.180.npy> for internal processing
   PE does not make use of molecular symmetry: further calculations in C1 point group.
   PE geometry must align with POTFILE keyword: resetting coordinates with fixed origin and orientation.
    => Libint2 <=
@@ -1435,7 +1434,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:55 2026
 
    => Loading Basis Set <=
 
@@ -1634,7 +1633,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h4.39912.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4.78232.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -2238,21 +2237,21 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:08 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:55 2026
 Module time:
 	user time   =       0.09 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.27 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	user time   =       0.26 seconds =       0.00 minutes
+	system time =       0.02 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
     davidson: followed state S1...........................................................PASSED
     davidson: E(S1) in the Onsager field polarized by S1 = static-field oracle............PASSED
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_state_final.npy> to </tmp/output.h4.39912.180.npy> for internal processing
+ Copying restart file <h4_state_final.npy> to </tmp/output.h4.78232.180.npy> for internal processing
   PE does not make use of molecular symmetry: further calculations in C1 point group.
   PE geometry must align with POTFILE keyword: resetting coordinates with fixed origin and orientation.
    => Libint2 <=
@@ -2263,7 +2262,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:55 2026
 
    => Loading Basis Set <=
 
@@ -2462,7 +2461,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h4.39912.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4.78232.180.npy, no projection.
 
   REKS READ: SI-state polarizer transported (active density, SI vector)
   ==> Integral Setup <==
@@ -2794,21 +2793,21 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:08 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:55 2026
 Module time:
-	user time   =       0.03 seconds =       0.00 minutes
+	user time   =       0.02 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.32 seconds =       0.01 minutes
+	user time   =       0.30 seconds =       0.00 minutes
 	system time =       0.02 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
     davidson: E(S1) = E^F(S1) + |F|^2/(2g) at F = g mu_u..................................PASSED
     Davidson = direct: SI energies of the singlet cassette................................PASSED
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_state_final.npy> to </tmp/output.h4.39912.180.npy> for internal processing
+ Copying restart file <h4_state_final.npy> to </tmp/output.h4.78232.180.npy> for internal processing
   PE does not make use of molecular symmetry: further calculations in C1 point group.
   PE geometry must align with POTFILE keyword: resetting coordinates with fixed origin and orientation.
    => Libint2 <=
@@ -2819,7 +2818,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:08 2026
+*** at Sat Dec 12 01:59:55 2026
 
    => Loading Basis Set <=
 
@@ -3018,7 +3017,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h4.39912.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4.78232.180.npy, no projection.
 
   REKS READ: SI-state polarizer transported (active density, SI vector)
   ==> Integral Setup <==
@@ -3343,22 +3342,22 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:08 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:55 2026
 Module time:
 	user time   =       0.02 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.36 seconds =       0.01 minutes
+	user time   =       0.34 seconds =       0.01 minutes
 	system time =       0.02 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
     hot start: E(S1) = static-field oracle................................................PASSED
     hot start: input root S1..............................................................PASSED
     hot start: current energy index S1....................................................PASSED
     hot start: converged polarizer in at most 3 macro iterations..........................PASSED
     published polarizer: 2S, cassette, n_SI, input root, index............................PASSED
 
-    Psi4 stopped on: Friday, 11 December 2026 08:20PM
-    Psi4 wall time for execution: 0:00:00.40
+    Psi4 stopped on: Saturday, 12 December 2026 01:59AM
+    Psi4 wall time for execution: 0:00:00.39
 
 *** Psi4 exiting successfully. Buy a developer a beer!

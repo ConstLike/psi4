@@ -1,9 +1,9 @@
 
     -----------------------------------------------------------------------
           Psi4: An Open-Source Ab Initio Electronic Structure Package
-                               Psi4 1.12a1.dev712 
+                               Psi4 1.12a1.dev724 
 
-                         Git: Rev {kk/reks.v42} 3b36757 dirty
+                         Git: Rev {kk/reks.v42} b9bba3d 
 
 
     D. G. A. Smith, L. A. Burns, A. C. Simmonett, R. M. Parrish,
@@ -32,9 +32,9 @@
     -----------------------------------------------------------------------
 
 
-    Psi4 started on: Friday, 11 December 2026 08:19PM
+    Psi4 started on: Saturday, 12 December 2026 01:59AM
 
-    Process ID: 39764
+    Process ID: 78076
     Host:       constlike
     PSIDATADIR: /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4
     Memory:     500.0 MiB
@@ -110,19 +110,19 @@ def case_hf_h4_44_ff_dipole():
     make_mol()
     psi4.set_options(dict(OPTS, si_reks_property_for=[["S0..1"]]))
     _, wfn = psi4.energy("hf", return_wfn=True)
-    mu_relax = {I: np.asarray(wfn.array_variable(f"SSR ROOT {I} RELAXED DIPOLE CASSETTE 0")).ravel()
+    mu_relax = {I: np.asarray(wfn.array_variable(f"SSR ROOT {I} (IN CASSETTE 0) RELAXED DIPOLE")).ravel()
                 for I in ROOTS}
-    mu_unrelaxed = np.asarray(wfn.array_variable("SSR PERMANENT DIPOLES K=0"))
-    E_zero = np.asarray(wfn.array_variable("SSR ENERGIES")).ravel()[:2]
+    mu_unrelaxed = np.array([wfn.variable(f"SSR ROOT {I} (IN CASSETTE 0) DIPOLE") for I in ROOTS])
+    E_zero = np.asarray(wfn.array_variable("SSR TOTAL ENERGIES")).ravel()[:2]
 
     def si_energies(F):
-        """SSR ENERGIES under the dipole perturbation +F.mu along z."""
+        """SSR TOTAL ENERGIES under the dipole perturbation +F.mu along z."""
         psi4.core.clean()
         psi4.core.clean_options()
         make_mol()
         psi4.set_options(dict(OPTS, perturb_h=True, perturb_with="DIPOLE", perturb_dipole=[0.0, 0.0, F]))
         _, w = psi4.energy("hf", return_wfn=True)
-        return np.asarray(w.array_variable("SSR ENERGIES")).ravel()[:2]
+        return np.asarray(w.array_variable("SSR TOTAL ENERGIES")).ravel()[:2]
 
     # D(F) = mu + beta F^2 / 6 + O(F^4); mu = (4 D(F) - D(2F)) / 3.
     diff = {}
@@ -153,7 +153,7 @@ def case_hf_h4_44_ff_dipole():
         compare_values(1.0, relaxed_differs, 12, f"S{I} relaxed dipole differs from the unrelaxed one ({relaxation:.2e})")  #TEST
 
     FOLLOWED = 1
-    followed_dipole = f"SSR ROOT {FOLLOWED} RELAXED DIPOLE CASSETTE 0"
+    followed_dipole = f"SSR ROOT {FOLLOWED} (IN CASSETTE 0) RELAXED DIPOLE"
 
     def fresh_run(**extra):
         psi4.core.clean()
@@ -234,11 +234,11 @@ def case_h4_44_heisenberg():
     e, wfn = psi4.energy("bhhlyp", return_wfn=True)
 
     # Cassette K = sector index.
-    E_S = np.asarray(wfn.array_variable("SSR ENERGIES K=0")).ravel()
-    E_T = np.asarray(wfn.array_variable("REKS SECTOR 1 SSR ENERGIES K=1")).ravel()
-    E_Q = np.asarray(wfn.array_variable("REKS SECTOR 2 SSR ENERGIES K=2")).ravel()
-    J = np.asarray(wfn.array_variable("REKS HEISENBERG J")).ravel()
-    spins = np.asarray(wfn.array_variable("REKS HEISENBERG J SPINS"))
+    E_S = np.asarray(wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)")).ravel()
+    E_T = np.asarray(wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 1)")).ravel()
+    E_Q = np.asarray(wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 2)")).ravel()
+    J = np.asarray(wfn.array_variable("SSR HEISENBERG J")).ravel()
+    spins = np.asarray(wfn.array_variable("SSR HEISENBERG J SPIN SECTORS"))
 
     J_ST = (E_S[0] - E_T[0]) / 2.0
     J_TQ = (E_T[0] - E_Q[0]) / 4.0
@@ -249,7 +249,7 @@ def case_h4_44_heisenberg():
     compare_values(J_ST, J[0], 1.0e-12, "J_ST = (E_S0 - E_T1) / 2")  #TEST
     compare_values(J_TQ, J[1], 1.0e-12, "J_TQ = (E_T1 - E_Q1) / 4")  #TEST
     compare_values(0.0, float(np.abs(spins - np.array([[0.0, 2.0], [2.0, 4.0]])).max()), 1.0e-15,  #TEST
-                   "REKS HEISENBERG J SPINS = [[0, 2], [2, 4]]")  #TEST
+                   "SSR HEISENBERG J SPIN SECTORS = [[0, 2], [2, 4]]")  #TEST
     compare_values(1.0, float(J_ST < 0.0 and J_TQ < 0.0), 12, "antiferromagnetic chain: J < 0")  #TEST
 
 
@@ -268,7 +268,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:52 2026
+*** at Sat Dec 12 01:59:40 2026
 
    => Loading Basis Set <=
 
@@ -919,13 +919,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:52 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:40 2026
 Module time:
-	user time   =       0.06 seconds =       0.00 minutes
+	user time   =       0.05 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.06 seconds =       0.00 minutes
+	user time   =       0.05 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 
@@ -938,7 +938,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:52 2026
+*** at Sat Dec 12 01:59:40 2026
 
    => Loading Basis Set <=
 
@@ -1508,13 +1508,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:52 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:40 2026
 Module time:
 	user time   =       0.06 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.14 seconds =       0.00 minutes
+	user time   =       0.13 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 
@@ -1527,7 +1527,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:52 2026
+*** at Sat Dec 12 01:59:40 2026
 
    => Loading Basis Set <=
 
@@ -2097,13 +2097,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:52 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:40 2026
 Module time:
-	user time   =       0.06 seconds =       0.00 minutes
+	user time   =       0.05 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.22 seconds =       0.00 minutes
+	user time   =       0.20 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
     SI roots follow under F = 2.5e-04 (max shift 5.61e-04)................................PASSED
@@ -2117,7 +2117,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:52 2026
+*** at Sat Dec 12 01:59:40 2026
 
    => Loading Basis Set <=
 
@@ -2687,15 +2687,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:53 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:40 2026
 Module time:
-	user time   =       0.06 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	user time   =       0.05 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.30 seconds =       0.01 minutes
-	system time =       0.02 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	user time   =       0.28 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
 
 Scratch directory: /tmp/
    => Libint2 <=
@@ -2706,7 +2706,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:53 2026
+*** at Sat Dec 12 01:59:40 2026
 
    => Loading Basis Set <=
 
@@ -3275,15 +3275,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:53 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:40 2026
 Module time:
 	user time   =       0.06 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.39 seconds =       0.01 minutes
+	user time   =       0.37 seconds =       0.01 minutes
 	system time =       0.02 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
     SI roots follow under F = 5.0e-04 (max shift 1.16e-03)................................PASSED
 
   Relaxed SI dipoles (a.u.) vs finite field, H4 chain SI-REKS(4,4)
@@ -3309,7 +3309,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:53 2026
+*** at Sat Dec 12 01:59:40 2026
 
    => Loading Basis Set <=
 
@@ -3968,18 +3968,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:53 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:40 2026
 Module time:
-	user time   =       0.06 seconds =       0.00 minutes
+	user time   =       0.05 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.47 seconds =       0.01 minutes
+	user time   =       0.44 seconds =       0.01 minutes
 	system time =       0.02 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:53 2026
+*** at Sat Dec 12 01:59:40 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -4026,15 +4026,15 @@ Total time:
 
       Returned gradient of S1 (cassette 0).
 
-*** tstop() called on constlike at Fri Dec 11 20:19:53 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:40 2026
 Module time:
-	user time   =       0.00 seconds =       0.00 minutes
+	user time   =       0.01 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.47 seconds =       0.01 minutes
+	user time   =       0.45 seconds =       0.01 minutes
 	system time =       0.02 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
     gradient(): wfn CURRENT DIPOLE == followed relaxed dipole.............................PASSED
     gradient(): core CURRENT DIPOLE == followed relaxed dipole............................PASSED
     gradient() relaxed dipole == energy() relaxed dipole..................................PASSED
@@ -4049,7 +4049,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:53 2026
+*** at Sat Dec 12 01:59:40 2026
 
    => Loading Basis Set <=
 
@@ -4662,18 +4662,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:53 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:40 2026
 Module time:
 	user time   =       0.05 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.55 seconds =       0.01 minutes
-	system time =       0.03 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	user time   =       0.52 seconds =       0.01 minutes
+	system time =       0.02 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:53 2026
+*** at Sat Dec 12 01:59:40 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -4720,15 +4720,15 @@ Total time:
 
       Returned gradient of S1 (cassette 0).
 
-*** tstop() called on constlike at Fri Dec 11 20:19:53 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:40 2026
 Module time:
-	user time   =       0.01 seconds =       0.00 minutes
+	user time   =       0.00 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.56 seconds =       0.01 minutes
-	system time =       0.03 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	user time   =       0.52 seconds =       0.01 minutes
+	system time =       0.02 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
     gradient() without property request: no relaxed dipole................................PASSED
     gradient() without property request: CURRENT DIPOLE absent............................PASSED
 
@@ -4741,7 +4741,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:53 2026
+*** at Sat Dec 12 01:59:40 2026
 
    => Loading Basis Set <=
 
@@ -5318,15 +5318,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:53 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:40 2026
 Module time:
-	user time   =       0.05 seconds =       0.00 minutes
+	user time   =       0.06 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.63 seconds =       0.01 minutes
-	system time =       0.03 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	user time   =       0.60 seconds =       0.01 minutes
+	system time =       0.02 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
     energy() selector: no relaxed dipole published........................................PASSED
     energy() selector: CURRENT DIPOLE absent on wfn and core..............................PASSED
 
@@ -5339,7 +5339,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:53 2026
+*** at Sat Dec 12 01:59:40 2026
 
    => Loading Basis Set <=
 
@@ -5908,13 +5908,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:53 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:41 2026
 Module time:
 	user time   =       0.05 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       0.71 seconds =       0.01 minutes
+	user time   =       0.67 seconds =       0.01 minutes
 	system time =       0.03 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
     SA: CURRENT DIPOLE absent on wfn and core.............................................PASSED
@@ -5931,7 +5931,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:19:53 2026
+*** at Sat Dec 12 01:59:41 2026
 
    => Loading Basis Set <=
 
@@ -6523,23 +6523,23 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:19:57 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:44 2026
 Module time:
-	user time   =       3.52 seconds =       0.06 minutes
-	system time =       0.03 seconds =       0.00 minutes
-	total time  =          4 seconds =       0.07 minutes
+	user time   =       3.40 seconds =       0.06 minutes
+	system time =       0.01 seconds =       0.00 minutes
+	total time  =          3 seconds =       0.05 minutes
 Total time:
-	user time   =       4.25 seconds =       0.07 minutes
-	system time =       0.06 seconds =       0.00 minutes
-	total time  =          5 seconds =       0.08 minutes
+	user time   =       4.09 seconds =       0.07 minutes
+	system time =       0.04 seconds =       0.00 minutes
+	total time  =          4 seconds =       0.07 minutes
     E_S0, E_T1, E_Q1......................................................................PASSED
     two neighbouring spin pairs...........................................................PASSED
     J_ST = (E_S0 - E_T1) / 2..............................................................PASSED
     J_TQ = (E_T1 - E_Q1) / 4..............................................................PASSED
-    REKS HEISENBERG J SPINS = [[0, 2], [2, 4]]............................................PASSED
+    SSR HEISENBERG J SPIN SECTORS = [[0, 2], [2, 4]]......................................PASSED
     antiferromagnetic chain: J < 0........................................................PASSED
 
-    Psi4 stopped on: Friday, 11 December 2026 08:19PM
-    Psi4 wall time for execution: 0:00:04.35
+    Psi4 stopped on: Saturday, 12 December 2026 01:59AM
+    Psi4 wall time for execution: 0:00:04.16
 
 *** Psi4 exiting successfully. Buy a developer a beer!

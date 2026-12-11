@@ -1,9 +1,9 @@
 
     -----------------------------------------------------------------------
           Psi4: An Open-Source Ab Initio Electronic Structure Package
-                               Psi4 1.12a1.dev712 
+                               Psi4 1.12a1.dev724 
 
-                         Git: Rev {kk/reks.v42} 3b36757 dirty
+                         Git: Rev {kk/reks.v42} b9bba3d 
 
 
     D. G. A. Smith, L. A. Burns, A. C. Simmonett, R. M. Parrish,
@@ -32,9 +32,9 @@
     -----------------------------------------------------------------------
 
 
-    Psi4 started on: Friday, 11 December 2026 08:20PM
+    Psi4 started on: Saturday, 12 December 2026 01:59AM
 
-    Process ID: 39890
+    Process ID: 78208
     Host:       constlike
     PSIDATADIR: /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4
     Memory:     500.0 MiB
@@ -50,7 +50,7 @@
   ==> Input File <==
 
 --------------------------------------------------------------------------
-#! REKS(4,4)/6-31G HF on an asymmetric H4 chain (c1): SI_REKS_DH inter-geminal dressing on every sector of the reks44_2spin shelf -- dressed SI energies, 2S = 4 and SA unchanged by dH, hermitian SSR DRESSING, the refusal of an SA ensemble without PPS1, and dressed S0 / S1 / T1 gradients, relaxed dipoles and S0-S1 NAC; BHHLYP/DF dressed S0 / S1 gradients, relaxed dipoles and NAC on an asymmetric stretched C2H4 (4,4).
+#! REKS(4,4)/6-31G HF on an asymmetric H4 chain (c1): SI_REKS_DH inter-geminal dressing on every sector of the reks44_2spin shelf -- dressed SI energies, 2S = 4 and SA unchanged by dH, hermitian SSR CONFIGURATION DRESSING, the refusal of an SA ensemble without PPS1, and dressed S0 / S1 / T1 gradients, relaxed dipoles and S0-S1 NAC; BHHLYP/DF dressed S0 / S1 gradients, relaxed dipoles and NAC on an asymmetric stretched C2H4 (4,4).
 
 import json
 
@@ -119,7 +119,7 @@ def reks(options, fn=energy):
                  "reks_use_trah": False, "reks_gvb_diis": True, "reks_report_level": 3,
                  "sa_reks_configs": ["PPS1", "OSS1", "OSS2"], "sa_reks_extra": [[1, 1, 1, 1, 0, 0, 0, 0]],
                  "si_reks_2spin": SPINS, "si_reks_configs": [[["full"]] for _ in SPINS],
-                 "si_reks_analysis": [], "si_reks_print_states": 0, **options})
+                 "si_reks_analysis": [], "si_reks_report_states": 0, **options})
     return fn("hf", restart_file=SEED, return_wfn=True)[1]
 
 
@@ -127,14 +127,10 @@ def arr(wfn, name):
     return np.asarray(wfn.array_variable(name).np)
 
 
-def sector(k):
-    return "" if k == 0 else f"REKS SECTOR {k} "
-
-
 off = reks({"si_reks_dh": False})
 on = reks({"si_reks_dh": True})
-E_on = [arr(on, f"{sector(k)}SSR ENERGIES K={k}").ravel() for k in range(len(SPINS))]
-E_off = [arr(off, f"{sector(k)}SSR ENERGIES K={k}").ravel() for k in range(len(SPINS))]
+E_on = [arr(on, f"SSR TOTAL ENERGIES (IN CASSETTE {k})").ravel() for k in range(len(SPINS))]
+E_off = [arr(off, f"SSR TOTAL ENERGIES (IN CASSETTE {k})").ravel() for k in range(len(SPINS))]
 
 # Dressed SI energies, H_SI + dH with dH = W G W^T.
 for k, key in enumerate(ref):
@@ -143,16 +139,16 @@ for k, key in enumerate(ref):
 # dH does not enter the SA target; 2S = 4 has no Q coupling (W = 0).
 compare_integers(1, int(on.variable("SCF TOTAL ENERGY") == off.variable("SCF TOTAL ENERGY")),  #TEST
                  "E_SA: dH on == off bit-equal")  #TEST
-compare_integers(1, int(np.array_equal(arr(on, "REKS FON"), arr(off, "REKS FON"))),  #TEST
+compare_integers(1, int(np.array_equal(arr(on, "SA-REKS FON"), arr(off, "SA-REKS FON"))),  #TEST
                  "SA FONs: dH on == off bit-equal")  #TEST
 compare_values(E_off[2], E_on[2], 1.0e-12, "2S=4: dH on == off")  #TEST
 for k in (0, 1):
     compare_integers(1, int(np.abs(E_on[k] - E_off[k]).max() > 1.0e-5), f"2S={SPINS[k]}: dH shifts the levels")  #TEST
 
-# SSR DRESSING of every sector is hermitian.
+# SSR CONFIGURATION DRESSING of every sector is hermitian.
 for k in range(len(SPINS)):
-    D = arr(on, f"{sector(k)}SSR DRESSING K={k}")
-    compare_values(0.0, float(np.abs(D - D.T).max()), 1.0e-14, f"2S={SPINS[k]}: SSR DRESSING hermitian")  #TEST
+    D = arr(on, f"SSR CONFIGURATION DRESSING (IN CASSETTE {k})")
+    compare_values(0.0, float(np.abs(D - D.T).max()), 1.0e-14, f"2S={SPINS[k]}: SSR CONFIGURATION DRESSING hermitian")  #TEST
 
 # E0 = E_PPS of the scheme-0 PPS: an SA ensemble without PPS1 is refused before the SCF.
 try:
@@ -195,11 +191,11 @@ mu_ref = {                                                                      
 grad =reks({"si_reks_dh": True, "reks_cpreks_conv": 1.0e-10, "si_reks_grad": [[0, 1], [0], []],
              "si_reks_nac": [[[0, 1]], [], []], "si_reks_property_for": [[0, 1], [0], []]}, fn=gradient)
 for label, (k, root) in {"S0": (0, 0), "S1": (0, 1), "T1": (1, 0)}.items():
-    g = arr(grad, f"SSR ROOT {root} GRADIENT CASSETTE {k}").ravel()
+    g = arr(grad, f"SSR ROOT {root} (IN CASSETTE {k}) TOTAL GRADIENT").ravel()
     compare_values(g_ref[label], g, 1.0e-9, f"dressed {label} gradient")  #TEST
-    mu = arr(grad, f"SSR ROOT {root} RELAXED DIPOLE CASSETTE {k}").ravel()
+    mu = arr(grad, f"SSR ROOT {root} (IN CASSETTE {k}) RELAXED DIPOLE").ravel()
     compare_values(mu_ref[label], mu, 1.0e-9, f"dressed {label} relaxed dipole")  #TEST
-d01 = arr(grad, "SSR NAC 0 1 CASSETTE 0").ravel()
+d01 = arr(grad, "SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) NONADIABATIC COUPLING").ravel()
 d01 = d01 * np.sign(d01 @ np.array(nac_ref))
 compare_values(nac_ref, d01, 1.0e-8, "dressed S0-S1 NAC")  #TEST
 
@@ -213,16 +209,16 @@ compare_values(nac_ref, d01, 1.0e-8, "dressed S0-S1 NAC")  #TEST
 #     XYZ = [tuple(p) for p in X]
 #     w = reks({"si_reks_dh": True})
 #     XYZ = X0
-#     n = arr(w, "SSR HAMILTONIAN K=0").shape[0]
+#     n = arr(w, "SSR CONFIGURATION HAMILTONIAN (IN CASSETTE 0)").shape[0]
 #     S = np.zeros((n, n))
-#     for flat, v in arr(w, "SSR OVERLAP SPARSE K=0"):
+#     for flat, v in arr(w, "SSR CONFIGURATION OVERLAP SPARSE (IN CASSETTE 0)"):
 #         S[int(flat) // n, int(flat) % n] = v
-#     a_pt = arr(w, "SSR COEFFICIENTS K=0").reshape(-1, n)
-#     return arr(w, "SSR ENERGIES K=0").ravel(), arr(w, "REKS SECTOR 1 SSR ENERGIES K=1").ravel(), a_pt, S
-# n0 = arr(grad, "SSR HAMILTONIAN K=0").shape[0]
-# a = arr(grad, "SSR COEFFICIENTS K=0").reshape(-1, n0)
+#     a_pt = arr(w, "SSR CONFIGURATION COEFFICIENTS (IN CASSETTE 0)").reshape(-1, n)
+#     return arr(w, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel(), arr(w, "SSR TOTAL ENERGIES (IN CASSETTE 1)").ravel(), a_pt, S
+# n0 = arr(grad, "SSR CONFIGURATION HAMILTONIAN (IN CASSETTE 0)").shape[0]
+# a = arr(grad, "SSR CONFIGURATION COEFFICIENTS (IN CASSETTE 0)").reshape(-1, n0)
 # S0 = np.zeros((n0, n0))
-# for flat, v in arr(grad, "SSR OVERLAP SPARSE K=0"):
+# for flat, v in arr(grad, "SSR CONFIGURATION OVERLAP SPARSE (IN CASSETTE 0)"):
 #     S0[int(flat) // n0, int(flat) % n0] = v
 # h = 0.005
 # for i in range(12):
@@ -241,7 +237,7 @@ compare_values(nac_ref, d01, 1.0e-8, "dressed S0-S1 NAC")  #TEST
 #         field = [0.0, 0.0, 0.0]
 #         field[c] = k * F
 #         w = reks({"si_reks_dh": True, "perturb_h": True, "perturb_with": "DIPOLE", "perturb_dipole": field})
-#         pts[k] = arr(w, "SSR ENERGIES K=0").ravel(), arr(w, "REKS SECTOR 1 SSR ENERGIES K=1").ravel()
+#         pts[k] = arr(w, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel(), arr(w, "SSR TOTAL ENERGIES (IN CASSETTE 1)").ravel()
 #     d5 = lambda y: (y[-2] - 8 * y[-1] + 8 * y[1] - y[2]) / (12 * F)
 #     fd = {"S0": d5({k: p[0][0] for k, p in pts.items()}), "S1": d5({k: p[0][1] for k, p in pts.items()}),
 #           "T1": d5({k: p[1][0] for k, p in pts.items()})}
@@ -310,14 +306,14 @@ set_options({"basis": "6-31g(d)", "scf_type": "df", "dft_grid_name": "SG1", "ref
              "si_reks_dh": True, "reks_cpreks_conv": 1.0e-10, "si_reks_grad": [[0, 1]],
              "si_reks_nac": [[[0, 1]]], "si_reks_property_for": [[0, 1]]})
 grad_dft = gradient("bhhlyp", restart_file=seed("c2h4_reks44_grad_dfsg1_R2.320"), return_wfn=True)[1]
-compare_values(E_c2h4_ref, arr(grad_dft, "SSR ENERGIES K=0").ravel()[:2], 1.0e-8,  #TEST
+compare_values(E_c2h4_ref, arr(grad_dft, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel()[:2], 1.0e-8,  #TEST
                "BHHLYP/DF dressed S0, S1 energies")  #TEST
 for label, root in {"S0": 0, "S1": 1}.items():
-    g = arr(grad_dft, f"SSR ROOT {root} GRADIENT CASSETTE 0").ravel()
+    g = arr(grad_dft, f"SSR ROOT {root} (IN CASSETTE 0) TOTAL GRADIENT").ravel()
     compare_values(g_c2h4_ref[label], g, 1.0e-7, f"BHHLYP/DF dressed {label} gradient")  #TEST
-    mu = arr(grad_dft, f"SSR ROOT {root} RELAXED DIPOLE CASSETTE 0").ravel()
+    mu = arr(grad_dft, f"SSR ROOT {root} (IN CASSETTE 0) RELAXED DIPOLE").ravel()
     compare_values(mu_c2h4_ref[label], mu, 1.0e-7, f"BHHLYP/DF dressed {label} relaxed dipole")  #TEST
-d01 = arr(grad_dft, "SSR NAC 0 1 CASSETTE 0").ravel()
+d01 = arr(grad_dft, "SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) NONADIABATIC COUPLING").ravel()
 d01 = d01 * np.sign(d01 @ np.array(nac_c2h4_ref))
 compare_values(nac_c2h4_ref, d01, 1.0e-6, "BHHLYP/DF dressed S0-S1 NAC")  #TEST
 --------------------------------------------------------------------------
@@ -331,7 +327,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -508,19 +504,19 @@ Properties computed using the SCF density matrix
 
  ------------------------------------------------------------------------------------
 
-*** tstop() called on constlike at Fri Dec 11 20:20:06 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:53 2026
 Module time:
 	user time   =       0.23 seconds =       0.00 minutes
-	system time =       0.04 seconds =       0.00 minutes
+	system time =       0.03 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
 	user time   =       0.23 seconds =       0.00 minutes
-	system time =       0.04 seconds =       0.00 minutes
+	system time =       0.03 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_asym_seed.npy> to </tmp/output.h4_asym.39890.180.npy> for internal processing
+ Copying restart file <h4_asym_seed.npy> to </tmp/output.h4_asym.78208.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -529,7 +525,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -757,7 +753,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h4_asym.39890.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4_asym.78208.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -1075,19 +1071,19 @@ Computation Completed
       Primary references of the REKS/SSR methods used in this run and, under Analysis, of the analysis
       methods whose tables were printed (ACS style).
 
-*** tstop() called on constlike at Fri Dec 11 20:20:06 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:53 2026
 Module time:
 	user time   =       0.03 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.29 seconds =       0.00 minutes
-	system time =       0.05 seconds =       0.00 minutes
+	user time   =       0.28 seconds =       0.00 minutes
+	system time =       0.03 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_asym_seed.npy> to </tmp/output.h4_asym.39890.180.npy> for internal processing
+ Copying restart file <h4_asym_seed.npy> to </tmp/output.h4_asym.78208.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -1096,7 +1092,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -1324,7 +1320,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h4_asym.39890.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4_asym.78208.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -1644,14 +1640,14 @@ Computation Completed
       Primary references of the REKS/SSR methods used in this run and, under Analysis, of the analysis
       methods whose tables were printed (ACS style).
 
-*** tstop() called on constlike at Fri Dec 11 20:20:06 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:53 2026
 Module time:
 	user time   =       0.03 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.34 seconds =       0.01 minutes
-	system time =       0.05 seconds =       0.00 minutes
+	user time   =       0.33 seconds =       0.01 minutes
+	system time =       0.04 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
     2S=0: dressed SI energies.............................................................PASSED
     2S=2: dressed SI energies.............................................................PASSED
@@ -1661,13 +1657,13 @@ Total time:
     2S=4: dH on == off....................................................................PASSED
     2S=0: dH shifts the levels............................................................PASSED
     2S=2: dH shifts the levels............................................................PASSED
-    2S=0: SSR DRESSING hermitian..........................................................PASSED
-    2S=2: SSR DRESSING hermitian..........................................................PASSED
-    2S=4: SSR DRESSING hermitian..........................................................PASSED
+    2S=0: SSR CONFIGURATION DRESSING hermitian............................................PASSED
+    2S=2: SSR CONFIGURATION DRESSING hermitian............................................PASSED
+    2S=4: SSR CONFIGURATION DRESSING hermitian............................................PASSED
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_asym_seed.npy> to </tmp/output.h4_asym.39890.180.npy> for internal processing
+ Copying restart file <h4_asym_seed.npy> to </tmp/output.h4_asym.78208.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -1676,7 +1672,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -1805,7 +1801,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -2048,7 +2044,7 @@ gradient() will perform analytic gradient computation.
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h4_asym.39890.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4_asym.78208.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -2474,18 +2470,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:06 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:53 2026
 Module time:
 	user time   =       0.03 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.43 seconds =       0.01 minutes
-	system time =       0.05 seconds =       0.00 minutes
+	user time   =       0.42 seconds =       0.01 minutes
+	system time =       0.04 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:53 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -2914,7 +2910,7 @@ Total time:
       B                                  3.732840e-01    bifurcating (B < 1)
       ----------------------------------------------------------------------
       g = (G_B - G_A)/2,  h = (E_B - E_A) d_AB,  s = (G_A + G_B)/2;  A = S0, B = S1, G = state gradient.
-      g~, h~ = g, h rotated by phi to mutual orthogonality (SSR CI G, SSR CI H);  s_x, s_y = s along g~/|g~|, h~/|h~|.
+      g~, h~ = g, h rotated by phi to mutual orthogonality (BRANCHING PLANE G, H);  s_x, s_y = s along g~/|g~|, h~/|h~|.
       delta_gh = sqrt((|g~|^2 + |h~|^2)/2),  Delta_gh = (|g~|^2 - |h~|^2)/(|g~|^2 + |h~|^2),
       sigma = sqrt(s_x^2 + s_y^2)/delta_gh,  theta_s = atan2(|s_y|, |s_x|).
       P < 1 peaked, > 1 sloped;  B < 1 bifurcating, > 1 single path.
@@ -2948,14 +2944,14 @@ Total time:
       Primary references of the REKS/SSR methods used in this run and, under Analysis, of the analysis
       methods whose tables were printed (ACS style).
 
-*** tstop() called on constlike at Fri Dec 11 20:20:06 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:53 2026
 Module time:
-	user time   =       0.00 seconds =       0.00 minutes
+	user time   =       0.01 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
 	user time   =       0.43 seconds =       0.01 minutes
-	system time =       0.05 seconds =       0.00 minutes
+	system time =       0.04 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
     dressed S0 gradient...................................................................PASSED
     dressed S0 relaxed dipole.............................................................PASSED
@@ -2976,7 +2972,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -3253,7 +3249,7 @@ gradient() will perform analytic gradient computation.
     atoms 1-2 entry C          line   111 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
     atoms 3-6 entry H          line    44 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
 
-  Reading orbitals from file /tmp/output.c2h4_asym.39890.180.npy, following orbitals to the new
+  Reading orbitals from file /tmp/output.c2h4_asym.78208.180.npy, following orbitals to the new
   geometry (diabatic transport: fixed MO coefficients + block Lowdin).
 
   ==> Integral Setup <==
@@ -3593,11 +3589,11 @@ gradient() will perform analytic gradient computation.
          8     2.127e-05     2.480e-05        3       0.13
          9     3.825e-06     4.843e-06        3       0.14
         10     6.537e-07     8.171e-07        3       0.16
-        11     9.025e-08     1.153e-07        3       0.18
+        11     9.025e-08     1.153e-07        3       0.17
         12     1.175e-08     1.596e-08        3       0.19
-        13     1.623e-09     2.272e-09        3       0.21
+        13     1.623e-09     2.272e-09        3       0.20
         14     1.725e-10     2.427e-10        2       0.22
-        15     2.962e-11     3.299e-11        0       0.24
+        15     2.962e-11     3.299e-11        0       0.23
       ----------------------------------------------------
       Z-vectors converged in 15 iterations.
 
@@ -3666,18 +3662,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:07 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:55 2026
 Module time:
-	user time   =       1.38 seconds =       0.02 minutes
+	user time   =       1.37 seconds =       0.02 minutes
 	system time =       0.03 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          2 seconds =       0.03 minutes
 Total time:
-	user time   =       1.85 seconds =       0.03 minutes
-	system time =       0.08 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	user time   =       1.82 seconds =       0.03 minutes
+	system time =       0.07 seconds =       0.00 minutes
+	total time  =          2 seconds =       0.03 minutes
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:55 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -3698,7 +3694,7 @@ Total time:
     wK tasked:                  No
     OpenMP threads:              1
     Integrals threads:           1
-    Memory [MiB]:              362
+    Memory [MiB]:              351
     Schwarz Cutoff:          0E+00
     Fitting Condition:       1E-10
 
@@ -3782,14 +3778,14 @@ Total time:
 
       Returned gradient of S0 (cassette 0).
 
-*** tstop() called on constlike at Fri Dec 11 20:20:08 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:55 2026
 Module time:
-	user time   =       0.10 seconds =       0.00 minutes
+	user time   =       0.09 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       1.95 seconds =       0.03 minutes
-	system time =       0.08 seconds =       0.00 minutes
+	user time   =       1.91 seconds =       0.03 minutes
+	system time =       0.07 seconds =       0.00 minutes
 	total time  =          2 seconds =       0.03 minutes
     BHHLYP/DF dressed S0, S1 energies.....................................................PASSED
     BHHLYP/DF dressed S0 gradient.........................................................PASSED
@@ -3798,7 +3794,7 @@ Total time:
     BHHLYP/DF dressed S1 relaxed dipole...................................................PASSED
     BHHLYP/DF dressed S0-S1 NAC...........................................................PASSED
 
-    Psi4 stopped on: Friday, 11 December 2026 08:20PM
-    Psi4 wall time for execution: 0:00:02.06
+    Psi4 stopped on: Saturday, 12 December 2026 01:59AM
+    Psi4 wall time for execution: 0:00:02.02
 
 *** Psi4 exiting successfully. Buy a developer a beer!

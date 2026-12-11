@@ -1,9 +1,9 @@
 
     -----------------------------------------------------------------------
           Psi4: An Open-Source Ab Initio Electronic Structure Package
-                               Psi4 1.12a1.dev712 
+                               Psi4 1.12a1.dev724 
 
-                         Git: Rev {kk/reks.v42} 3b36757 dirty
+                         Git: Rev {kk/reks.v42} b9bba3d 
 
 
     D. G. A. Smith, L. A. Burns, A. C. Simmonett, R. M. Parrish,
@@ -32,9 +32,9 @@
     -----------------------------------------------------------------------
 
 
-    Psi4 started on: Friday, 11 December 2026 08:20PM
+    Psi4 started on: Saturday, 12 December 2026 01:59AM
 
-    Process ID: 39892
+    Process ID: 78210
     Host:       constlike
     PSIDATADIR: /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4
     Memory:     500.0 MiB
@@ -82,7 +82,7 @@ for functional in ("pbe", "pbe-d3bj"):
     set_options({"basis": "cc-pvdz", "reference": "reks", "reks": [2, 2], "scf_type": "pk",
                  "dft_grid_name": "sg1", "e_convergence": 10, "d_convergence": 8, "guess": "read"})
     e_sa, wfn = energy(functional, restart_file="h2_opening.npy", return_wfn=True)
-    result[functional] = (e_sa, wfn.array_variable("SSR ENERGIES").np.ravel())
+    result[functional] = (e_sa, wfn.array_variable("SSR TOTAL ENERGIES").np.ravel())
     clean()
 
 e_disp = variable("DISPERSION CORRECTION ENERGY")
@@ -112,7 +112,7 @@ compare_values(np.zeros(3), grad["pbe-d3bj"].sum(axis=0), 1.0e-10, "PBE-D3BJ gra
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h2_opening.npy> to </tmp/output.h2.39892.180.npy> for internal processing
+ Copying restart file <h2_opening.npy> to </tmp/output.h2.78210.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -121,7 +121,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -348,7 +348,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-2 entry H          line    22 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/cc-pvdz.gbs 
 
-  Reading orbitals from file /tmp/output.h2.39892.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h2.78210.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -555,20 +555,20 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:06 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:53 2026
 Module time:
-	user time   =       0.08 seconds =       0.00 minutes
+	user time   =       0.07 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.08 seconds =       0.00 minutes
+	user time   =       0.07 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h2_opening.npy> to </tmp/output.h2.39892.180.npy> for internal processing
+ Copying restart file <h2_opening.npy> to </tmp/output.h2.78210.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -577,7 +577,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:53 2026
 
    => Loading Basis Set <=
 
@@ -814,7 +814,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-2 entry H          line    22 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/cc-pvdz.gbs 
 
-  Reading orbitals from file /tmp/output.h2.39892.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h2.78210.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -1021,15 +1021,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:06 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:54 2026
 Module time:
 	user time   =       0.23 seconds =       0.00 minutes
 	system time =       0.04 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       0.33 seconds =       0.01 minutes
+	user time   =       0.32 seconds =       0.01 minutes
 	system time =       0.05 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
     PBE E_SA..............................................................................PASSED
     D3BJ energy...........................................................................PASSED
     PBE-D3BJ E_SA.........................................................................PASSED
@@ -1047,7 +1047,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -1282,7 +1282,7 @@ gradient() will perform analytic gradient computation.
     Keyword: BASIS
     atoms 1-2 entry H          line    22 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/cc-pvdz.gbs 
 
-  Reading orbitals from file /tmp/output.h2.39892.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h2.78210.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -1515,18 +1515,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:06 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:54 2026
 Module time:
 	user time   =       0.09 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.44 seconds =       0.01 minutes
+	user time   =       0.43 seconds =       0.01 minutes
 	system time =       0.06 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:54 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -1569,15 +1569,15 @@ Total time:
 
       Returned gradient of S0 (cassette 0).
 
-*** tstop() called on constlike at Fri Dec 11 20:20:06 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:54 2026
 Module time:
-	user time   =       0.01 seconds =       0.00 minutes
+	user time   =       0.00 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.45 seconds =       0.01 minutes
+	user time   =       0.43 seconds =       0.01 minutes
 	system time =       0.06 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
@@ -1591,7 +1591,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -1836,7 +1836,7 @@ gradient() will perform analytic gradient computation.
     Keyword: BASIS
     atoms 1-2 entry H          line    22 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/cc-pvdz.gbs 
 
-  Reading orbitals from file /tmp/output.h2.39892.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h2.78210.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -2069,18 +2069,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:06 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:54 2026
 Module time:
-	user time   =       0.09 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.08 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.56 seconds =       0.01 minutes
-	system time =       0.07 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	user time   =       0.54 seconds =       0.01 minutes
+	system time =       0.06 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:54 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -2123,20 +2123,20 @@ Total time:
 
       Returned gradient of S0 (cassette 0).
 
-*** tstop() called on constlike at Fri Dec 11 20:20:06 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:54 2026
 Module time:
 	user time   =       0.00 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.56 seconds =       0.01 minutes
+	user time   =       0.55 seconds =       0.01 minutes
 	system time =       0.07 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
     PBE-D3BJ SI S0 gradient...............................................................PASSED
     gradient(PBE-D3BJ) - gradient(PBE) = D3BJ gradient....................................PASSED
     PBE-D3BJ gradient: translational sum..................................................PASSED
 
-    Psi4 stopped on: Friday, 11 December 2026 08:20PM
-    Psi4 wall time for execution: 0:00:00.80
+    Psi4 stopped on: Saturday, 12 December 2026 01:59AM
+    Psi4 wall time for execution: 0:00:00.76
 
 *** Psi4 exiting successfully. Buy a developer a beer!

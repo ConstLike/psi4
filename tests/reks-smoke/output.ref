@@ -1,9 +1,9 @@
 
     -----------------------------------------------------------------------
           Psi4: An Open-Source Ab Initio Electronic Structure Package
-                               Psi4 1.12a1.dev712 
+                               Psi4 1.12a1.dev724 
 
-                         Git: Rev {kk/reks.v42} 3b36757 dirty
+                         Git: Rev {kk/reks.v42} b9bba3d 
 
 
     D. G. A. Smith, L. A. Burns, A. C. Simmonett, R. M. Parrish,
@@ -32,9 +32,9 @@
     -----------------------------------------------------------------------
 
 
-    Psi4 started on: Friday, 11 December 2026 08:20PM
+    Psi4 started on: Saturday, 12 December 2026 01:59AM
 
-    Process ID: 39897
+    Process ID: 78213
     Host:       constlike
     PSIDATADIR: /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4
     Memory:     500.0 MiB
@@ -119,16 +119,19 @@ def setup(options):
 setup({"reks": [2, 2], "reks_gvb_diis": True, "reks_use_trah": False,
        "si_reks_grad": [[1]], "si_reks_nac": [[[0, 1]]]})
 g, wfn = gradient("hf", dertype=1, molecule=h2o, return_wfn=True)
-e_ssr = wfn.array_variable("SSR ENERGIES K=0").np.ravel()
+e_ssr = wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np.ravel()
 compare_values(ref["h2o_ssr"], e_ssr, 8, "H2O (2,2) HF: SI energies S0, S1, S2")  #TEST
 compare_values(e_ssr[1], variable("CURRENT ENERGY"), 10, "H2O (2,2) HF: CURRENT ENERGY = E(S1)")  #TEST
 compare_values(ref["h2o_grad_s1"], g.np, 6, "H2O (2,2) HF: S1 gradient")  #TEST
 compare_values(0.0, float(np.abs(g.np.sum(axis=0)).max()), 9, "H2O (2,2) HF: translational sum of the S1 gradient")  #TEST
-d = wfn.array_variable("SSR NAC 0 1 CASSETTE 0").np
-p01 = wfn.array_variable("SSR VELOCITY TRANSITION DIPOLES K=0").np[0]
+d = wfn.array_variable("SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) NONADIABATIC COUPLING").np
+p01 = wfn.array_variable("SSR ELECTRIC TRANSITION DIPOLE MOMENTS (VEL) (IN CASSETTE 0)").np[0]
 compare_values(-p01, d.sum(axis=0), 7, "H2O (2,2) HF: NAC sum rule sum_A d_A = -p_01")  #TEST
-compare_values(ref["h2o_fosc"], wfn.array_variable("SSR OSCILLATOR STRENGTHS K=0").np.ravel(), 5e-5, "H2O (2,2) HF: oscillator strengths 0-1, 0-2, 1-2")  #TEST
-compare_values(ref["h2o_dipoles"], wfn.array_variable("SSR PERMANENT DIPOLES K=0").np, 2e-6, "H2O (2,2) HF: permanent dipoles S0, S1, S2 (a.u.)")  #TEST
+f_len = wfn.array_variable("SSR OSCILLATOR STRENGTHS (LEN) (IN CASSETTE 0)").np
+compare_values(ref["h2o_fosc"], f_len[np.triu_indices(f_len.shape[0], 1)], 5e-5, "H2O (2,2) HF: oscillator strengths 0-1, 0-2, 1-2")  #TEST
+compare_values(f_len[0, 2], wfn.variable("SSR ROOT 0 -> ROOT 2 OSCILLATOR STRENGTH (LEN)"), 12, "H2O (2,2) HF: f(0->2) scalar = collection entry")  #TEST
+mu = np.array([wfn.variable(f"SSR ROOT {k} (IN CASSETTE 0) DIPOLE") for k in range(f_len.shape[0])])
+compare_values(ref["h2o_dipoles"], mu, 2e-6, "H2O (2,2) HF: permanent dipoles S0, S1, S2 (a.u.)")  #TEST
 
 # (2,2) H2 BHHLYP, TRAH: SA ensemble over a singlet and a triplet sector; SI cassette 0 (2S = 0) and 1 (2S = 2).
 setup({"reks": [2, 2], "reks_use_trah": True, "reks_gvb_diis": False,
@@ -136,18 +139,27 @@ setup({"reks": [2, 2], "reks_use_trah": True, "reks_gvb_diis": False,
        "si_reks_configs": [[[0, 1]], [[0]]]})
 e, wfn = energy("bhhlyp", molecule=h2, return_wfn=True)
 compare_values(ref["h2_sa"], e, 8, "H2 (2,2) BHHLYP: SA energy")  #TEST
-compare_values(ref["h2_fon"], wfn.array_variable("REKS FON").np[0, 0], 6, "H2 (2,2) BHHLYP: FON")  #TEST
-compare_values(ref["h2_ssr"], wfn.array_variable("SSR ENERGIES K=0").np.ravel(), 8, "H2 (2,2) BHHLYP: singlet SI energies")  #TEST
-compare_values(ref["h2_t1"], wfn.array_variable("REKS SECTOR 1 SSR ENERGIES K=1").np.ravel()[0], 8, "H2 (2,2) BHHLYP: triplet SI energy T1")  #TEST
-compare_values(2.0, wfn.variable("SSR CASSETTE 2S K=1"), 12, "H2 (2,2) BHHLYP: cassette 1 is a triplet")  #TEST
+compare_values(ref["h2_fon"], wfn.array_variable("SA-REKS FON").np[0, 0], 6, "H2 (2,2) BHHLYP: FON")  #TEST
+compare_values(ref["h2_ssr"], wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np.ravel(), 8, "H2 (2,2) BHHLYP: singlet SI energies")  #TEST
+compare_values(ref["h2_t1"], wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 1)").np.ravel()[0], 8, "H2 (2,2) BHHLYP: triplet SI energy T1")  #TEST
+compare_values(2.0, wfn.array_variable("SSR CASSETTE 2S").np.ravel()[1], 12, "H2 (2,2) BHHLYP: cassette 1 is a triplet")  #TEST
+compare_values(e, wfn.variable("SA-REKS TOTAL ENERGY"), 12, "H2 (2,2) BHHLYP: SA-REKS TOTAL ENERGY = SA energy")  #TEST
+e_s = wfn.array_variable("SSR TOTAL ENERGIES").np.ravel()
+n_s = int(wfn.variable("SSR STORED STATES"))
+compare_values(e_s[:n_s], [wfn.variable(f"SSR ROOT {n} (IN CASSETTE 0) TOTAL ENERGY") for n in range(n_s)], 12,  #TEST
+               "H2 (2,2) BHHLYP: SSR ROOT n TOTAL ENERGY = SSR TOTAL ENERGIES")  #TEST
+compare_values(e_s[1:n_s] - e_s[0], [wfn.variable(f"SSR ROOT 0 -> ROOT {n} EXCITATION ENERGY") for n in range(1, n_s)],  #TEST
+               12, "H2 (2,2) BHHLYP: SSR ROOT 0 -> ROOT n EXCITATION ENERGY = E_n - E_0")  #TEST
+compare_values(ref["h2_t1"], wfn.variable("SSR ROOT 0 (IN CASSETTE 1) TOTAL ENERGY"), 8,  #TEST
+               "H2 (2,2) BHHLYP: SSR ROOT 0 (IN CASSETTE 1) TOTAL ENERGY = T1")  #TEST
 
 # (4,4) H4 HF and BHHLYP, GVB-DIIS: SA and SI energies.
 for method in ("hf", "bhhlyp"):
     setup({"reks": [4, 4], "reks_m_fon": 1.99999999})
     e, wfn = energy(method, molecule=h4, return_wfn=True)
     compare_values(ref[f"h4_{method}_sa"], e, 8, f"H4 (4,4) {method.upper()}: SA energy")  #TEST
-    compare_values(ref[f"h4_{method}_fon"], wfn.array_variable("REKS FON").np.ravel(), 6, f"H4 (4,4) {method.upper()}: FONs")  #TEST
-    compare_values(ref[f"h4_{method}_ssr"], wfn.array_variable("SSR ENERGIES K=0").np.ravel()[:4], 8, f"H4 (4,4) {method.upper()}: lowest four SI energies")  #TEST
+    compare_values(ref[f"h4_{method}_fon"], wfn.array_variable("SA-REKS FON").np.ravel(), 6, f"H4 (4,4) {method.upper()}: FONs")  #TEST
+    compare_values(ref[f"h4_{method}_ssr"], wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np.ravel()[:4], 8, f"H4 (4,4) {method.upper()}: lowest four SI energies")  #TEST
 --------------------------------------------------------------------------
   Threads set to 1 by Python driver.
 
@@ -161,7 +173,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -815,18 +827,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:06 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:54 2026
 Module time:
-	user time   =       0.04 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.05 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.04 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.05 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:54 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -906,14 +918,14 @@ Total time:
 
       Returned gradient of S1 (cassette 0).
 
-*** tstop() called on constlike at Fri Dec 11 20:20:06 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:54 2026
 Module time:
-	user time   =       0.00 seconds =       0.00 minutes
+	user time   =       0.01 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.05 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.06 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
     H2O (2,2) HF: SI energies S0, S1, S2..................................................PASSED
     H2O (2,2) HF: CURRENT ENERGY = E(S1)..................................................PASSED
@@ -921,6 +933,7 @@ Total time:
     H2O (2,2) HF: translational sum of the S1 gradient....................................PASSED
     H2O (2,2) HF: NAC sum rule sum_A d_A = -p_01..........................................PASSED
     H2O (2,2) HF: oscillator strengths 0-1, 0-2, 1-2......................................PASSED
+    H2O (2,2) HF: f(0->2) scalar = collection entry.......................................PASSED
     H2O (2,2) HF: permanent dipoles S0, S1, S2 (a.u.).....................................PASSED
   Threads set to 1 by Python driver.
 
@@ -933,7 +946,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -1636,20 +1649,24 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:06 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:54 2026
 Module time:
-	user time   =       0.16 seconds =       0.00 minutes
+	user time   =       0.15 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
 	user time   =       0.23 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
     H2 (2,2) BHHLYP: SA energy............................................................PASSED
     H2 (2,2) BHHLYP: FON..................................................................PASSED
     H2 (2,2) BHHLYP: singlet SI energies..................................................PASSED
     H2 (2,2) BHHLYP: triplet SI energy T1.................................................PASSED
     H2 (2,2) BHHLYP: cassette 1 is a triplet..............................................PASSED
+    H2 (2,2) BHHLYP: SA-REKS TOTAL ENERGY = SA energy.....................................PASSED
+    H2 (2,2) BHHLYP: SSR ROOT n TOTAL ENERGY = SSR TOTAL ENERGIES.........................PASSED
+    H2 (2,2) BHHLYP: SSR ROOT 0 -> ROOT n EXCITATION ENERGY = E_n - E_0...................PASSED
+    H2 (2,2) BHHLYP: SSR ROOT 0 (IN CASSETTE 1) TOTAL ENERGY = T1.........................PASSED
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
@@ -1661,7 +1678,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:06 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -2459,15 +2476,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:07 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:54 2026
 Module time:
 	user time   =       0.05 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	system time =       0.00 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
 Total time:
 	user time   =       0.30 seconds =       0.01 minutes
-	system time =       0.02 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	system time =       0.01 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
     H4 (4,4) HF: SA energy................................................................PASSED
     H4 (4,4) HF: FONs.....................................................................PASSED
     H4 (4,4) HF: lowest four SI energies..................................................PASSED
@@ -2482,7 +2499,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Fri Dec 11 20:20:07 2026
+*** at Sat Dec 12 01:59:54 2026
 
    => Loading Basis Set <=
 
@@ -3349,20 +3366,20 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Fri Dec 11 20:20:07 2026
+*** tstop() called on constlike at Sat Dec 12 01:59:54 2026
 Module time:
 	user time   =       0.36 seconds =       0.01 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.68 seconds =       0.01 minutes
+	user time   =       0.69 seconds =       0.01 minutes
 	system time =       0.02 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
     H4 (4,4) BHHLYP: SA energy............................................................PASSED
     H4 (4,4) BHHLYP: FONs.................................................................PASSED
     H4 (4,4) BHHLYP: lowest four SI energies..............................................PASSED
 
-    Psi4 stopped on: Friday, 11 December 2026 08:20PM
-    Psi4 wall time for execution: 0:00:00.73
+    Psi4 stopped on: Saturday, 12 December 2026 01:59AM
+    Psi4 wall time for execution: 0:00:00.75
 
 *** Psi4 exiting successfully. Buy a developer a beer!
