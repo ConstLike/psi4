@@ -29,85 +29,55 @@
 #ifndef REKS_INPUT_H
 #define REKS_INPUT_H
 
-// REKS input reading: option alias pairs, nesting depth of list options and the config-pool grammar
-// (config names, bulk tokens, scheme tokens, default SA / SI pools, uniform weights) over a catalog.
-// report::input_error is declared in reks_report_level.h (the catalog loader raises it without this
-// header) and defined in reks_input.cc.
+// REKS input reading: the active space, the SA / SI pools and the per-cassette lists resolved from the
+// options over a catalog, with the config-pool grammar (config names, bulk tokens, scheme tokens,
+// default SA / SI pools).
 #include "reks_arch.h"
-#include "reks_report_level.h"
+#include "reks_cassette.h"
 
-#include <string>
 #include <vector>
 
 namespace psi {
 
-class Data;
 class Options;
 
 namespace reks {
 
-/// Returns true iff user assigned a value to either form of an alias pair.
-bool alias_changed(Options& opts, const std::string& primary, const std::string& alias);
+/// Active space and the catalog load switches.
+struct ActiveSpace {
+    int N = 0;                 ///< active electrons, REKS [N, M]
+    int M = 0;                 ///< active orbitals
+    studio::UnitSpec units;    ///< REKS_GEMINAL_WIDTHS; empty = 2-orbital electron geminals
+    bool extras_only = false;  ///< SA / SI_REKS_CONFIGS set with every entry empty, SA_REKS_EXTRA set
+    bool dress = false;        ///< SI_REKS_DH: the dressed shelf is loaded
+};
 
-/// Returns the Data entry for whichever alias the user set; throws if both
-/// were set. Precondition: alias_changed() holds, else returns primary's
-/// (default-valued) Data.
-Data& read_alias(Options& opts, const std::string& primary, const std::string& alias);
+/// REKS [N, M], molecule multiplicity, REKS_GEMINAL_WIDTHS, extras-only detection and SI_REKS_DH.
+ActiveSpace parse_active_space(Options& options, int multiplicity);
 
-/// One config-pool array (flat SA list or one SI row) -> global K indices. A
-/// string element is a config-pool entry, or "exclude:<entry>", which subtracts
-/// what that entry names from everything the list adds, whatever their order. A
-/// numeric element is a sector-LOCAL int index (shifted by the selected sector's
-/// config_start). No range/dup validation here.
-std::vector<int> parse_config_indices(Data& arr, const studio::Catalog& cat, bool allow_exclude);
+/// SA and SI pools of a run resolved against its catalog.
+struct InputPlan {
+    std::vector<int> run_to_blob;          ///< run sector s -> blob sector; sectors ascend in 2S
+    std::vector<int> blob_to_run_sector;   ///< blob sector b -> run sector, -1 outside the run
+    std::vector<int> declared_2S;          ///< run sector s -> 2S of its manifold
+    std::vector<int> sa_Ks;                ///< SA pool, global K, blocks by ascending manifold
+    std::vector<double> sa_weights;        ///< weight of each sa_Ks entry
+    std::vector<int> sa_sector_counts;     ///< run sector s -> its number of SA configs
+    std::vector<studio::Microstate> extra_microstates;  ///< SA extra determinants [alpha(M) | beta(M)]
+    std::vector<double> extra_weights;     ///< weight of each extra determinant
+    std::vector<std::vector<int>> si_lists;  ///< SI cassette i -> global K, canonical order
+    std::vector<int> si_sectors;           ///< SI cassette i -> run sector
+    std::vector<int> si_print_order;       ///< typed cassette t -> canonical cassette
+    std::vector<int> si_store;             ///< SI cassette i -> stored-state count; empty when unset
+    std::vector<studio::HeffSource> si_source;  ///< SI cassette i -> H_eff source
+    std::vector<int> si_window;            ///< SI cassette i -> Spectral window k (0 for Scalar)
+};
 
-/// Nesting depth of one option entry: scalar = 0, list of scalars (or empty
-/// list) = 1, list of lists = 2, and so on.
-int entry_depth(Data& d);
+/// SA_ / SI_REKS_2SPIN, SA_ / SI_REKS_CONFIGS, SA_REKS_EXTRA, SA_REKS_WEIGHTS, SI_REKS_STORE_STATES and
+/// SI_REKS_DH_SOURCE / DH_ROOTS (with their REKS_SA_* / REKS_SI_* aliases) over cat, the (N, M) shelf of
+/// active. Zero-weight SA members leave the pool, each named at report level 2.
+InputPlan resolve_input(Options& options, const studio::Catalog& cat, const ActiveSpace& active);
 
-namespace studio {
-
-/// Default SI si_cassettes: single si_cassette holding the bound sector's config block,
-/// [config_start, config_start + config_count) in run config indices.
-std::vector<std::vector<int>> default_si_indices(const Catalog& s);
-
-/// config_label display name -> run config index K of the bound sector
-/// (case-insensitive), or -1 if the name is not in it.
-int find_config_index(const Catalog& s, const std::string& name);
-
-/// Default SA pool of shelf sector b, run K in config order: PPS + OSS of scheme 0, i.e.
-/// configs with no doubly excited unit and at most one open-shell singlet unit, of a type
-/// without a triplet word, the doublet unit at its aufbau placement, that are scheme-0
-/// configs or spin-projected configs defined as one product of the scheme-0 units.
-std::vector<int> default_sa_pool(const Catalog& s, int b);
-
-/// config_label of the bound sector joined as "NAME1, NAME2, ..." in catalog order.
-std::string config_names_csv(const Catalog& s);
-
-/// Distinct config types of the bound sector's block, joined "TYPE1, TYPE2, ..."
-/// in first-occurrence catalog order.
-std::string config_types_csv(const Catalog& s);
-
-/// Bulk config-selection token -> the bound sector's matching run config
-/// indices, in catalog order. Tokens (case-insensitive): "full" selects the
-/// whole sector block; "sps" the spin-projected base; a pattern holding '*' or
-/// '?' the names it matches; a config-type name selects every config of that type;
-/// "single-scheme[:N]" selects the configs of pairing scheme N; "mixed-scheme[:N]"
-/// selects the SSR state set on scheme N (its single-excitation configs plus every
-/// open-shell-singlet config). The spin-projected configs belong to no single
-/// scheme and are the manifold's base: every scheme token carries them whole and
-/// none repeats them. A scheme token takes one index or several
-/// ("mixed-scheme-1-2-3" = their union), each behind ':', '-', '_' or ',', and
-/// defaults to scheme 0; it throws when an index is malformed, repeated, out of
-/// range, or the selection is empty. Empty when the token is neither "full" nor a
-/// type present in the sector.
-std::vector<int> expand_config_token(const Catalog& s, const std::string& token);
-
-/// Uniform weights vector of length n; each entry = 1.0 / n. Returns empty
-/// vector when n <= 0.
-std::vector<double> uniform_weights(int n);
-
-}  // namespace studio
 }  // namespace reks
 }  // namespace psi
 
