@@ -105,13 +105,13 @@ def case_h2_22_radical():
     S = np.asarray(psi4.core.MintsHelper(basis).ao_overlap())
     s_ev, s_vec = np.linalg.eigh(S)
     S_half = s_vec @ np.diag(np.sqrt(s_ev)) @ s_vec.T
-    C = arr("REKS C PATH B")
-    ncore = int(round(arr("REKS NCORE")[0, 0]))
+    C = arr("SA-REKS ORBITALS")
+    ncore = int(wfn.variable("REKS INACTIVE ORBITALS"))
     X = S_half @ C[:, ncore:ncore + N]
     compare_values(0.0, float(np.abs(X.T @ X - np.eye(N)).max()), TOL, "C_act^T S C_act = 1")  #TEST
 
     rho_ad = arr("SSR 1-RDM ADIABATIC K=0")
-    n_rep = arr("SSR ENERGIES K=0").size
+    n_rep = arr("SSR TOTAL ENERGIES (IN CASSETTE 0)").size
     om_atoms = arr("SSR CT OMEGA ATOMS K=0")
     frag_desc = arr("SSR CT FRAGMENT DESCRIPTORS K=0")
     exc = arr("SSR EXCITON DESCRIPTORS K=0")
@@ -179,7 +179,7 @@ def case_h2_22_radical():
             return np.inf
         return float(np.nanmax(np.abs(V - R)))
 
-    E = arr("SSR ENERGIES K=0").ravel()
+    E = arr("SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel()
     pair_of = {p: t for t, p in enumerate(pairs)}
     dev_fcd = 0.0
     for kind in ("LOWDIN", "MULLIKEN"):
@@ -323,10 +323,10 @@ def case_c2h4_dimer_44_couplings():
             frag_of[a0:a1] = F
         S = np.asarray(psi4.core.MintsHelper(basis).ao_overlap())
         s_ev, s_vec = np.linalg.eigh(S)
-        C = arr("REKS C PATH B")
-        ncore = int(round(arr("REKS NCORE")[0, 0]))
+        C = arr("SA-REKS ORBITALS")
+        ncore = int(wfn.variable("REKS INACTIVE ORBITALS"))
         X = (s_vec @ np.diag(np.sqrt(s_ev)) @ s_vec.T) @ C[:, ncore:ncore + N]
-        E = arr("SSR ENERGIES K=0").ravel()
+        E = arr("SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel()
         n_rep = E.size
         rho_ad = arr("SSR 1-RDM ADIABATIC K=0")
         pairs = [(I, J) for I in range(n_rep) for J in range(I + 1, n_rep)]

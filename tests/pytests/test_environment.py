@@ -339,8 +339,8 @@ _h4_sites = np.array([[3.5, 0.4, 1.0], [-3.2, 1.0, 3.0], [0.5, 5.0, 2.2], [0.3, 
 _h4_options = {"basis": "6-31g", **_tight, **_reks, "reks": [4, 4],
                "sa_reks_2spin": [0, 2, 4], "sa_reks_configs": [["PPS1", "OSS1", "OSS2"], ["T_PPS1"], [0]],
                "si_reks_2spin": [0, 2, 4], "si_reks_configs": [[["full"]], [["T_PPS1"], ["full"]], [["full"]]]}
-_h4_ssr = ["SSR ENERGIES K=0", "REKS SECTOR 1 SSR ENERGIES K=1", "REKS SECTOR 1 SSR ENERGIES K=2",
-           "REKS SECTOR 2 SSR ENERGIES K=3"]
+_h4_ssr = ["SSR TOTAL ENERGIES (IN CASSETTE 0)", "SSR TOTAL ENERGIES (IN CASSETTE 1)", "SSR TOTAL ENERGIES (IN CASSETTE 2)",
+           "SSR TOTAL ENERGIES (IN CASSETTE 3)"]
 
 
 def _json_seed(tmp_path, test, stem):
@@ -372,7 +372,7 @@ def test_reks_response_sites(tmp_path):
     assert compare_values(-1.788785753927, e_sa, 9, "REKS(4,4) + response sites: E_SA")
     assert compare_values(-0.005238672514, wfn.variable("RESPONSE SITES ENERGY"), 9, "energy of the response sites")
     assert compare_values([-2.069123780206, -1.938799626357, -1.711749240260],
-                          np.asarray(wfn.array_variable("SSR ENERGIES K=0").np).ravel()[:3], 8,
+                          np.asarray(wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np).ravel()[:3], 8,
                           "REKS(4,4) + response sites: S0, S1, S2")
     table = sum(wfn.variable(k) for k in ("NUCLEAR REPULSION ENERGY", "ONE-ELECTRON ENERGY", "TWO-ELECTRON ENERGY",
                                           "RESPONSE SITES ENERGY"))
@@ -503,7 +503,7 @@ def _free_direction(x, Z, v):
 #         w = point(x)
 #         cf, n = configurations(w)
 #         p = {"bs": w.basisset(), "C": w.Ca().to_array()[:, :n], "cf": cf,
-#              "a": _array(w, "SSR COEFFICIENTS K=0").reshape(len(cf), len(cf))}
+#              "a": _array(w, "SSR CONFIGURATION COEFFICIENTS (IN CASSETTE 0)").reshape(len(cf), len(cf))}
 #         if ref is not None:
 #             S = core.MintsHelper(ref["bs"]).ao_overlap(ref["bs"], p["bs"]).to_array()
 #             phase = np.sign(np.diag(ref["C"].T @ S @ p["C"]))
@@ -571,8 +571,8 @@ def test_reks_response_sites_gradients(tmp_path):
     assert compare_values(ref_sites, on_sites, 1.0e-8, "g.w on the sites: SA, S0, S1, T_PPS1, T1, T2, Q1")
 
     # def read(w):
-    #     keys = [("SSR ENERGIES K=0", [0, 1]), ("REKS SECTOR 1 SSR ENERGIES K=1", [0]),
-    #             ("REKS SECTOR 1 SSR ENERGIES K=2", [0, 1]), ("REKS SECTOR 2 SSR ENERGIES K=3", [0])]
+    #     keys = [("SSR TOTAL ENERGIES (IN CASSETTE 0)", [0, 1]), ("SSR TOTAL ENERGIES (IN CASSETTE 1)", [0]),
+    #             ("SSR TOTAL ENERGIES (IN CASSETTE 2)", [0, 1]), ("SSR TOTAL ENERGIES (IN CASSETTE 3)", [0])]
     #     return np.concatenate([[w.variable("SCF TOTAL ENERGY")]] + [_array(w, k).ravel()[r] for k, r in keys])
     #
     # fd_atoms, fd_sites = _fd_along(read, "HHHH", _h4_bohr, _h4_v, environment[0], _h4_w, options, restart_file=seed)
@@ -619,7 +619,7 @@ def test_reks_relaxed_dipole_environment(backend, tmp_path):
     # D = {}
     # for F in (F1, 2.0 * F1):
     #     E = [_array(_run({**field, "perturb_dipole": list(sign * F * u)}, geometry, pcm=backend == "pcm",
-    #                      restart_file=seed, **kwargs)[1], "SSR ENERGIES K=0").ravel()[:3] for sign in (1.0, -1.0)]
+    #                      restart_file=seed, **kwargs)[1], "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel()[:3] for sign in (1.0, -1.0)]
     #     D[F] = (E[0] - E[1]) / (2.0 * F)
     # assert compare_values((4.0 * D[F1] - D[2.0 * F1]) / 3.0, mu, 2.0e-7, "relaxed mu.u = dE/dF")
 
@@ -662,7 +662,7 @@ def test_reks_constant_potential_gradient(tmp_path):
     for n in (0, 1):
         key = f"SSR ROOT {n} GRADIENT CASSETTE 0"
         assert compare_values(_array(w_matrix, key) + returned[n], _array(w_term, key), 1.0e-9, f"S{n} gradient")
-    E = _array(w_term, "SSR ENERGIES K=0").ravel()
+    E = _array(w_term, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel()
     d_matrix, d_term = _array(w_matrix, "SSR NAC 0 1 CASSETTE 0"), _array(w_term, "SSR NAC 0 1 CASSETTE 0")
     sign = np.sign(np.sum(d_matrix * d_term))
     assert compare_values(sign * d_matrix + returned[2] / (E[1] - E[0]), d_term, 1.0e-8,
@@ -709,7 +709,7 @@ def test_reks_response_sites_hybrid_44(tmp_path):
                           "g.w on the sites: SA, S0, S4")
 
     # def read(w):
-    #     return np.concatenate([[w.variable("SCF TOTAL ENERGY")], _array(w, "SSR ENERGIES K=1").ravel()[[0, 4]]])
+    #     return np.concatenate([[w.variable("SCF TOTAL ENERGY")], _array(w, "SSR TOTAL ENERGIES (IN CASSETTE 1)").ravel()[[0, 4]]])
     #
     # fd_atoms, fd_sites = _fd_along(read, "CCHHHH", x, v, environment[0], _h4_w, options, method="bhhlyp",
     #                                restart_file=seed)
@@ -752,7 +752,7 @@ def test_reks_response_sites_fon_bound(fon, tmp_path):
     assert compare_values(ref_atoms, on_atoms, 1.0e-8, "g.v on the atoms: S0, S1, S2")
     assert compare_values(ref_sites, on_sites, 1.0e-8, "g.w on the sites: S0, S1, S2")
 
-    # fd_atoms, fd_sites = _fd_along(lambda w: _array(w, "SSR ENERGIES K=0").ravel()[:3], "HHHH", x, v, environment[0],
+    # fd_atoms, fd_sites = _fd_along(lambda w: _array(w, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel()[:3], "HHHH", x, v, environment[0],
     #                                _h4_w, options, restart_file=seed)
     # assert compare_values(fd_atoms, on_atoms, 1.0e-8, "g.v on the atoms: analytic = FD")
     # assert compare_values(fd_sites, on_sites, 1.0e-8, "g.w on the sites: analytic = FD")
@@ -933,7 +933,7 @@ def test_reks_state_potential_on_sites(tmp_path):
     #     moved[s, 0] += dq
     #     moved = [[q, list(r)] for q, r in zip(moved[:, 0], moved[:, 1:])]
     #     return _array(_run(options, geometry, restart_file=seed, external_potentials=moved,
-    #                        environment=kwargs["environment"])[1], "SSR ENERGIES K=0").ravel()[:3]
+    #                        environment=kwargs["environment"])[1], "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel()[:3]
     #
     # def fd(h):
     #     return np.array([(8.0 * (energies(s, h) - energies(s, -h)) - (energies(s, 2 * h) - energies(s, -2 * h)))

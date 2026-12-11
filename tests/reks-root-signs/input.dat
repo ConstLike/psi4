@@ -97,14 +97,14 @@ compare_values(ref["uh3 E_SA"], wfn.variable("SCF TOTAL ENERGY"), 9, "h3 GVB-DII
 compare_values(ref["uh3 h"], arr(wfn, "SA-REKS FON").ravel(), 7, "h3 GVB-DIIS: hole FONs h_a, h_b")  #TEST
 compare_values([1.0, -1.0, 1.0], s, 12, "h3 GVB-DIIS: root signs (+-+)")  #TEST
 compare_values(s, signs(wfn, "SSR FON ROOT SIGNS (IN SPIN SECTOR 0)"), 12, "h3 GVB-DIIS: SI-relaxed root signs = SCF")  #TEST
-compare_values(ref["uh3 S PPS1+OSS"], arr(wfn, "SSR ENERGIES K=0").ravel(), 6, "h3 GVB-DIIS: SI 2S=0 roots, PPS1 + OSS")  #TEST
-compare_values(ref["uh3 S full"], arr(wfn, "SSR ENERGIES K=1").ravel(), 6, "h3 GVB-DIIS: SI 2S=0 roots, full pool")  #TEST
+compare_values(ref["uh3 S PPS1+OSS"], arr(wfn, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel(), 6, "h3 GVB-DIIS: SI 2S=0 roots, PPS1 + OSS")  #TEST
+compare_values(ref["uh3 S full"], arr(wfn, "SSR TOTAL ENERGIES (IN CASSETTE 1)").ravel(), 6, "h3 GVB-DIIS: SI 2S=0 roots, full pool")  #TEST
 # FD-confirmed (5-point FD along v, h = 2.5e-4 bohr, hot guess from h4_uh3 at every displaced point, pattern (+-+)
 # at every displaced point: S0, S1 <= 4e-9).
 gv = [float(np.sum(arr(wfn, f"SSR ROOT {k} GRADIENT CASSETTE 0") * v)) for k in (0, 1)]
 compare_values(ref["uh3 g.v"], gv, 7, "h3 GVB-DIIS: S0, S1 gradient . v")  #TEST
 # for k in (0, 1):
-#     g_fd = directional_fd(lambda: arr(run({**uh3, **gvb, **si}, "h4_uh3.npy")[1], "SSR ENERGIES K=0").ravel()[k])
+#     g_fd = directional_fd(lambda: arr(run({**uh3, **gvb, **si}, "h4_uh3.npy")[1], "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel()[k])
 #     compare_values(g_fd, gv[k], 6, f"h3 GVB-DIIS: S{k} gradient . v = finite difference")
 
 # The pattern is not stored in the restart file: from the converged orbitals it is chosen again.

@@ -1004,7 +1004,7 @@ void REKS::finalize() {
         outfile->Printf("  [PR] final: PR_min=%.6f over %d active MOs (Loewdin populations)\n",
                         pr_min, static_cast<int>(active_mo_indices_.size()));
 
-    if (gvb_) report_convergence_quality();
+    if (gvb_ && reports(4)) report_convergence_quality();
 
     // Lagrangian of pair (from, to): lambda = sum_L C_L sum_s n^s_L[from] F^s_L[from, to]
     // = F_gen[a_from, a_to] at the state of record.
@@ -1022,12 +1022,9 @@ void REKS::finalize() {
                         static_cast<double>(sa_cassette_.n_electrons()));
     set_scalar_variable("REKS ACTIVE ORBITALS",
                         static_cast<double>(sa_cassette_.n_active_orbitals()));
-    set_scalar_variable("REKS G",
-                        static_cast<double>(sa_cassette_.n_orbitals_per_geminal()));
-    // W_PPS: SA weight of the PPS of the SCF scheme; absent when the SA pool holds none.
-    const int k_pps = sa_pps_config(sa_cassette_.scf_scheme());
-    if (k_pps >= 0)
-        set_scalar_variable("REKS W_PPS", sa_cassette_.w_configs[k_pps]);
+    set_scalar_variable("REKS INACTIVE ORBITALS", static_cast<double>(Ncore_));
+    set_scalar_variable("REKS PAIRING SCHEME", static_cast<double>(sa_cassette_.scf_scheme()));
+    set_scalar_variable("SA-REKS TOTAL ENERGY", energies_["REKS SA"]);
     if (!sa_cassette_.K_weights.empty()) {
         const auto& saw = sa_cassette_.K_weights;
         auto saw_mat = std::make_shared<Matrix>("SA-REKS WEIGHTS", 1,
@@ -1049,30 +1046,28 @@ void REKS::finalize() {
     publish_env_state();
 
     if (!si_cassettes_.empty()) {
-        {
-            // Entry i = canonical cassette index K (ascending 2S; "SSR ... K=i").
-            const int N = static_cast<int>(si_cassettes_.size());
-            auto list = std::make_shared<Matrix>("SSR SI LIST", 1, N);
-            for (int i = 0; i < N; ++i)
-                list->set(0, 0, i, static_cast<double>(i));
-            set_array_variable("SSR SI LIST", list);
-            for (int i = 0; i < N; ++i)
-                set_scalar_variable("SSR CASSETTE 2S K=" + std::to_string(i),
-                                    static_cast<double>(cassette_spin2(si_cassettes_[i])));
-        }
+        // Cassette k = 0 .. N-1 in ascending 2S; "SSR CASSETTE 2S"[k] = its 2S.
+        const int N = static_cast<int>(si_cassettes_.size());
+        set_scalar_variable("SSR CASSETTES", static_cast<double>(N));
+        auto spins = std::make_shared<Matrix>("SSR CASSETTE 2S", 1, N);
+        for (int i = 0; i < N; ++i)
+            spins->set(0, 0, i, static_cast<double>(cassette_spin2(si_cassettes_[i])));
+        set_array_variable("SSR CASSETTE 2S", spins);
 
         si_computed_ = false;
         compute_si();
 
         // Per cassette: stored state count, active orbitals and run sector.
-        for (size_t i = 0; i < si_cassettes_.size(); ++i) {
-            const std::string suf = " K=" + std::to_string(i);
-            set_scalar_variable("SSR STORED STATES" + suf,
-                                static_cast<double>(si_results_[i].n_store));
-            set_scalar_variable("SSR ACTIVE ORBITALS" + suf,
-                                static_cast<double>(si_cassettes_[i].n_active_orbitals()));
-            set_scalar_variable("SSR CASSETTE SECTOR" + suf,
+        for (int i = 0; i < N; ++i) {
+            set_scalar_variable("SSR CASSETTE SECTOR K=" + std::to_string(i),
                                 static_cast<double>(si_cassettes_[i].sector()));
+            const std::string q = reks::report::psivar_qualifier(reks::report::PsivarBlock::Cassette, i);
+            reks::report::set_qualified_scalar(
+                *this, [](const std::string& x) { return "SSR STORED STATES" + x; }, q, i == 0,
+                static_cast<double>(si_results_[i].n_store));
+            reks::report::set_qualified_scalar(
+                *this, [](const std::string& x) { return "SSR ACTIVE ORBITALS" + x; }, q, i == 0,
+                static_cast<double>(si_cassettes_[i].n_active_orbitals()));
         }
 
         namespace an = reks::analysis;
@@ -1084,6 +1079,7 @@ void REKS::finalize() {
             catalog_.has_gamma() && tasks.any() && any_props;
 
         const reks::report::ReportFrame frame = report_frame();
+        set_array_variable("SA-REKS ORBITALS", reks::studio::fock_frame_C(frame.reel, frame.Ca));
         std::vector<int> si_spin2(si_cassettes_.size());
         for (size_t i = 0; i < si_cassettes_.size(); ++i)
             si_spin2[i] = cassette_spin2(si_cassettes_[i]);
@@ -2145,10 +2141,6 @@ void REKS::print_orbitals() {
 reks::report::ReportFrame REKS::report_frame() const {
     return {catalog_, sa_cassette_, reel_, active_mo_indices_, Ncore_, nmopi_[0], Ca_, epsilon_a_,
             molecule_->irrep_labels()[0]};
-}
-
-std::string REKS::si_array_name(int K, const std::string& base) const {
-    return sector_psivar_name(si_cassettes_[K].sector(), base + " K=" + std::to_string(K));
 }
 
 bool REKS::si_velocity_moment(int K, int I, int J, std::array<double, 3>& p) const {
@@ -6015,25 +6007,14 @@ void REKS::form_G() {
     timer_off("REKS: form_G");
 }
 
-// Convergence quality of the finished GVB-DIIS run: writes wfn variables and one
-// trace line.
+// Convergence quality of the finished GVB-DIIS run: one trace line.
 //
 //   crossing  CLEAN   the final iterate cleared both gates with margin
 //             GRAZING it landed within a decade of one of them
 void REKS::report_convergence_quality() {
     const reks::GvbDiisDriver::Quality q = gvb_->quality(nmopi_[0]);
-
-    set_scalar_variable("REKS QUALITY GORB FRO", q.gorb_fro);
-    set_scalar_variable("REKS QUALITY GORB RMS", q.gorb_rms);
-    set_scalar_variable("REKS QUALITY LANDINGS", static_cast<double>(q.landings));
-    set_scalar_variable("REKS QUALITY BASIN FIRES", static_cast<double>(q.basin_fires));
-    set_scalar_variable("REKS QUALITY GRAZING", q.grazing ? 1.0 : 0.0);
-
-    if (reports(4)) {
-        outfile->Printf(
-            "  [QUALITY] iter=%d gorb_fro=%.3e gorb_rms=%.3e landings=%d basin_fires=%d crossing=%s\n",
-            iteration_, q.gorb_fro, q.gorb_rms, q.landings, q.basin_fires, q.grazing ? "GRAZING" : "CLEAN");
-    }
+    outfile->Printf("  [QUALITY] iter=%d gorb_fro=%.3e gorb_rms=%.3e landings=%d basin_fires=%d crossing=%s\n",
+                    iteration_, q.gorb_fro, q.gorb_rms, q.landings, q.basin_fires, q.grazing ? "GRAZING" : "CLEAN");
 }
 
 // SAD iteration: Fa_ = H_ + G_ of the SAD density.
@@ -6269,8 +6250,8 @@ double REKS::compute_orbital_gradient(bool, int) {
         }
         const double g_joint = std::hypot(trah_gorb_norm_, trah_gfon_norm_);
         const double gate_rms = gorb_rms(std::max(g_joint, canon_residual));
-        set_scalar_variable("REKS GORB FRO", trah_gorb_norm_);
-        set_scalar_variable("REKS GATE RMS", gate_rms);
+        set_scalar_variable("REKS ORBITAL GRADIENT NORM", trah_gorb_norm_);
+        set_scalar_variable("REKS ORBITAL GRADIENT RMS", gate_rms);
         if (reports(4))
             outfile->Printf("  [TRAH] iter=%d gate ||g_orb||=%.2e ||g_fon||=%.2e ||V-I||=%.2e\n",
                             iteration_, trah_gorb_norm_, trah_gfon_norm_, canon_residual);
@@ -6281,14 +6262,14 @@ double REKS::compute_orbital_gradient(bool, int) {
         const double gate_rms = gorb_rms(gvb_->gorb());
         gvb_->advance_gate(iteration_, gate_rms);
         const double report_rms = gorb_rms(gvb_->report_gorb());
-        set_scalar_variable("REKS GORB FRO", gvb_->report_gorb());
-        set_scalar_variable("REKS GATE RMS", report_rms);
+        set_scalar_variable("REKS ORBITAL GRADIENT NORM", gvb_->report_gorb());
+        set_scalar_variable("REKS ORBITAL GRADIENT RMS", report_rms);
         return gvb_->terminal_landing(iteration_) ? report_rms : gate_rms;
     }
 
     const double gorb = compute_full_gradient_norm(build_generalized_fock());
-    set_scalar_variable("REKS GORB FRO", gorb);
-    set_scalar_variable("REKS GATE RMS", gorb_rms(gorb));
+    set_scalar_variable("REKS ORBITAL GRADIENT NORM", gorb);
+    set_scalar_variable("REKS ORBITAL GRADIENT RMS", gorb_rms(gorb));
     return gorb_rms(gorb);
 }
 

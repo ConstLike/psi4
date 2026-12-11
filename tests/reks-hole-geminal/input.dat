@@ -121,8 +121,8 @@ for func in ("hf", "bhhlyp"):
     h = np.append(h, 2.0 - h.sum())
     nc = (wfn.nalpha() + wfn.nbeta() - 4) // 2
     n = 2.0 * wfn.occupation_a().np[nc:nc + 3]
-    s_ps, s_full = arr(wfn, "SSR ENERGIES K=0").ravel(), arr(wfn, "SSR ENERGIES K=1").ravel()
-    t_full = arr(wfn, "REKS SECTOR 1 SSR ENERGIES K=2").ravel()
+    s_ps, s_full = arr(wfn, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel(), arr(wfn, "SSR TOTAL ENERGIES (IN CASSETTE 1)").ravel()
+    t_full = arr(wfn, "SSR TOTAL ENERGIES (IN CASSETTE 2)").ravel()
     compare_values(ref[f"{func} E_SA"], wfn.variable("SCF TOTAL ENERGY"), 9, f"{tag} E_SA")  #TEST
     compare_values(ref[f"{func} h"], h, 7, f"{tag} hole FONs h_a, h_b, h_c")  #TEST
     compare_values(2.0 - h, n, 10, f"{tag} occupations n = 2 - h (2 * occupation_a)")  #TEST
@@ -157,7 +157,7 @@ for func in ("hf", "bhhlyp"):
     # for c in (0, 1):
     #     for k in (0, 1):
     #         g_fd = directional_fd(lambda: arr(run(func, {**hole, **si}, f"beh2s_{func}.npy")[1],
-    #                                           f"SSR ENERGIES K={c}").ravel()[k])
+    #                                           f"SSR TOTAL ENERGIES (IN CASSETTE {c})").ravel()[k])
     #         compare_values(g_fd, gv[2 * c + k], 6, f"{tag} S{k} gradient . v, cassette {c} = finite difference")
 
 # HF, SA = PPS1 only, sqrt limit (REKS_FON_INTERP_DELTA 1e9): E_SA = lowest root of the closed-shell hole block

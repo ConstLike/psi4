@@ -55,7 +55,6 @@ from ..p4util.exceptions import (
     ValidationError,
     docs_table_link,
 )
-from ..p4util.python_helpers import _reks_sector_psivar, _reks_state_label
 
 #from psi4.driver.molutil import *
 from ..qcdb.basislist import corresponding_basis
@@ -2130,16 +2129,11 @@ def scf_helper(name, post_scf=True, **kwargs):
                                            or scf_wfn.env_state_mode()):
         cassette, k = scf_wfn.followed_state()
         if cassette >= 0:
-            # The cassette publishes its energies under the name of its run sector.
-            n_sectors = int(round(scf_wfn.scalar_variable("REKS SPIN SECTORS")))
-            candidates = (_reks_sector_psivar(s, f"SSR ENERGIES K={cassette}")
-                          for s in range(n_sectors))
-            key = next((c for c in candidates if scf_wfn.has_array_variable(c)), None)
-            if key is None:
+            if cassette not in scf_wfn.si_list():
                 raise ValidationError(
                     f"SI_REKS_GRAD orders SI cassette {cassette} but the run has no "
                     "such cassette:\n    set si_reks_configs [[0, 1, 2, ...], ...]")
-            ssr_energies = scf_wfn.array_variable(key).to_array().flatten()
+            ssr_energies = scf_wfn.si("SSR TOTAL ENERGIES", cassette).to_array().flatten()
             if k < 0 or k >= ssr_energies.size:
                 raise ValidationError(
                     f"SI_REKS_GRAD state {k} of cassette {cassette} out of range, "
@@ -2218,7 +2212,7 @@ def scf_helper(name, post_scf=True, **kwargs):
             reks_end.append(f"Files: Molden, directory {os.path.dirname(prefix) or '.'}:")
             reks_end.append("  SA-REKS orbitals; Occup of the active MOs = FONs of set n, not natural occupations")
             reks_end.append(f"    {os.path.basename(prefix)}.molden")
-            si_run = scf_wfn.has_array_variable("SSR SI LIST")
+            si_run = scf_wfn.has_scalar_variable("SSR CASSETTES")
             for kind, name, label, needs in selected:
                 # By cassette, then name: <kind>.<state>_cassette<e>.molden.
                 names = sorted((os.path.basename(f) for f in written if f.startswith(f"{prefix}.{kind}.")),

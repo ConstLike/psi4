@@ -70,7 +70,7 @@ def reks(N, M, widths, extra):
                  "reks_gvb_diis": True, **extra})
 
 
-def roots(wfn, key="SSR ENERGIES K=0"):
+def roots(wfn, key="SSR TOTAL ENERGIES (IN CASSETTE 0)"):
     return np.asarray(wfn.array_variable(key).np).ravel()
 
 
@@ -106,7 +106,7 @@ def check_full_manifold_rdms(wfn, label, n_act_el, n_act_orb, spin2):
     # of a U(M)-invariant space at M_S = S: sum_k P_k = n N/M 1 and sum_k Q_k = n 2S/M 1 in any active basis
     # (P state 1-RDM, Q spin 1-RDM).
     pre = "REKS SECTOR 1 SSR "
-    n = roots(wfn, f"{pre}ENERGIES K=1").size
+    n = roots(wfn, "SSR TOTAL ENERGIES (IN CASSETTE 1)").size
     P = sum(np.asarray(wfn.array_variable(f"{pre}1-RDM ACTIVE STATE={k} K=1").np) for k in range(n))
     Q = sum(np.asarray(wfn.array_variable(f"{pre}SPIN 1-RDM ACTIVE STATE={k} K=1").np) for k in range(n))
     compare_values(n * n_act_el / n_act_orb * np.eye(n_act_orb), P, 10, f"{label}: sum of the {n} state 1-RDMs")  #TEST
@@ -147,7 +147,7 @@ for s in (1.0, 1.25, 1.5, 1.75, 2.0):
 h3p_c1 = mol
 reks(2, 3, [3], {**u3, "si_reks_grad": [[0]]})
 g, wfn = gradient("hf", return_wfn=True, **seed)
-t_roots = roots(wfn, "REKS SECTOR 1 SSR ENERGIES K=1")
+t_roots = roots(wfn, "SSR TOTAL ENERGIES (IN CASSETTE 1)")
 compare_values(ref["u3 E_SA"], e_sa_of(wfn), 8, "u3 C1: E_SA")  #TEST
 compare_values(ref["u3 FON"], wfn.array_variable("SA-REKS FON").np.ravel(), 6, "u3 C1: FON n_a, n_b")  #TEST
 compare_values(ref["u3 S"], roots(wfn), 6, "u3 C1: SI 2S=0 roots")  #TEST
@@ -260,7 +260,7 @@ reks(2, 4, [4], {"reks_diis_formulation": "orbital", "si_reks_2spin": [0, 2],
                  "si_reks_configs": [[["PPS1", "OSS*"]], [["full"]]]})
 e_sa, wfn = energy("hf", return_wfn=True)
 fon = wfn.array_variable("SA-REKS FON").np.ravel()
-s_roots, t_roots = roots(wfn), roots(wfn, "REKS SECTOR 1 SSR ENERGIES K=1")
+s_roots, t_roots = roots(wfn), roots(wfn, "SSR TOTAL ENERGIES (IN CASSETTE 1)")
 compare_values(ref["u4 E_SA"], e_sa, 8, "u4 Be: E_SA")  #TEST
 compare_values(ref["u4 FON"], fon, 6, "u4 Be: FON n_a, n_b, n_c")  #TEST
 compare_values([fon[1], fon[1]], [fon[2], 2.0 - fon.sum()], 6, "u4 Be: n_b = n_c = n_d")  #TEST
@@ -278,7 +278,7 @@ u23 = {"sa_reks_configs": ["PPS1"], "reks_diis_formulation": "orbital", "d_conve
        "si_reks_2spin": [0, 4], "si_reks_configs": [[["PPS1", "OSS1", "OSS2", "OSS3", "OSS4"]], [["full"]]]}
 reks(4, 5, [2, 3], {**u23, "si_reks_grad": [[0]]})
 g, wfn = gradient("hf", return_wfn=True)
-q_roots = roots(wfn, "REKS SECTOR 1 SSR ENERGIES K=1")
+q_roots = roots(wfn, "SSR TOTAL ENERGIES (IN CASSETTE 1)")
 compare_values(ref["u23 E_SA"], e_sa_of(wfn), 8, "u23 C1: E_SA")  #TEST
 compare_values(ref["u23 FON"], wfn.array_variable("SA-REKS FON").np, 6, "u23 C1: FON per geminal")  #TEST
 compare_values(ref["u23 S"], roots(wfn), 5, "u23 C1: SI 2S=0 roots")  #TEST
@@ -315,7 +315,7 @@ build_mol("h6p2", h3p(3.0) + h3p(3.0, z=3.0), "2 1")
 reks(4, 6, [3, 3], {"reks_diis_formulation": "orbital", "si_reks_2spin": [0, 4],
                     "si_reks_configs": [[["PPS1", "OSS?1", "OSS?2"]], [["full"]]], "si_reks_store_states": [-1, -1]})
 e_sa, wfn = energy("hf", return_wfn=True)
-q_roots = roots(wfn, "REKS SECTOR 1 SSR ENERGIES K=1")
+q_roots = roots(wfn, "SSR TOTAL ENERGIES (IN CASSETTE 1)")
 compare_values(ref["u33 E_SA"], e_sa, 8, "u33: E_SA")  #TEST
 compare_values(ref["u33 FON"], wfn.array_variable("SA-REKS FON").np.ravel(), 6, "u33: FON")  #TEST
 compare_values(ref["u33 S"], roots(wfn), 5, "u33: SI 2S=0 roots")  #TEST

@@ -48,7 +48,7 @@ for functional, solver, guess in runs:
     tag = f"{functional} {solver} {guess.upper()}"
     compare_values(e_ref, e_sa, 8, f"{tag} E_SA")  #TEST
     compare_values(fon_ref, wfn.array_variable("SA-REKS FON").np[0, 0], 6, f"{tag} n_a")  #TEST
-    compare_values(ssr_ref, wfn.array_variable("SSR ENERGIES").np.ravel(), 6, f"{tag} SSR")  #TEST
+    compare_values(ssr_ref, wfn.array_variable("SSR TOTAL ENERGIES").np.ravel(), 6, f"{tag} SSR")  #TEST
     clean()
 
 heh = {}
@@ -59,7 +59,7 @@ for ghost in ("", "@H 0.0 0.0 60.0\n"):
     set_options({"basis": "sto-3g", "reference": "reks", "reks": [2, 2], "scf_type": "pk",
                  "dft_grid_name": "sg1", "e_convergence": 10, "d_convergence": 8, **solvers["TRAH"]})
     e_sa, wfn = energy("m06-l", return_wfn=True)
-    heh[ghost != ""] = (wfn.nmo(), e_sa, wfn.array_variable("SSR ENERGIES").np.ravel())
+    heh[ghost != ""] = (wfn.nmo(), e_sa, wfn.array_variable("SSR TOTAL ENERGIES").np.ravel())
     clean()
 compare_integers(2, heh[False][0], "HeH+ Nmo")  #TEST
 compare_integers(3, heh[True][0], "HeH+ ghost Nmo")  #TEST
@@ -96,7 +96,7 @@ for functional, r in (("blyp", 0.80), ("blyp", 0.85), ("m06-l", 0.80), ("m06-l",
     compare_values(e_ref, e_sa, 1.0e-7, f"{tag} E_SA")  #TEST
     compare_values(True, wfn.iteration_ <= n_iter_ref + 10, f"{tag} iterations")  #TEST
     compare_values(fon_ref, wfn.array_variable("SA-REKS FON").np[0, 0], 1.0e-5, f"{tag} n_a")  #TEST
-    compare_values(ssr_ref, wfn.array_variable("SSR ENERGIES K=0").np.ravel(), 1.0e-7, f"{tag} SSR")  #TEST
+    compare_values(ssr_ref, wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np.ravel(), 1.0e-7, f"{tag} SSR")  #TEST
 core.clean()
 
 # H2 6-31G, R = 1.6 A, functionals without K (SVWN, PBE, M06-L; wPBE: x_alpha = 0, wK only):

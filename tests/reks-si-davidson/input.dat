@@ -38,8 +38,7 @@ def reks(solver, options, grad=False):
 
 
 def roots(wfn, K):
-    names = [n for n in wfn.array_variables() if n.endswith(f"SSR ENERGIES K={K}")]
-    return np.asarray(wfn.array_variable(names[0])).ravel()
+    return np.asarray(wfn.array_variable(f"SSR TOTAL ENERGIES (IN CASSETTE {K})")).ravel()
 
 
 # Direct reference and Davidson in the same run; both from the same hot seed.
@@ -63,5 +62,5 @@ compare_values(roots(w_dir, 0)[:len(E_grow)], E_grow, 1.0e-10, "edge cluster: gr
 
 # -1 on a Davidson cassette = the 50 lowest roots.
 _, w_all = reks("davidson", {"si_reks_store_states": [-1, -1]})
-compare_integers(50, int(w_all.variable("SSR STORED STATES K=0")), "store -1 on Davidson: 50 lowest roots")  #TEST
+compare_integers(50, int(w_all.variable("SSR STORED STATES (IN CASSETTE 0)")), "store -1 on Davidson: 50 lowest roots")  #TEST
 compare_values(roots(w_dir, 0)[:50], roots(w_all, 0)[:50], 1.0e-10, "store -1 on Davidson: roots = direct roots")  #TEST

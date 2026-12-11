@@ -92,28 +92,22 @@ def output_text():
     return open(core.get_output_file()).read()
 
 
-def sector(k):
-    return "" if k == 0 else f"REKS SECTOR {k} "
-
-
 def ssr_states(wfn, k=0):
-    """SSR COEFFICIENTS of cassette k as rows x n and the dense S from SSR OVERLAP SPARSE (n x n)."""
-    pre = sector(k)
-    n = arr(wfn, f"{pre}SSR HAMILTONIAN K={k}").shape[0]
+    """SSR CONFIGURATION COEFFICIENTS of cassette k as rows x n and the dense S from SSR CONFIGURATION OVERLAP SPARSE (n x n)."""
+    n = arr(wfn, f"SSR CONFIGURATION HAMILTONIAN (IN CASSETTE {k})").shape[0]
     S = np.zeros((n, n))
-    flat, v = arr(wfn, f"{pre}SSR OVERLAP SPARSE K={k}").T
+    flat, v = arr(wfn, f"SSR CONFIGURATION OVERLAP SPARSE (IN CASSETTE {k})").T
     S.flat[flat.astype(int)] = v
-    return arr(wfn, f"{pre}SSR COEFFICIENTS K={k}").reshape(-1, n), S
+    return arr(wfn, f"SSR CONFIGURATION COEFFICIENTS (IN CASSETTE {k})").reshape(-1, n), S
 
 
 def check_invariant(wfn, k, label, tol=1.0e-12):
-    """Exported states X (SSR COEFFICIENTS), E (SSR ENERGIES), H = H_SI + D_W (SSR HAMILTONIAN), S (SSR OVERLAP
-    SPARSE): X^T H X = diag E, X^T S X = I, U_r^T (H X - S X E) = 0 to tol with U_r the eigenvectors of the r
-    largest eigenvalues of S, r = n - the overlap null modes the last SI summary of cassette k printed as removed;
-    SSR DRESSING = D_W symmetric."""
-    pre = sector(k)
-    E = arr(wfn, f"{pre}SSR ENERGIES K={k}").ravel()
-    H = arr(wfn, f"{pre}SSR HAMILTONIAN K={k}")
+    """Exported states X (SSR CONFIGURATION COEFFICIENTS), E (SSR TOTAL ENERGIES), H = H_SI + D_W (SSR CONFIGURATION
+    HAMILTONIAN), S (SSR CONFIGURATION OVERLAP SPARSE): X^T H X = diag E, X^T S X = I, U_r^T (H X - S X E) = 0 to tol
+    with U_r the eigenvectors of the r largest eigenvalues of S, r = n - the overlap null modes the last SI summary of
+    cassette k printed as removed; SSR CONFIGURATION DRESSING = D_W symmetric."""
+    E = arr(wfn, f"SSR TOTAL ENERGIES (IN CASSETTE {k})").ravel()
+    H = arr(wfn, f"SSR CONFIGURATION HAMILTONIAN (IN CASSETTE {k})")
     A, S = ssr_states(wfn, k)
     n = S.shape[0]
     X = A[:len(E)].T
@@ -124,12 +118,12 @@ def check_invariant(wfn, k, label, tol=1.0e-12):
     print_out(f"\n    {label}: U_r of rank {rank} (n = {n})\n")
     w, U = np.linalg.eigh(S)
     Ur = U[:, n - rank:]
-    D = arr(wfn, f"{pre}SSR DRESSING K={k}")
+    D = arr(wfn, f"SSR CONFIGURATION DRESSING (IN CASSETTE {k})")
     compare_values(0.0, float(np.abs(X.T @ H @ X - np.diag(E)).max()), tol, f"{label}: X^T H X = diag E")  #TEST
     compare_values(0.0, float(np.abs(X.T @ S @ X - np.eye(len(E))).max()), tol, f"{label}: X^T S X = I")  #TEST
     compare_values(0.0, float(np.abs(Ur.T @ (H @ X - S @ X @ np.diag(E))).max()), tol,  #TEST
                    f"{label}: U_r^T (H X - S X E) = 0")  #TEST
-    compare_values(0.0, float(np.abs(D - D.T).max()), 1.0e-14, f"{label}: SSR DRESSING symmetric")  #TEST
+    compare_values(0.0, float(np.abs(D - D.T).max()), 1.0e-14, f"{label}: SSR CONFIGURATION DRESSING symmetric")  #TEST
 
 
 # H4 chain: windows k = 2 (2S = 0), 3 (2S = 2, the three close triplet roots), 1 (2S = 4, one configuration, no Q
@@ -137,7 +131,7 @@ def check_invariant(wfn, k, label, tol=1.0e-12):
 for tag, refs, kw in (("H4", ref_h4, {}), ("H4 + point charges", ref_h4_charges, {"external_potentials": CHARGES})):
     wfn = reks_chain(XYZ, "h4_asym", SEED, **kw)
     for k, key in enumerate(refs):
-        E = arr(wfn, f"{sector(k)}SSR ENERGIES K={k}").ravel()
+        E = arr(wfn, f"SSR TOTAL ENERGIES (IN CASSETTE {k})").ravel()
         compare_values(refs[key], E, 1.0e-9, f"{tag} {key}: Spectral dressed SI energies")  #TEST
         check_invariant(wfn, k, f"{tag} {key}")
 
@@ -188,12 +182,12 @@ no_reorient
 # Stretched asymmetric C2H4 (R_CC 2.320 A), 2S = 0 full cassette (18 configurations, rank 16), k = 2: BHHLYP/DF/SG1
 # from the copied DFT seed; HF from the converged BHHLYP orbitals.
 dft = reks_c2h4("bhhlyp", seed("c2h4_reks44_grad_dfsg1_R2.320"))
-compare_values(E_c2h4_bhhlyp_ref, arr(dft, "SSR ENERGIES K=0").ravel(), 1.0e-8,  #TEST
+compare_values(E_c2h4_bhhlyp_ref, arr(dft, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel(), 1.0e-8,  #TEST
                "C2H4 BHHLYP/DF: Spectral dressed S0, S1")  #TEST
 check_invariant(dft, 0, "C2H4 BHHLYP/DF")
 dft.to_file("c2h4_bhhlyp_spectral")
 hf = reks_c2h4("hf", "c2h4_bhhlyp_spectral.npy")
-compare_values(E_c2h4_hf_ref, arr(hf, "SSR ENERGIES K=0").ravel(), 1.0e-9, "C2H4 HF/DF: Spectral dressed S0, S1")  #TEST
+compare_values(E_c2h4_hf_ref, arr(hf, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel(), 1.0e-9, "C2H4 HF/DF: Spectral dressed S0, S1")  #TEST
 check_invariant(hf, 0, "C2H4 HF/DF")
 
 
@@ -297,7 +291,7 @@ compare_values(nac_hf_ref, d01, 1.0e-8, "Spectral C2H4 HF S0-S1 NAC")  #TEST
 #               nac[i] - d5(g) if nac is not None else "")
 # def c2h4_at(i, step):
 #     w = reks_c2h4("hf", "c2h4_hf_spectral.npy", {"e_convergence": 13, "d_convergence": 12}, fn=displaced(i, step))
-#     return arr(w, "SSR ENERGIES K=0").ravel(), ssr_states(w)
+#     return arr(w, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel(), ssr_states(w)
 # a, S0 = ssr_states(grad_hf)
 # fd_check(c2h4_at, a, S0, None, g_hf_ref, 0.0025)
 
@@ -327,7 +321,7 @@ for root, label in enumerate(("S0", "S1")):
 # fd_check of the disabled C2H4 HF block); disabled:
 # def energies_at(i, step):
 #     w = reks_chain(XYZ, "h4_asym", SEED, {"si_reks_dh_roots": [2, 2, 1]}, fn=displaced(i, step))
-#     return arr(w, "REKS SECTOR 1 SSR ENERGIES K=1").ravel(), ssr_states(w, 1)
+#     return arr(w, "SSR TOTAL ENERGIES (IN CASSETTE 1)").ravel(), ssr_states(w, 1)
 # fd_check(energies_at, None, None, None, g_t_ref, 0.005)
 
 # Spectral response on the iterative (Davidson) SI path: asymmetric H6 chain REKS(6,6)/6-31G HF (spacings 1.2 / 2.0 A),
@@ -368,7 +362,7 @@ H6_OPTS = {"e_convergence": 13, "d_convergence": 12, "reks_report_level": 4, "si
 t0 = time.time()
 dav = reks_chain(H6, "h6_asym", SEED6, H6_OPTS, fn=gradient, dh=SPECTRAL_K2, spins=[0])
 print_out(f"\n    Spectral Davidson block: {time.time() - t0:.1f} s\n")
-compare_values(E_h6_ref, arr(dav, "SSR ENERGIES K=0").ravel()[:2], 1.0e-9, "Spectral H6 Davidson: S0, S1 energies")  #TEST
+compare_values(E_h6_ref, arr(dav, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel()[:2], 1.0e-9, "Spectral H6 Davidson: S0, S1 energies")  #TEST
 for root, label in enumerate(("S0", "S1")):
     g = arr(dav, f"SSR ROOT {root} GRADIENT CASSETTE 0").ravel()
     compare_values(g_h6_ref[label], g, 1.0e-9, f"Spectral H6 Davidson {label} gradient")  #TEST
@@ -384,7 +378,7 @@ check_invariant(dav, 0, "H6 Davidson", 1.0e-10)
 # dav.to_file("h6_dav")
 # def h6_at(i, step):
 #     w = reks_chain(H6, "h6_fd", "h6_dav.npy", H6_OPTS, fn=displaced(i, step), dh=SPECTRAL_K2, spins=[0])
-#     return arr(w, "SSR ENERGIES K=0").ravel(), ssr_states(w)
+#     return arr(w, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel(), ssr_states(w)
 # _, (a, S0) = h6_at(0, 0.0)
 # fd_check(h6_at, a, S0, None, g_h6_ref, 0.00125)
 

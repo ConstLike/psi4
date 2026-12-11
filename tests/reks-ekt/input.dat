@@ -178,7 +178,7 @@ psi4.set_options({
     # SI cassette: PPS1, OSS1, DES1
     "si_reks_property_for": [[0, 1]],
     "reks_ekt": True,
-    # exports SSR HAMILTONIAN and SSR COEFFICIENTS
+    # exports SSR CONFIGURATION HAMILTONIAN and SSR CONFIGURATION COEFFICIENTS
     "reks_report_level": 3,
 })
 
@@ -193,7 +193,7 @@ def check_state(wfn, root, n_elec, label):
     P = np.asarray(wfn.array_variable(f"SSR ROOT {root} RELAXED DENSITY CASSETTE 0"))
     S = np.asarray(wfn.S())
     # MO basis of the EKT exports
-    C = np.asarray(wfn.array_variable("REKS C PATH B"))
+    C = np.asarray(wfn.array_variable("SA-REKS ORBITALS"))
 
     compare_integers(1, int(np.all(np.isfinite(ip))), f"{label}: IPs finite")  #TEST
     compare_integers(1, int(np.all(np.diff(ip) >= 0.0)), f"{label}: IPs ascending")  #TEST
@@ -207,8 +207,8 @@ def check_state(wfn, root, n_elec, label):
 
 
 def si_mixing(wfn):
-    H = np.asarray(wfn.array_variable("SSR HAMILTONIAN K=0"))
-    a = np.asarray(wfn.array_variable("SSR COEFFICIENTS K=0"))
+    H = np.asarray(wfn.array_variable("SSR CONFIGURATION HAMILTONIAN (IN CASSETTE 0)"))
+    a = np.asarray(wfn.array_variable("SSR CONFIGURATION COEFFICIENTS (IN CASSETTE 0)"))
     return abs(H[0, 1]), abs(a[0, 0] * a[0, 1])
 
 
@@ -416,7 +416,7 @@ def check_cassette_state(wfn, root, cassette, n_elec, label):
     P = np.asarray(wfn.array_variable(f"SSR ROOT {root} RELAXED DENSITY CASSETTE {cassette}"))
     S = np.asarray(wfn.S())
     # MO basis of the EKT exports
-    C = np.asarray(wfn.array_variable("REKS C PATH B"))
+    C = np.asarray(wfn.array_variable("SA-REKS ORBITALS"))
 
     compare_integers(1, int(np.all(np.isfinite(ip))), f"{label}: IPs finite")  #TEST
     compare_integers(1, int(np.all(np.diff(ip) >= 0.0)), f"{label}: IPs ascending")  #TEST
@@ -441,8 +441,8 @@ for cassette, root in ((0, 0), (1, 0), (1, 4)):
     compare_values(REF[(cassette, root)][0], ip[0], 1.0e-5, f"(4,4) cassette {cassette} S{root}: first IP")  #TEST
     compare_values(REF[(cassette, root)][1], pole[0], 1.0e-5, f"(4,4) cassette {cassette} S{root}: first pole")  #TEST
 
-E0 = np.asarray(wfn.array_variable("SSR ENERGIES K=0")).ravel()[0]
-E1 = np.asarray(wfn.array_variable("SSR ENERGIES K=1")).ravel()[0]
+E0 = np.asarray(wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)")).ravel()[0]
+E1 = np.asarray(wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 1)")).ravel()[0]
 # |IP_5 - IP_18| = 0.01084 Eh, |E0 - E1| = 0.01087 Eh; tolerance 10 |E0 - E1|
 compare_values(0.0, abs(first[(0, 0)] - first[(1, 0)]), max(1.0e-3, 10.0 * abs(E0 - E1)),  #TEST
                "S0 first IP agrees between the 5- and 18-config boards")  #TEST

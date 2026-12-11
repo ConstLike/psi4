@@ -67,7 +67,7 @@ def setup(options):
 setup({"reks": [2, 2], "reks_gvb_diis": True, "reks_use_trah": False,
        "si_reks_grad": [[1]], "si_reks_nac": [[[0, 1]]]})
 g, wfn = gradient("hf", dertype=1, molecule=h2o, return_wfn=True)
-e_ssr = wfn.array_variable("SSR ENERGIES K=0").np.ravel()
+e_ssr = wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np.ravel()
 compare_values(ref["h2o_ssr"], e_ssr, 8, "H2O (2,2) HF: SI energies S0, S1, S2")  #TEST
 compare_values(e_ssr[1], variable("CURRENT ENERGY"), 10, "H2O (2,2) HF: CURRENT ENERGY = E(S1)")  #TEST
 compare_values(ref["h2o_grad_s1"], g.np, 6, "H2O (2,2) HF: S1 gradient")  #TEST
@@ -85,9 +85,18 @@ setup({"reks": [2, 2], "reks_use_trah": True, "reks_gvb_diis": False,
 e, wfn = energy("bhhlyp", molecule=h2, return_wfn=True)
 compare_values(ref["h2_sa"], e, 8, "H2 (2,2) BHHLYP: SA energy")  #TEST
 compare_values(ref["h2_fon"], wfn.array_variable("SA-REKS FON").np[0, 0], 6, "H2 (2,2) BHHLYP: FON")  #TEST
-compare_values(ref["h2_ssr"], wfn.array_variable("SSR ENERGIES K=0").np.ravel(), 8, "H2 (2,2) BHHLYP: singlet SI energies")  #TEST
-compare_values(ref["h2_t1"], wfn.array_variable("REKS SECTOR 1 SSR ENERGIES K=1").np.ravel()[0], 8, "H2 (2,2) BHHLYP: triplet SI energy T1")  #TEST
-compare_values(2.0, wfn.variable("SSR CASSETTE 2S K=1"), 12, "H2 (2,2) BHHLYP: cassette 1 is a triplet")  #TEST
+compare_values(ref["h2_ssr"], wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np.ravel(), 8, "H2 (2,2) BHHLYP: singlet SI energies")  #TEST
+compare_values(ref["h2_t1"], wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 1)").np.ravel()[0], 8, "H2 (2,2) BHHLYP: triplet SI energy T1")  #TEST
+compare_values(2.0, wfn.array_variable("SSR CASSETTE 2S").np.ravel()[1], 12, "H2 (2,2) BHHLYP: cassette 1 is a triplet")  #TEST
+compare_values(e, wfn.variable("SA-REKS TOTAL ENERGY"), 12, "H2 (2,2) BHHLYP: SA-REKS TOTAL ENERGY = SA energy")  #TEST
+e_s = wfn.array_variable("SSR TOTAL ENERGIES").np.ravel()
+n_s = int(wfn.variable("SSR STORED STATES"))
+compare_values(e_s[:n_s], [wfn.variable(f"SSR ROOT {n} (IN CASSETTE 0) TOTAL ENERGY") for n in range(n_s)], 12,  #TEST
+               "H2 (2,2) BHHLYP: SSR ROOT n TOTAL ENERGY = SSR TOTAL ENERGIES")  #TEST
+compare_values(e_s[1:n_s] - e_s[0], [wfn.variable(f"SSR ROOT 0 -> ROOT {n} EXCITATION ENERGY") for n in range(1, n_s)],  #TEST
+               12, "H2 (2,2) BHHLYP: SSR ROOT 0 -> ROOT n EXCITATION ENERGY = E_n - E_0")  #TEST
+compare_values(ref["h2_t1"], wfn.variable("SSR ROOT 0 (IN CASSETTE 1) TOTAL ENERGY"), 8,  #TEST
+               "H2 (2,2) BHHLYP: SSR ROOT 0 (IN CASSETTE 1) TOTAL ENERGY = T1")  #TEST
 
 # (4,4) H4 HF and BHHLYP, GVB-DIIS: SA and SI energies.
 for method in ("hf", "bhhlyp"):
@@ -95,4 +104,4 @@ for method in ("hf", "bhhlyp"):
     e, wfn = energy(method, molecule=h4, return_wfn=True)
     compare_values(ref[f"h4_{method}_sa"], e, 8, f"H4 (4,4) {method.upper()}: SA energy")  #TEST
     compare_values(ref[f"h4_{method}_fon"], wfn.array_variable("SA-REKS FON").np.ravel(), 6, f"H4 (4,4) {method.upper()}: FONs")  #TEST
-    compare_values(ref[f"h4_{method}_ssr"], wfn.array_variable("SSR ENERGIES K=0").np.ravel()[:4], 8, f"H4 (4,4) {method.upper()}: lowest four SI energies")  #TEST
+    compare_values(ref[f"h4_{method}_ssr"], wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np.ravel()[:4], 8, f"H4 (4,4) {method.upper()}: lowest four SI energies")  #TEST

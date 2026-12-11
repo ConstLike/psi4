@@ -160,8 +160,8 @@ def _cubeprop_ssr(wfn: core.Wavefunction, cp: core.CubeProperties, tasks: List[s
                   cassettes: List[Tuple[int, int, int]]):
     """Cube files of the SSR_* *tasks* for every SI cassette (e, run sector s, stored
     states n_rep) of *cassettes* on *wfn* and each stored state k of the cassette, from the active
-    1-RDMs over the cassette's orbitals C = [C_core | C_act] ("REKS C PATH B K=e",
-    "REKS NCORE K=e"):
+    1-RDMs over the cassette's orbitals C = [C_core | C_act] ("SA-REKS ORBITALS",
+    "REKS INACTIVE ORBITALS"):
 
     - SSR_DENSITIES: D_k = 2 C_core C_core^T + C_act rho^(kk) C_act^T,
       ``SSR_D_<k>_cassette<e>``, and the relaxed density P^r of every
@@ -181,10 +181,11 @@ def _cubeprop_ssr(wfn: core.Wavefunction, cp: core.CubeProperties, tasks: List[s
       ``SSR_DET_<I>-<J>_cassette<e>``, from the AO NDOs C_act V.
 
     Pair rows follow I = 0, 1, ... with J = I + 1, ..., n_rep - 1 (the C++ si_pair_index
-    order) over the n_rep = "SSR STORED STATES K=e" stored states. ``<k>`` is the state
-    label of 0-based root k: S<k> in a singlet cassette, T<k+1>, Q<k+1>, ... otherwise
-    ("SSR CASSETTE 2S K=e"). The densities need SI_REKS_ANALYSIS DENSITIES, SSR_NTOS needs
-    NTO, SSR_NDOS and SSR_ATTACHMENT_DETACHMENT need EXCITON; a missing array is an error.
+    order) over the n_rep = "SSR STORED STATES (IN CASSETTE e)" stored states. ``<k>`` is
+    the state label of 0-based root k: S<k> in a singlet cassette, T<k+1>, Q<k+1>, ...
+    otherwise (entry e of "SSR CASSETTE 2S"). The densities need SI_REKS_ANALYSIS
+    DENSITIES, SSR_NTOS needs NTO, SSR_NDOS and SSR_ATTACHMENT_DETACHMENT need EXCITON; a
+    missing array is an error.
     """
     def density(D, key):
         cp.compute_density(core.Matrix.from_array(D), key)
@@ -192,7 +193,7 @@ def _cubeprop_ssr(wfn: core.Wavefunction, cp: core.CubeProperties, tasks: List[s
     for e, s, n_rep in cassettes:
         name = lambda base: _reks_sector_psivar(s, f"{base} K={e}")
         lab = lambda k: _reks_state_label(wfn, e, k)
-        C_core, C_act = _reks_ssr_core_active(wfn, e, s)
+        C_core, C_act = _reks_ssr_core_active(wfn, e)
         n_act = C_act.shape[1]
         pairs = list(itertools.combinations(range(n_rep), 2))
         if {"SSR_DENSITIES", "SSR_DIFFERENCE_DENSITIES"} & set(tasks):

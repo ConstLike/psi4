@@ -190,7 +190,7 @@ def check(lab, key, wfn, e_sa, fon, sectors, method):
     compare_values(ref[f"{key} {fon}"], arr(wfn, "SA-REKS FON"), 7, f"{lab}: FON")  #TEST
     roots = []
     for k, (s, name) in enumerate(sectors):
-        roots.append(arr(wfn, "SSR ENERGIES K=0" if k == 0 else f"REKS SECTOR {k} SSR ENERGIES K={k}"))
+        roots.append(arr(wfn, f"SSR TOTAL ENERGIES (IN CASSETTE {k})"))
         compare_values(ref[f"{key} {s}"], roots[k], dr, f"{lab}: SI {name} roots")  #TEST
     return roots
 

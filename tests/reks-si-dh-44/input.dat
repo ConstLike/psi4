@@ -1,4 +1,4 @@
-#! REKS(4,4)/6-31G HF on an asymmetric H4 chain (c1): SI_REKS_DH inter-geminal dressing on every sector of the reks44_2spin shelf -- dressed SI energies, 2S = 4 and SA unchanged by dH, hermitian SSR DRESSING, the refusal of an SA ensemble without PPS1, and dressed S0 / S1 / T1 gradients, relaxed dipoles and S0-S1 NAC; BHHLYP/DF dressed S0 / S1 gradients, relaxed dipoles and NAC on an asymmetric stretched C2H4 (4,4).
+#! REKS(4,4)/6-31G HF on an asymmetric H4 chain (c1): SI_REKS_DH inter-geminal dressing on every sector of the reks44_2spin shelf -- dressed SI energies, 2S = 4 and SA unchanged by dH, hermitian SSR CONFIGURATION DRESSING, the refusal of an SA ensemble without PPS1, and dressed S0 / S1 / T1 gradients, relaxed dipoles and S0-S1 NAC; BHHLYP/DF dressed S0 / S1 gradients, relaxed dipoles and NAC on an asymmetric stretched C2H4 (4,4).
 
 import json
 
@@ -75,14 +75,10 @@ def arr(wfn, name):
     return np.asarray(wfn.array_variable(name).np)
 
 
-def sector(k):
-    return "" if k == 0 else f"REKS SECTOR {k} "
-
-
 off = reks({"si_reks_dh": False})
 on = reks({"si_reks_dh": True})
-E_on = [arr(on, f"{sector(k)}SSR ENERGIES K={k}").ravel() for k in range(len(SPINS))]
-E_off = [arr(off, f"{sector(k)}SSR ENERGIES K={k}").ravel() for k in range(len(SPINS))]
+E_on = [arr(on, f"SSR TOTAL ENERGIES (IN CASSETTE {k})").ravel() for k in range(len(SPINS))]
+E_off = [arr(off, f"SSR TOTAL ENERGIES (IN CASSETTE {k})").ravel() for k in range(len(SPINS))]
 
 # Dressed SI energies, H_SI + dH with dH = W G W^T.
 for k, key in enumerate(ref):
@@ -97,10 +93,10 @@ compare_values(E_off[2], E_on[2], 1.0e-12, "2S=4: dH on == off")  #TEST
 for k in (0, 1):
     compare_integers(1, int(np.abs(E_on[k] - E_off[k]).max() > 1.0e-5), f"2S={SPINS[k]}: dH shifts the levels")  #TEST
 
-# SSR DRESSING of every sector is hermitian.
+# SSR CONFIGURATION DRESSING of every sector is hermitian.
 for k in range(len(SPINS)):
-    D = arr(on, f"{sector(k)}SSR DRESSING K={k}")
-    compare_values(0.0, float(np.abs(D - D.T).max()), 1.0e-14, f"2S={SPINS[k]}: SSR DRESSING hermitian")  #TEST
+    D = arr(on, f"SSR CONFIGURATION DRESSING (IN CASSETTE {k})")
+    compare_values(0.0, float(np.abs(D - D.T).max()), 1.0e-14, f"2S={SPINS[k]}: SSR CONFIGURATION DRESSING hermitian")  #TEST
 
 # E0 = E_PPS of the scheme-0 PPS: an SA ensemble without PPS1 is refused before the SCF.
 try:
@@ -161,16 +157,16 @@ compare_values(nac_ref, d01, 1.0e-8, "dressed S0-S1 NAC")  #TEST
 #     XYZ = [tuple(p) for p in X]
 #     w = reks({"si_reks_dh": True})
 #     XYZ = X0
-#     n = arr(w, "SSR HAMILTONIAN K=0").shape[0]
+#     n = arr(w, "SSR CONFIGURATION HAMILTONIAN (IN CASSETTE 0)").shape[0]
 #     S = np.zeros((n, n))
-#     for flat, v in arr(w, "SSR OVERLAP SPARSE K=0"):
+#     for flat, v in arr(w, "SSR CONFIGURATION OVERLAP SPARSE (IN CASSETTE 0)"):
 #         S[int(flat) // n, int(flat) % n] = v
-#     a_pt = arr(w, "SSR COEFFICIENTS K=0").reshape(-1, n)
-#     return arr(w, "SSR ENERGIES K=0").ravel(), arr(w, "REKS SECTOR 1 SSR ENERGIES K=1").ravel(), a_pt, S
-# n0 = arr(grad, "SSR HAMILTONIAN K=0").shape[0]
-# a = arr(grad, "SSR COEFFICIENTS K=0").reshape(-1, n0)
+#     a_pt = arr(w, "SSR CONFIGURATION COEFFICIENTS (IN CASSETTE 0)").reshape(-1, n)
+#     return arr(w, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel(), arr(w, "SSR TOTAL ENERGIES (IN CASSETTE 1)").ravel(), a_pt, S
+# n0 = arr(grad, "SSR CONFIGURATION HAMILTONIAN (IN CASSETTE 0)").shape[0]
+# a = arr(grad, "SSR CONFIGURATION COEFFICIENTS (IN CASSETTE 0)").reshape(-1, n0)
 # S0 = np.zeros((n0, n0))
-# for flat, v in arr(grad, "SSR OVERLAP SPARSE K=0"):
+# for flat, v in arr(grad, "SSR CONFIGURATION OVERLAP SPARSE (IN CASSETTE 0)"):
 #     S0[int(flat) // n0, int(flat) % n0] = v
 # h = 0.005
 # for i in range(12):
@@ -189,7 +185,7 @@ compare_values(nac_ref, d01, 1.0e-8, "dressed S0-S1 NAC")  #TEST
 #         field = [0.0, 0.0, 0.0]
 #         field[c] = k * F
 #         w = reks({"si_reks_dh": True, "perturb_h": True, "perturb_with": "DIPOLE", "perturb_dipole": field})
-#         pts[k] = arr(w, "SSR ENERGIES K=0").ravel(), arr(w, "REKS SECTOR 1 SSR ENERGIES K=1").ravel()
+#         pts[k] = arr(w, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel(), arr(w, "SSR TOTAL ENERGIES (IN CASSETTE 1)").ravel()
 #     d5 = lambda y: (y[-2] - 8 * y[-1] + 8 * y[1] - y[2]) / (12 * F)
 #     fd = {"S0": d5({k: p[0][0] for k, p in pts.items()}), "S1": d5({k: p[0][1] for k, p in pts.items()}),
 #           "T1": d5({k: p[1][0] for k, p in pts.items()})}
@@ -258,7 +254,7 @@ set_options({"basis": "6-31g(d)", "scf_type": "df", "dft_grid_name": "SG1", "ref
              "si_reks_dh": True, "reks_cpreks_conv": 1.0e-10, "si_reks_grad": [[0, 1]],
              "si_reks_nac": [[[0, 1]]], "si_reks_property_for": [[0, 1]]})
 grad_dft = gradient("bhhlyp", restart_file=seed("c2h4_reks44_grad_dfsg1_R2.320"), return_wfn=True)[1]
-compare_values(E_c2h4_ref, arr(grad_dft, "SSR ENERGIES K=0").ravel()[:2], 1.0e-8,  #TEST
+compare_values(E_c2h4_ref, arr(grad_dft, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel()[:2], 1.0e-8,  #TEST
                "BHHLYP/DF dressed S0, S1 energies")  #TEST
 for label, root in {"S0": 0, "S1": 1}.items():
     g = arr(grad_dft, f"SSR ROOT {root} GRADIENT CASSETTE 0").ravel()

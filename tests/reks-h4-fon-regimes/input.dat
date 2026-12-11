@@ -73,10 +73,10 @@ for regime, regime_solvers in runs.items():
         tag = f"{regime} {solver}"
         compare_values(e_ref, e_sa, 8, f"{tag}: E_SA")  #TEST
         compare_values(fon_ref, wfn.array_variable("SA-REKS FON").np.ravel(), 6, f"{tag}: bonding FONs")  #TEST
-        compare_values(ssr0, variable("SSR ENERGIES").np.ravel(), 5, f"{tag}: SSR energies 2S=0")  #TEST
-        compare_values(ssr2, variable("REKS SECTOR 1 SSR ENERGIES K=1").np.ravel(), 5,  #TEST
+        compare_values(ssr0, variable("SSR TOTAL ENERGIES").np.ravel(), 5, f"{tag}: SSR energies 2S=0")  #TEST
+        compare_values(ssr2, variable("SSR TOTAL ENERGIES (IN CASSETTE 1)").np.ravel(), 5,  #TEST
                        f"{tag}: SSR energies 2S=2")  #TEST
-        compare_values(ssr4, variable("REKS SECTOR 2 SSR ENERGIES K=2").np.ravel(), 5,  #TEST
+        compare_values(ssr4, variable("SSR TOTAL ENERGIES (IN CASSETTE 2)").np.ravel(), 5,  #TEST
                        f"{tag}: SSR energies 2S=4")  #TEST
         niter = int(variable("SCF ITERATIONS"))
         compare_values(True, niter <= 80, f"{tag}: iterations")  #TEST

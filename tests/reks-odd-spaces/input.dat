@@ -71,7 +71,7 @@ compare_values(e_rohf, e_top, 8, "(5,5) top manifold = ROHF sextet")  #TEST
 
 # SI roots; the SOMO row of the SA occupations; state labels.
 e_sa, wfn = run("hf", mol("0 2", H3), (3, 3), si_reks_property_for=[["D1"]])
-compare_values(ref["h3 D"], wfn.array_variable("SSR ENERGIES K=0").np.ravel()[:4], 7, "(3,3) D roots")  #TEST
+compare_values(ref["h3 D"], wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np.ravel()[:4], 7, "(3,3) D roots")  #TEST
 compare_values(0.5, wfn.occupation_a().np[1], 10, "SOMO occupation per spin")  #TEST
 
 # Standard ensemble.
@@ -140,7 +140,7 @@ for s in (-2, -1, 1, 2):
     _, w = run("hf", h5, (5, 5), restart="h5_ref.npy", si_reks_analysis=[], si_reks_print_states=0, perturb_h=True,
                perturb_with="dipole", perturb_dipole=list(s * F_FF * U_FF),
                **{**H5_SI, "si_reks_2spin": [1], "si_reks_configs": [[["full"]]]})
-    e_F[s] = np.asarray(w.array_variable("SSR ENERGIES K=0").np).ravel()[1]
+    e_F[s] = np.asarray(w.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np).ravel()[1]
 e_F = (e_F[-2] - 8.0 * e_F[-1] + 8.0 * e_F[1] - e_F[2]) / 12.0
 compare_values(e_F / F_FF, float(mu_D1 @ U_FF), 1.0e-6, "(5,5) H5 D1 relaxed dipole vs 5-point finite field")  #TEST
 
@@ -148,7 +148,7 @@ compare_values(e_F / F_FF, float(mu_D1 @ U_FF), 1.0e-6, "(5,5) H5 D1 relaxed dip
 #   v = random unit vector; g.v vs [E(-2h) - 8 E(-h) + 8 E(h) - E(2h)] / (12 h); HF diff: SA <= 6e-8,
 #   D1 6e-8 (the relaxed SI FONs of schemes 1 and 2 sit 3e-8 below the bound 2); at e 12 / d 10 D1 <= 1.3e-9 over
 #   three v, at the test convergence other v reach 1e-5 (SCF convergence noise of the displaced points).
-#   def e_root(x): run at x with guess read and the converged seed; return SSR ENERGIES K=0[1]
+#   def e_root(x): run at x with guess read and the converged seed; return SSR TOTAL ENERGIES (IN CASSETTE 0)[1]
 beh2 = mol("1 2", BEH2, ["Be", "H", "H"])
 _, seed = run("hf", beh2, (3, 3))
 seed.to_file("odd_seed")

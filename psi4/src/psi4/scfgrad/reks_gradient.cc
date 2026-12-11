@@ -508,12 +508,9 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
         const std::string lI = state_of(e, I);
         const std::string lJ = state_of(e, J);
         const std::string pair = reks::report::nac_label(wfn->si_cassette_spin2(e), I, J, e);
-        const std::string e_name = wfn->si_array_name(e, "SSR ENERGIES");
-        double gap = 0.0;
-        if (wfn->has_array_variable(e_name)) {
-            const auto E = wfn->array_variable(e_name);
-            gap = E->get(0, 0, J) - E->get(0, 0, I);
-        }
+        const auto E = wfn->array_variable(
+            "SSR TOTAL ENERGIES" + reks::report::psivar_qualifier(reks::report::PsivarBlock::Cassette, e));
+        const double gap = E->get(0, 0, J) - E->get(0, 0, I);
         const double dn = std::sqrt(d_ij->sum_of_squares());
         any_nac = true;
         if (!report) return;

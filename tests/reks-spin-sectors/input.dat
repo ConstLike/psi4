@@ -92,14 +92,14 @@ def arr(wfn, name):
 g, wfn = reks("h4", X_H4, {**SA44, **SI44, "si_reks_grad": [[], [], [0], []],
                            "si_reks_nac": [[[1, 2]], [], [[0, 1]], []],
                            "si_reks_property_for": [[], [], ["T1..T2"], []]}, grad=True)
-E_T = arr(wfn, "REKS SECTOR 1 SSR ENERGIES K=2").ravel()
+E_T = arr(wfn, "SSR TOTAL ENERGIES (IN CASSETTE 2)").ravel()
 vals["h4 E_SA"] = wfn.variable("SCF TOTAL ENERGY")
-vals["h4 S"] = arr(wfn, "SSR ENERGIES K=0").ravel()[:3]
+vals["h4 S"] = arr(wfn, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel()[:3]
 vals["h4 T full"] = E_T
-vals["h4 T_PPS1"] = arr(wfn, "REKS SECTOR 1 SSR ENERGIES K=1").ravel()[0]
-vals["h4 Q1"] = arr(wfn, "REKS SECTOR 2 SSR ENERGIES K=3").ravel()[0]
+vals["h4 T_PPS1"] = arr(wfn, "SSR TOTAL ENERGIES (IN CASSETTE 1)").ravel()[0]
+vals["h4 Q1"] = arr(wfn, "SSR TOTAL ENERGIES (IN CASSETTE 3)").ravel()[0]
 compare_values(E_T[0], variable("CURRENT ENERGY"), 1.0e-10, "CURRENT ENERGY = T1 of cassette 2")  #TEST
-compare_values([0.0, 2.0, 2.0, 4.0], [wfn.variable(f"SSR CASSETTE 2S K={K}") for K in range(4)], 1.0e-12,  #TEST
+compare_values([0.0, 2.0, 2.0, 4.0], wfn.array_variable("SSR CASSETTE 2S").np.ravel(), 1.0e-12,  #TEST
                "cassette spins 2S = 0, 2, 2, 4")  #TEST
 
 d = arr(wfn, "SSR NAC 0 1 CASSETTE 2")
@@ -130,7 +130,7 @@ nac12_ref = [[-0.000150176620, -0.001930230913, -0.058070235016],  #TEST
              [-0.000660684937, 0.000831024447, -0.060813393639]]  #TEST
 d12 = d_s * np.sign(np.vdot(d_s, np.array(nac12_ref)))
 compare_values(np.array(nac12_ref), d12, 1.0e-8, "S1-S2 NAC of the rank-deficient cassette 0")  #TEST
-fwd = {"E": arr(wfn, "SSR ENERGIES K=0").ravel(), "mu": arr(wfn, "SSR PERMANENT DIPOLES K=0"),
+fwd = {"E": arr(wfn, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel(), "mu": arr(wfn, "SSR PERMANENT DIPOLES K=0"),
        "g T1": arr(wfn, "SSR ROOT 0 GRADIENT CASSETTE 2")}
 
 for k in (0, 1):
@@ -195,7 +195,7 @@ p1, c = np.array([0.10, 0.90, 1.30]), np.array([0.05, 0.45, 1.95])
 X_SYM = np.array([np.zeros(3), p1, 2 * c - p1, 2 * c]) / BOHR
 _, w = reks("h4", X_SYM, {**SA44, "si_reks_2spin": [2], "si_reks_configs": [[["full"]]], "si_reks_print_states": 0,
                           "si_reks_analysis": ["FRAGMENT_COUPLINGS", "TRANSITION_DIPOLE"]})
-E_sym = arr(w, "REKS SECTOR 1 SSR ENERGIES K=0").ravel()
+E_sym = arr(w, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel()
 V_fsd = arr(w, "REKS SECTOR 1 SSR FSD COUPLINGS 1 2 K=0")
 mu_sym = arr(w, "REKS SECTOR 1 SSR TRANSITION DIPOLES K=0")
 gu = [(I, J) for I in range(V_fsd.shape[0]) for J in range(I + 1, V_fsd.shape[0])
@@ -217,7 +217,7 @@ s = np.sign(p01 @ arr(wfn, "REKS SECTOR 1 SSR VELOCITY TRANSITION DIPOLES K=2")[
 compare_values(-s * d, arr(wfn, "SSR NAC 1 0 CASSETTE 2"), 1.0e-10, "T2-T1 NAC = -s (T1-T2 NAC)")  #TEST
 s = np.sign(p12 @ pair_row(arr(wfn, "SSR VELOCITY TRANSITION DIPOLES K=0"), 1, 2))
 compare_values(-s * d_s, arr(wfn, "SSR NAC 2 1 CASSETTE 0"), 1.0e-10, "S2-S1 NAC = -s (S1-S2 NAC), reversed cassette 0")  #TEST
-compare_values(fwd["E"], arr(wfn, "SSR ENERGIES K=0").ravel(), 1.0e-10, "reversed cassette 0: SI energies")  #TEST
+compare_values(fwd["E"], arr(wfn, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel(), 1.0e-10, "reversed cassette 0: SI energies")  #TEST
 compare_values(fwd["mu"], arr(wfn, "SSR PERMANENT DIPOLES K=0"), 1.0e-9, "reversed cassette 0: state dipoles")  #TEST
 compare_values(fwd["g T1"], arr(wfn, "SSR ROOT 0 GRADIENT CASSETTE 2"), 1.0e-10,  #TEST
                "reversed cassette 0: T1 gradient of cassette 2")  #TEST
@@ -226,14 +226,14 @@ compare_values(fwd["g T1"], arr(wfn, "SSR ROOT 0 GRADIENT CASSETTE 2"), 1.0e-10,
 # s_max; the cutoff 0.6 drops the 16 modes s <= 0.6 s_max, the kept roots are S-orthonormal eigenvectors of H.
 _, wfn = reks("h4", X_H4, {**SA44, **QUIET, "si_reks_configs": [[["full"]]], "si_reks_overlap_cutoff": 0.6,
                            "reks_report_level": 3})
-H_c = arr(wfn, "SSR HAMILTONIAN K=0")
+H_c = arr(wfn, "SSR CONFIGURATION HAMILTONIAN (IN CASSETTE 0)")
 n_c = H_c.shape[0]
 S_c = np.zeros((n_c, n_c))
-sp = arr(wfn, "SSR OVERLAP SPARSE K=0")
+sp = arr(wfn, "SSR CONFIGURATION OVERLAP SPARSE (IN CASSETTE 0)")
 S_c.flat[sp[:, 0].astype(int)] = sp[:, 1]
 s_c = np.linalg.eigvalsh(S_c)
-X_c = arr(wfn, "SSR COEFFICIENTS K=0").reshape(-1, n_c)
-E_c = arr(wfn, "SSR ENERGIES K=0").ravel()
+X_c = arr(wfn, "SSR CONFIGURATION COEFFICIENTS (IN CASSETTE 0)").reshape(-1, n_c)
+E_c = arr(wfn, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel()
 compare_integers(int((s_c > 0.6 * s_c.max()).sum()), E_c.size, "overlap cutoff 0.6: roots = modes above 0.6 s_max")  #TEST
 compare_integers(2, E_c.size, "overlap cutoff 0.6: 2 of 18 modes kept")  #TEST
 compare_values(np.eye(E_c.size), X_c @ S_c @ X_c.T, 1.0e-10, "overlap cutoff 0.6: X S X^T = 1")  #TEST
@@ -255,9 +255,9 @@ for label, gr in (("T_PPS1", g_T), ("T1", g_T12[0]), ("T2", g_T12[1]), ("Q1", g_
 e_T, e_T12, e_Q = {}, {}, {}
 for s in (-2, -1, 1, 2):
     _, w = reks("h4", X_H4 + s * H_FD * V_H4, {**SA44, **SI44, **QUIET})
-    e_T[s] = arr(w, "REKS SECTOR 1 SSR ENERGIES K=1").ravel()[0]
-    e_T12[s] = arr(w, "REKS SECTOR 1 SSR ENERGIES K=2").ravel()[:2]
-    e_Q[s] = arr(w, "REKS SECTOR 2 SSR ENERGIES K=3").ravel()[0]
+    e_T[s] = arr(w, "SSR TOTAL ENERGIES (IN CASSETTE 1)").ravel()[0]
+    e_T12[s] = arr(w, "SSR TOTAL ENERGIES (IN CASSETTE 2)").ravel()[:2]
+    e_Q[s] = arr(w, "SSR TOTAL ENERGIES (IN CASSETTE 3)").ravel()[0]
 compare_values(stencil(e_T) / H_FD, float((g_T * V_H4).sum()), 1.0e-6, "T_PPS1 gradient vs 5-point FD, h = 0.01")  #TEST
 compare_values(stencil(e_T12) / H_FD, [float((gr * V_H4).sum()) for gr in g_T12], 1.0e-6,  #TEST
                "T1, T2 (full 2S = 2) gradients vs 5-point FD, h = 0.01")  #TEST
@@ -267,7 +267,7 @@ e_F = {}
 for s in (-2, -1, 1, 2):
     _, w = reks("h4", X_H4, {**SA44, **SI44, **QUIET, "perturb_h": True, "perturb_with": "dipole",
                              "perturb_dipole": list(s * F_FF * U_FF)})
-    e_F[s] = arr(w, "REKS SECTOR 1 SSR ENERGIES K=1").ravel()[0]
+    e_F[s] = arr(w, "SSR TOTAL ENERGIES (IN CASSETTE 1)").ravel()[0]
 compare_values(stencil(e_F) / F_FF, float(mu_T @ U_FF), 1.0e-6, "T_PPS1 relaxed dipole vs 5-point finite field")  #TEST
 
 # (4,4) SA over two pairing schemes
@@ -278,12 +278,12 @@ vals["h4 E_SA 2 schemes"] = e_sa
 # (6,6) H6: SI energies 2S = 2, 4, 6; 2S = 6 gradient vs FD
 SI66 = {"si_reks_2spin": [2, 4, 6], "si_reks_configs": [[["full"]], [["full"]], [["full"]]]}
 e_sa, wfn = reks("h6", Z_H6, {**SA66, **SI66})
-compare_values([2.0, 4.0, 6.0], [wfn.variable(f"SSR CASSETTE 2S K={K}") for K in range(3)], 1.0e-12,  #TEST
+compare_values([2.0, 4.0, 6.0], wfn.array_variable("SSR CASSETTE 2S").np.ravel(), 1.0e-12,  #TEST
                "(6,6) cassette spins 2S = 2, 4, 6")  #TEST
 vals["h6 E_SA"] = e_sa
-vals["h6 T"] = arr(wfn, "REKS SECTOR 1 SSR ENERGIES K=0").ravel()[:3]
-vals["h6 Q"] = arr(wfn, "REKS SECTOR 2 SSR ENERGIES K=1").ravel()[:3]
-vals["h6 Sx1"] = arr(wfn, "REKS SECTOR 3 SSR ENERGIES K=2").ravel()[0]
+vals["h6 T"] = arr(wfn, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel()[:3]
+vals["h6 Q"] = arr(wfn, "SSR TOTAL ENERGIES (IN CASSETTE 1)").ravel()[:3]
+vals["h6 Sx1"] = arr(wfn, "SSR TOTAL ENERGIES (IN CASSETTE 2)").ravel()[0]
 
 SI66_6 = {"si_reks_2spin": [6], "si_reks_configs": [[["full"]]]}
 g, wfn = reks("h6", Z_H6, {**SA66, **SI66_6, "si_reks_grad": [[0]]}, grad=True)
@@ -292,7 +292,7 @@ compare_values(np.zeros(3), g_6.sum(axis=0), 1.0e-10, "(6,6) 2S=6 gradient: tran
 e_6 = {}
 for s in (-2, -1, 1, 2):
     _, w = reks("h6", Z_H6 + s * H_FD * V_H6, {**SA66, **SI66_6, **QUIET})
-    e_6[s] = arr(w, "REKS SECTOR 1 SSR ENERGIES K=0").ravel()[0]
+    e_6[s] = arr(w, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel()[0]
 compare_values(stencil(e_6) / H_FD, float(g_6[:, 2] @ V_H6), 1.0e-6, "(6,6) 2S=6 gradient vs 5-point FD, h = 0.01")  #TEST
 
 # (6,6) the full 2S = 4 cassette as the only SI cassette (its FONs relaxed in its own sector, SA in sector 0)
@@ -302,7 +302,7 @@ g_4 = g.np
 e_4 = {}
 for s in (-2, -1, 1, 2):
     _, w = reks("h6", Z_H6 + s * H_FD * V_H6, {**SA66, **SI66_4, **QUIET})
-    e_4[s] = arr(w, "REKS SECTOR 1 SSR ENERGIES K=0").ravel()[0]
+    e_4[s] = arr(w, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel()[0]
 compare_values(stencil(e_4) / H_FD, float(g_4[:, 2] @ V_H6), 1.0e-6, "(6,6) lone 2S=4 cassette gradient vs 5-point FD, h = 0.01")  #TEST
 
 # Per-cassette lists follow the typed cassette order of SI_REKS_2SPIN: SI_REKS_GRAD [[0]] follows the first typed
@@ -311,11 +311,12 @@ for spins in ([2, 0], [0, 2]):
     _, w = reks("h4", X_H4, {**SA44, **QUIET, "si_reks_2spin": spins, "si_reks_configs": [[["full"]], [["full"]]],
                              "si_reks_grad": [[0]], "si_reks_store_states": [1, 2]})
     K, root = w.followed_state()
-    compare_values(float(spins[0]), w.variable(f"SSR CASSETTE 2S K={K}"), 1.0e-12,  #TEST
+    cassette_2s = w.array_variable("SSR CASSETTE 2S").np.ravel()
+    compare_values(float(spins[0]), cassette_2s[K], 1.0e-12,  #TEST
                    f"SI_REKS_2SPIN {spins}, SI_REKS_GRAD [[0]]: followed cassette 2S = {spins[0]}")  #TEST
     compare_integers(0, root, f"SI_REKS_2SPIN {spins}, SI_REKS_GRAD [[0]]: followed root 0")  #TEST
-    K_of = {int(round(w.variable(f"SSR CASSETTE 2S K={k}"))): k for k in range(2)}
-    compare_values([1.0, 2.0], [w.variable(f"SSR STORED STATES K={K_of[s]}") for s in spins], 1.0e-12,  #TEST
+    K_of = {int(round(x)): k for k, x in enumerate(cassette_2s)}
+    compare_values([1.0, 2.0], [w.variable(f"SSR STORED STATES (IN CASSETTE {K_of[s]})") for s in spins], 1.0e-12,  #TEST
                      f"SI_REKS_2SPIN {spins}, SI_REKS_STORE_STATES [1, 2]: stored states by typed cassette")  #TEST
 
 for k in ref:  #TEST

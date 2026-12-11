@@ -457,14 +457,13 @@ def _wfn_si_list(wfn: core.Wavefunction) -> list:
     """Return the ordered list of SI module indices available in this wavefunction.
 
     Each index is the canonical cassette index K (ascending 2S, as printed), matching
-    the "<BASE> K=<K>" array-variable suffix. Returns an empty list if no SI
-    post-SCF was performed (SA-only or non-REKS wavefunction). Reads the
-    'SSR SI LIST' array variable.
+    the " (IN CASSETTE K)" qualifier of the array-variable names. Returns an empty list
+    if no SI post-SCF was performed (SA-only or non-REKS wavefunction). Reads the
+    'SSR CASSETTES' scalar variable.
     """
-    if not wfn.has_array_variable("SSR SI LIST"):
+    if not wfn.has_scalar_variable("SSR CASSETTES"):
         return []
-    arr = wfn.array_variable("SSR SI LIST").to_array().flatten()
-    return [int(round(x)) for x in arr]
+    return list(range(int(round(wfn.scalar_variable("SSR CASSETTES")))))
 
 
 def _wfn_si(wfn: core.Wavefunction, base: str, K: Optional[int] = None) -> core.Matrix:
@@ -473,12 +472,12 @@ def _wfn_si(wfn: core.Wavefunction, base: str, K: Optional[int] = None) -> core.
     Parameters
     ----------
     base : str
-        Base name, e.g. "SSR ENERGIES", "SSR HAMILTONIAN", "SSR PERMANENT DIPOLES".
+        Base name, e.g. "SSR TOTAL ENERGIES", "SSR CONFIGURATION HAMILTONIAN".
     K : int, optional
         Canonical cassette index K (ascending 2S, as printed), as returned
-        by wfn.si_list(). When None, returns the primary alias (K=0).
+        by wfn.si_list(). When None, returns the unqualified name (cassette 0).
     """
-    key = base if K is None else f"{base} K={K}"
+    key = base if K is None else f"{base} (IN CASSETTE {K})"
     return wfn.array_variable(key)
 
 
@@ -1724,13 +1723,11 @@ def _reks_sector_psivar(s: int, name: str) -> str:
 
 def _reks_ssr_cassettes(wfn: core.Wavefunction) -> List[Tuple[int, int, int]]:
     """(cassette e, run sector s, stored states n) of every SI cassette of *wfn* that
-    stores state properties (SI_REKS_STORE_STATES > 0), ascending in e: "SSR SI LIST",
-    "SSR CASSETTE SECTOR K=e", "SSR STORED STATES K=e"."""
-    if not wfn.has_array_variable("SSR SI LIST"):
-        return []
+    stores state properties (SI_REKS_STORE_STATES > 0), ascending in e: "SSR CASSETTES",
+    "SSR CASSETTE SECTOR K=e", "SSR STORED STATES (IN CASSETTE e)"."""
     found = []
-    for e in (int(round(x)) for x in wfn.array_variable("SSR SI LIST").np.ravel()):
-        n = int(round(wfn.scalar_variable(f"SSR STORED STATES K={e}")))
+    for e in wfn.si_list():
+        n = int(round(wfn.scalar_variable(f"SSR STORED STATES (IN CASSETTE {e})")))
         if n > 0:
             found.append((e, int(round(wfn.scalar_variable(f"SSR CASSETTE SECTOR K={e}"))), n))
     return found
@@ -1748,17 +1745,18 @@ def _reks_ssr_array(wfn: core.Wavefunction, e: int, s: int, base: str, task: str
 
 def _reks_state_label(wfn: core.Wavefunction, e: int, k: int) -> str:
     """Label of root k (0-based) of SI cassette e, core.REKS.state_label of its 2S
-    ("SSR CASSETTE 2S K=e"): S{k}, D{k} in the lowest manifold, X{k+1} otherwise, X = T, Qa,
-    Q, Sx, Sp, Oc, N, De, U, Du, Tr for 2S = 2 .. 12."""
-    spin2 = int(round(wfn.scalar_variable(f"SSR CASSETTE 2S K={e}")))
+    (entry e of "SSR CASSETTE 2S"): S{k}, D{k} in the lowest manifold, X{k+1} otherwise,
+    X = T, Qa, Q, Sx, Sp, Oc, N, De, U, Du, Tr for 2S = 2 .. 12."""
+    spin2 = int(round(wfn.array_variable("SSR CASSETTE 2S").np.ravel()[e]))
     return core.REKS.state_label(spin2, k)
 
 
-def _reks_ssr_core_active(wfn: core.Wavefunction, e: int, s: int) -> Tuple[np.ndarray, np.ndarray]:
-    """Core and active MO columns (AO basis) of SI cassette e in run sector s: columns
-    [0, Ncore) and [Ncore, Ncore + N_act) of "REKS C PATH B K=e", the orbitals the
-    cassette's active 1-RDMs and natural orbitals are expressed in."""
-    C = wfn.array_variable(_reks_sector_psivar(s, f"REKS C PATH B K={e}")).np
-    ncore = int(round(wfn.array_variable(_reks_sector_psivar(s, f"REKS NCORE K={e}")).np[0, 0]))
-    n_act = int(round(wfn.scalar_variable(f"SSR ACTIVE ORBITALS K={e}")))
+def _reks_ssr_core_active(wfn: core.Wavefunction, e: int) -> Tuple[np.ndarray, np.ndarray]:
+    """Core and active MO columns (AO basis) of SI cassette e: columns [0, Ncore) and
+    [Ncore, Ncore + N_act) of "SA-REKS ORBITALS" (Ncore = "REKS INACTIVE ORBITALS",
+    N_act = "SSR ACTIVE ORBITALS (IN CASSETTE e)"), the orbitals the cassette's active
+    1-RDMs and natural orbitals are expressed in."""
+    C = wfn.array_variable("SA-REKS ORBITALS").np
+    ncore = int(round(wfn.scalar_variable("REKS INACTIVE ORBITALS")))
+    n_act = int(round(wfn.scalar_variable(f"SSR ACTIVE ORBITALS (IN CASSETTE {e})")))
     return C[:, :ncore], C[:, ncore:ncore + n_act]

@@ -221,8 +221,8 @@ def fon_block(val_name, meta_name, prefix):
 
 
 n_sec = int(round(wfn.scalar_variable("REKS SPIN SECTORS")))
-si_list = [int(round(x)) for x in wfn.array_variable("SSR SI LIST").np.ravel()]
-sector_of = {K: next(s for s in range(n_sec) if wfn.has_array_variable(sector_name(s, f"SSR ENERGIES K={K}")))
+si_list = range(int(round(wfn.scalar_variable("SSR CASSETTES"))))
+sector_of = {K: next(s for s in range(n_sec) if wfn.has_array_variable(sector_name(s, f"SSR NATURAL OCCUPATIONS K={K}")))
              for K in si_list}
 
 generations = (("FON", "n"), ("M FON", "m"), ("U FON", "u"))
@@ -245,7 +245,7 @@ compare_arrays(np.array([ref["fon"][k] for k in keys]), np.array([fon.get(k, np.
 
 for K in si_list:
     s = sector_of[K]
-    E_si = wfn.array_variable(sector_name(s, f"SSR ENERGIES K={K}")).np.ravel()
+    E_si = wfn.array_variable(f"SSR TOTAL ENERGIES (IN CASSETTE {K})").np.ravel()
     occ = wfn.array_variable(sector_name(s, f"SSR NATURAL OCCUPATIONS K={K}")).np
     physical = E_si[(occ.min(axis=1) >= -PENALTY_TOL) & (occ.max(axis=1) <= 2.0 + PENALTY_TOL)]
     roots = np.array(ref["roots"][K])  #TEST

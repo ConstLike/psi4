@@ -90,8 +90,12 @@ std::string fon_psivar_name(const std::string& label, int gen, int spin2);
 void set_qualified_array(Wavefunction& wfn, const std::function<std::string(const std::string&)>& name,
                          const std::string& q, bool alias, SharedMatrix M);
 
+/// Scalar twin of set_qualified_array: the scalar variable name(q) and, when alias, name("").
+void set_qualified_scalar(Wavefunction& wfn, const std::function<std::string(const std::string&)>& name,
+                          const std::string& q, bool alias, double v);
+
 /// Variable name of run sector s: s = 0 keeps `name`, s > 0 gives
-/// "REKS SECTOR s <name without a leading 'REKS '>" ("SSR ENERGIES K=0" -> "REKS SECTOR 1 SSR ENERGIES K=0").
+/// "REKS SECTOR s <name without a leading 'REKS '>" ("SSR NTO WEIGHTS K=0" -> "REKS SECTOR 1 SSR NTO WEIGHTS K=0").
 std::string sector_psivar_name(int s, const std::string& name);
 
 /// rank[mo] = position of mo when all nmo MOs of irrep 0 are sorted by (epsilon, mo) ascending.

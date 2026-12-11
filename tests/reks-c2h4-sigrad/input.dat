@@ -60,7 +60,7 @@ def deck_gradients(deck):
     psi4.set_options(dict(BASE, si_reks_grad=deck))
     _, wfn = psi4.gradient("bhhlyp", dertype=1, return_wfn=True, molecule=c2h4_d2h)
     grads = {r: np.asarray(wfn.array_variable(f"SSR ROOT {r} GRADIENT CASSETTE 0")) for r in deck[0]}
-    return grads, np.asarray(wfn.array_variable("SSR ENERGIES")).flatten()
+    return grads, np.asarray(wfn.array_variable("SSR TOTAL ENERGIES")).flatten()
 
 
 batch, E = deck_gradients([[0, 1]])
@@ -182,7 +182,7 @@ for func, scf_type, tag in (("bhhlyp", "df", ""), ("wb97", "pk", "wB97/PK "), ("
     g0, wfn = psi4.gradient(func, dertype=1, restart_file=reks_npy, return_wfn=True)
     g0 = np.asarray(g0)
     g4 = np.asarray(wfn.array_variable("SSR ROOT 4 GRADIENT CASSETTE 1"))
-    E_si = np.asarray(wfn.array_variable("SSR ENERGIES K=1")).ravel()
+    E_si = np.asarray(wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 1)")).ravel()
     E_s0 = psi4.variable("CURRENT ENERGY")
     E_s4 = float(E_si[4])
 
@@ -237,7 +237,7 @@ set {
 
 grad, wfn = gradient('bhhlyp', dertype=1, return_wfn=True)
 
-e_t1 = wfn.array_variable("REKS SECTOR 1 SSR ENERGIES K=1").np.flatten()[0]
+e_t1 = wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 1)").np.flatten()[0]
 compare_values(e_t1, variable("CURRENT ENERGY"), 10, "CURRENT ENERGY = E(T1) of cassette 1")  #TEST
 compare_values(e_t1, wfn.variable("REKS TARGET STATE ENERGY"), 10, "target state energy")  #TEST
 
@@ -248,21 +248,21 @@ g = grad.np
 compare_values(0.0, float(np.abs(g.sum(axis=0)).max()), 8, "translational sum of the T1 gradient")  #TEST
 compare_values(0.0, float(np.abs(g[:, :2]).max()), 8, "T1 gradient along the bond only")  #TEST
 
-compare_values(0.0, wfn.variable("SSR CASSETTE 2S K=0"), 12, "cassette 0 is a singlet")  #TEST
-compare_values(2.0, wfn.variable("SSR CASSETTE 2S K=1"), 12, "cassette 1 is a triplet")  #TEST
+compare_values([0.0, 2.0], wfn.array_variable("SSR CASSETTE 2S").np.ravel(), 12,  #TEST
+               "cassette 0 is a singlet, cassette 1 a triplet")  #TEST
 
 files = wfn.write_ssr_molden("h2_tripletgrad")
 compare_integers(1, int("h2_tripletgrad.no.T1_cassette1.molden" in files), "triplet NO Molden named T1")  #TEST
 compare_integers(1, int("h2_tripletgrad.no.S1_cassette0.molden" in files), "singlet NO Molden named S1")  #TEST
 
-e_s = wfn.array_variable("SSR ENERGIES K=0").np.ravel()
+e_s = wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np.ravel()
 set si_reks_configs [[[0]], [[0, 1]]]
 set si_reks_2spin [2, 0]
 set si_reks_grad [[0], []]
 set si_reks_property_for [["T1"], []]
 e_typed, wfn2 = energy('bhhlyp', return_wfn=True)
-compare_values(e_t1, wfn2.array_variable("REKS SECTOR 1 SSR ENERGIES K=1").np.ravel()[0], 8, "triplet typed first: still K=1")  #TEST
-compare_values(e_s, wfn2.array_variable("SSR ENERGIES K=0").np.ravel(), 8, "triplet typed first: singlets still K=0")  #TEST
+compare_values(e_t1, wfn2.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 1)").np.ravel()[0], 8, "triplet typed first: still K=1")  #TEST
+compare_values(e_s, wfn2.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np.ravel(), 8, "triplet typed first: singlets still K=0")  #TEST
 compare_values(e_t1, e_typed, 8, "triplet typed first: CURRENT ENERGY = E(T1)")  #TEST
 
 set si_reks_print_states 1
@@ -295,7 +295,7 @@ set si_reks_store_states [1, 1]
 g_one, wfn5 = gradient('bhhlyp', dertype=1, return_wfn=True)
 compare_values(g_all.np, g_one.np, 8, "STORE [1, 1]: S1 gradient unchanged")  #TEST
 compare_values(nac_all, wfn5.array_variable("SSR NAC 0 1 CASSETTE 0").np, 8, "STORE [1, 1]: NAC S0-S1 unchanged")  #TEST
-compare_integers(2, wfn5.array_variable("SSR ENERGIES K=0").np.size, "STORE [1, 1]: every physical energy stored")  #TEST
+compare_integers(2, wfn5.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np.size, "STORE [1, 1]: every physical energy stored")  #TEST
 compare_integers(1, wfn5.array_variable("SSR NATURAL OCCUPATIONS K=0").np.shape[0], "STORE [1, 1] with PRINT 5: one state stored")  #TEST
 compare_integers(0, int(wfn5.has_array_variable("SSR TRANSITION DIPOLES K=0")), "STORE [1, 1]: no pair stored")  #TEST
 
@@ -305,7 +305,7 @@ g_none, wfn6 = gradient('bhhlyp', dertype=1, return_wfn=True)
 compare_values(g_all.np, g_none.np, 8, "STORE 0, PRINT 0: S1 gradient unchanged")  #TEST
 compare_values(nac_all, wfn6.array_variable("SSR NAC 0 1 CASSETTE 0").np, 8, "STORE 0, PRINT 0: NAC S0-S1 unchanged")  #TEST
 compare_integers(0, int(wfn6.has_array_variable("SSR NATURAL OCCUPATIONS K=0")), "STORE 0: no state properties stored")  #TEST
-compare_integers(2, wfn6.array_variable("SSR ENERGIES K=0").np.size, "STORE 0: energies still stored")  #TEST
+compare_integers(2, wfn6.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np.size, "STORE 0: energies still stored")  #TEST
 
 # SI_REKS_ANALYSIS [] = standard set (transition dipoles, natural occupations); a task adds its arrays only.
 psi4.core.revoke_global_option_changed("SI_REKS_GRAD")

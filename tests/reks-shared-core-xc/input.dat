@@ -45,8 +45,8 @@ for func in ("blyp", "svwn"):
                  "si_reks_configs": [[0, 1, 2]], "si_reks_grad": [[0]]})
     g, wfn = gradient(func, molecule=c2h4_ar, return_wfn=True)
     g = np.asarray(g)
-    compare_integers(16, int(np.asarray(wfn.array_variable("REKS NCORE"))[0, 0]), f"{func}: 16 core orbitals")  #TEST
-    compare_values(ref[func][0], np.asarray(wfn.array_variable("SSR ENERGIES K=0")).ravel()[0], 8,  #TEST
+    compare_integers(16, int(wfn.variable("REKS INACTIVE ORBITALS")), f"{func}: 16 core orbitals")  #TEST
+    compare_values(ref[func][0], np.asarray(wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)")).ravel()[0], 8,  #TEST
                    f"{func}: SSR S0 energy")                                                #TEST
     compare_values(np.array(ref[func][1]), g, 7, f"{func}: SSR S0 gradient")               #TEST
     compare_values(np.zeros(3), g.sum(axis=0), 10, f"{func}: translational sum rule")      #TEST

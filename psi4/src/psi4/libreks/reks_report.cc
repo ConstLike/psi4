@@ -1924,6 +1924,12 @@ void set_qualified_array(Wavefunction& wfn, const std::function<std::string(cons
     if (alias) wfn.set_array_variable(name(std::string()), M);
 }
 
+void set_qualified_scalar(Wavefunction& wfn, const std::function<std::string(const std::string&)>& name,
+                          const std::string& q, bool alias, double v) {
+    wfn.set_scalar_variable(name(q), v);
+    if (alias) wfn.set_scalar_variable(name(std::string()), v);
+}
+
 std::string sector_psivar_name(int s, const std::string& name) {
     if (s == 0) return name;
     const std::string reks_prefix = "REKS ";

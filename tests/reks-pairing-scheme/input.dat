@@ -1,6 +1,6 @@
 #! REKS(4,4) with the SA pool of pairing scheme 1 (PPS2 + OSS3 + OSS4, pairs (a,c),(b,d)) and the last two active
 #! orbitals swapped gives the same solution as scheme 0 (PPS1 + OSS1 + OSS2, pairs (a,d),(b,c)): H4 GVB-DIIS, TRAH; N2;
-#! H4 HF SI energies, S0/S1 gradients, S0-S1 NAC and W_PPS.
+#! H4 HF SI energies, S0/S1 gradients, S0-S1 NAC, SA weights and the published pairing scheme.
 
 import numpy as np
 
@@ -90,8 +90,9 @@ def reks_si(scheme):
                  "guess_active_window": window, "si_reks_grad": [[0, 1]], "si_reks_nac": [[[0, 1]]]})
     _, wfn = gradient("hf", dertype=1, restart_file="seed.npy", return_wfn=True)
     out = {k: np.array(wfn.array_variable(k).np) for k in
-           ("SSR ENERGIES", "SSR ROOT 0 GRADIENT CASSETTE 0", "SSR ROOT 1 GRADIENT CASSETTE 0", "SSR NAC 0 1 CASSETTE 0")}
-    out["W_PPS"] = wfn.scalar_variable("REKS W_PPS")
+           ("SSR TOTAL ENERGIES", "SSR ROOT 0 GRADIENT CASSETTE 0", "SSR ROOT 1 GRADIENT CASSETTE 0", "SSR NAC 0 1 CASSETTE 0")}
+    out["SA-REKS WEIGHTS"] = np.array(wfn.array_variable("SA-REKS WEIGHTS").np).ravel()
+    out["REKS PAIRING SCHEME"] = wfn.scalar_variable("REKS PAIRING SCHEME")
     clean()
     return out
 
@@ -107,9 +108,11 @@ for seed in ((0.0, 0.0), (0.3, 1.1)):
 # HF: the SI states, their gradients and the NAC of the scheme-1 SCF equal those of scheme 0.
 activate(h4)
 si0, si1 = reks_si(0), reks_si(1)
-compare_values(si0["SSR ENERGIES"], si1["SSR ENERGIES"], 8, "H4 HF: SI energies scheme 1 = scheme 0")  #TEST
+compare_values(si0["SSR TOTAL ENERGIES"], si1["SSR TOTAL ENERGIES"], 8, "H4 HF: SI energies scheme 1 = scheme 0")  #TEST
 for k in ("SSR ROOT 0 GRADIENT CASSETTE 0", "SSR ROOT 1 GRADIENT CASSETTE 0"):
     compare_values(si0[k], si1[k], 8, f"H4 HF: {k} scheme 1 = scheme 0")  #TEST
 nac0, nac1 = si0["SSR NAC 0 1 CASSETTE 0"], si1["SSR NAC 0 1 CASSETTE 0"]
 compare_values(nac0, nac1 if np.dot(nac0.ravel(), nac1.ravel()) > 0 else -nac1, 8, "H4 HF: NAC 0-1 scheme 1 = scheme 0")  #TEST
-compare_values(si0["W_PPS"], si1["W_PPS"], 12, "H4 HF: W_PPS scheme 1 = scheme 0")  #TEST
+compare_values(si0["SA-REKS WEIGHTS"], si1["SA-REKS WEIGHTS"], 12, "H4 HF: SA-REKS WEIGHTS scheme 1 = scheme 0")  #TEST
+compare_values([0.0, 1.0], [si0["REKS PAIRING SCHEME"], si1["REKS PAIRING SCHEME"]], 12,  #TEST
+               "H4 HF: REKS PAIRING SCHEME of the SCF pairs = 0, 1")  #TEST

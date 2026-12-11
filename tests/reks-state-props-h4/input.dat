@@ -61,16 +61,16 @@ def case_hf_h4_44_ff_dipole():
     mu_relax = {I: np.asarray(wfn.array_variable(f"SSR ROOT {I} RELAXED DIPOLE CASSETTE 0")).ravel()
                 for I in ROOTS}
     mu_unrelaxed = np.asarray(wfn.array_variable("SSR PERMANENT DIPOLES K=0"))
-    E_zero = np.asarray(wfn.array_variable("SSR ENERGIES")).ravel()[:2]
+    E_zero = np.asarray(wfn.array_variable("SSR TOTAL ENERGIES")).ravel()[:2]
 
     def si_energies(F):
-        """SSR ENERGIES under the dipole perturbation +F.mu along z."""
+        """SSR TOTAL ENERGIES under the dipole perturbation +F.mu along z."""
         psi4.core.clean()
         psi4.core.clean_options()
         make_mol()
         psi4.set_options(dict(OPTS, perturb_h=True, perturb_with="DIPOLE", perturb_dipole=[0.0, 0.0, F]))
         _, w = psi4.energy("hf", return_wfn=True)
-        return np.asarray(w.array_variable("SSR ENERGIES")).ravel()[:2]
+        return np.asarray(w.array_variable("SSR TOTAL ENERGIES")).ravel()[:2]
 
     # D(F) = mu + beta F^2 / 6 + O(F^4); mu = (4 D(F) - D(2F)) / 3.
     diff = {}
@@ -182,9 +182,9 @@ def case_h4_44_heisenberg():
     e, wfn = psi4.energy("bhhlyp", return_wfn=True)
 
     # Cassette K = sector index.
-    E_S = np.asarray(wfn.array_variable("SSR ENERGIES K=0")).ravel()
-    E_T = np.asarray(wfn.array_variable("REKS SECTOR 1 SSR ENERGIES K=1")).ravel()
-    E_Q = np.asarray(wfn.array_variable("REKS SECTOR 2 SSR ENERGIES K=2")).ravel()
+    E_S = np.asarray(wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)")).ravel()
+    E_T = np.asarray(wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 1)")).ravel()
+    E_Q = np.asarray(wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 2)")).ravel()
     J = np.asarray(wfn.array_variable("REKS HEISENBERG J")).ravel()
     spins = np.asarray(wfn.array_variable("REKS HEISENBERG J SPINS"))
 

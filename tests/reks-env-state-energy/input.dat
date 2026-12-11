@@ -57,8 +57,7 @@ ONSAGER = [{'name': "ONSAGER", 'potential': onsager, 'kernel': onsager_kernel}]
 
 
 def singlet_roots(wfn):
-    name = next(n for n in wfn.array_variables() if n.endswith("SSR ENERGIES K=0"))
-    return np.asarray(wfn.array_variable(name).np).ravel()
+    return np.asarray(wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np).ravel()
 
 
 def run(opts, env, restart):

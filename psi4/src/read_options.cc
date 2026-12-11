@@ -1839,8 +1839,9 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             scheme-0 PPS member of the SA ensemble; S and the SI dimension are
             unchanged. Needs a catalog carrying the dressing record (two-orbital
             geminal pairs, even N); HF and DFT alike (the Q elements are built as
-            the SI elements: KS microstate energies, Focks and ERIs). The dressed Hamiltonian enters the SI
-            energies, the SSR HAMILTONIAN export, SSR DRESSING (D alone), the
+            the SI elements: KS microstate energies, Focks and ERIs). The dressed
+            Hamiltonian enters the SI energies, the SSR CONFIGURATION HAMILTONIAN
+            export, SSR CONFIGURATION DRESSING (D alone), the
             Heisenberg E_config and the near-dependency report; the SI
             state properties stay the model-space projection, and the SI FON
             relaxation acts on the undressed energy. Analytic SI gradients,
@@ -1857,9 +1858,10 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             neighbouring roots within REKS_GRAD_DEGEN_TOL),
             Delta[m,n] = 1/2 sum_q V_mq V_qn (1/(E_m - lambda_q) + 1/(E_n -
             lambda_q)) over the eigenstates q of the Q blocks, and the k states
-            of H_eff = diag(E_W) + Delta are the cassette's SI states (SSR
-            ENERGIES, SSR COEFFICIENTS = A_W c); SSR HAMILTONIAN = H_SI + D_W and
-            SSR DRESSING = D_W = S A_W Delta A_W^T S. Case-insensitive. Needs
+            of H_eff = diag(E_W) + Delta are the cassette's SI states (SSR TOTAL
+            ENERGIES, SSR CONFIGURATION COEFFICIENTS = A_W c); SSR CONFIGURATION
+            HAMILTONIAN = H_SI + D_W and SSR CONFIGURATION DRESSING = D_W =
+            S A_W Delta A_W^T S. Case-insensitive. Needs
             SI_REKS_DH true. Analytic SI gradients, couplings and relaxed
             properties of a SPECTRAL cassette are available on the direct and on
             the iterative (Davidson) SI path (the response of the window roots and
@@ -1896,16 +1898,17 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             typed (as in SI_REKS_GRAD); 0 = none,
             -1 = all (on a cassette solved by Davidson, see SI_REKS_SOLVER: the
             50 lowest roots). The SI Hamiltonian, overlap and eigenproblem are
-            built at the full cassette dimension; SSR ENERGIES carries every
+            built at the full cassette dimension; SSR TOTAL ENERGIES carries every
             physical root on the direct path and the computed lowest roots on
             the Davidson path. State properties are computed for the first
             max(SI_REKS_STORE_STATES, SI_REKS_PRINT_STATES) states only; the
             stored arrays hold the first SI_REKS_STORE_STATES of them and the
-            pairs among them. Config-space arrays (SSR COEFFICIENTS, SSR
-            HAMILTONIAN, SSR OVERLAP SPARSE, SSR 1-RDM DIABATIC SPARSE) are
-            exported from REKS_REPORT_LEVEL 3 up, SSR HAMILTONIAN and SSR OVERLAP
-            SPARSE up to 8 active orbitals only. An entry may not exceed its
-            cassette's dimension; every count is clamped to the physical state
+            pairs among them. Config-space arrays (SSR CONFIGURATION
+            COEFFICIENTS, SSR CONFIGURATION HAMILTONIAN, SSR CONFIGURATION
+            OVERLAP SPARSE, SSR 1-RDM DIABATIC SPARSE) are exported from
+            REKS_REPORT_LEVEL 3 up, SSR CONFIGURATION HAMILTONIAN and SSR
+            CONFIGURATION OVERLAP SPARSE up to 8 active orbitals only. An entry
+            may not exceed its cassette's dimension; every count is clamped to the physical state
             count. Absent: all states, except that a cassette of 6 or more
             active orbitals whose dimension exceeds 10 stores its first 10
             states (the per-pair AO arrays of all 161 states of a (6,6) full
@@ -1988,8 +1991,8 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             CURRENT ENERGY (the surface energy/gradient/optimize follow) and
             its gradient is the one the driver returns; every ordered gradient
             is published as "SSR ROOT m GRADIENT CASSETTE K", K the printed
-            cassette index (ascending 2S, as in "SSR ENERGIES K=K"). Relaxed
-            properties of a root are ordered separately, by
+            cassette index (ascending 2S, as in "SSR TOTAL ENERGIES (IN CASSETTE
+            K)"). Relaxed properties of a root are ordered separately, by
             SI_REKS_PROPERTY_FOR; when the followed root is among them, the
             driver sets its relaxed dipole as CURRENT DIPOLE, otherwise
             CURRENT DIPOLE is unset. Not set while SI_REKS_NAC lists pairs:
@@ -2137,7 +2140,7 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             "<P> EKT IONIZATION ENERGIES<S>" (Hartree, ascending), "<P> EKT
             POLE STRENGTHS<S>" (per spin), "<P> EKT NATURAL OCCUPATIONS<S>"
             (kept eigenvalues of D) and the Dyson orbitals "<P> DYSON ORBITALS
-            MO<S>" (in the REKS Fock-snapshot orbitals, "REKS C PATH B") /
+            MO<S>" (in the REKS Fock-snapshot orbitals, "SA-REKS ORBITALS") /
             "<P> DYSON ORBITALS AO<S>" (one column per pole, norm squared =
             pole), with <P> = SSR and <S> = " ROOT r CASSETTE e" for
             an SI root, <P> = REKS and no suffix for the ensemble. One table per
@@ -2247,10 +2250,11 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             (the final energy, the returned gradient), 2 = the run report (setup, pools,
             SCF trace, states, properties, CP-REKS solver), 3 = extended, plus the catalog counters
             of the SI Hamiltonian (terms per coupling channel) and the wavefunction
-            arrays over the config axis (SSR COEFFICIENTS, SSR HAMILTONIAN,
-            SSR OVERLAP SPARSE, SSR 1-RDM DIABATIC SPARSE, which are quadratic in the
-            cassette dimension; SSR HAMILTONIAN and SSR OVERLAP SPARSE up to 8 active
-            orbitals only), 4 = per-iteration traces, pool maps, solver internals,
+            arrays over the config axis (SSR CONFIGURATION COEFFICIENTS, SSR CONFIGURATION
+            HAMILTONIAN, SSR CONFIGURATION OVERLAP SPARSE, SSR 1-RDM DIABATIC SPARSE, which are
+            quadratic in the cassette dimension; SSR CONFIGURATION HAMILTONIAN and SSR
+            CONFIGURATION OVERLAP SPARSE up to 8 active orbitals only), 4 =
+            per-iteration traces, pool maps, solver internals,
             the microstate energies of each cassette sorted by energy, the Lagrangian/ERI
             table and the SI Hamiltonian and overlap matrices (up to 8 active orbitals),
             5 = matrices over the config,

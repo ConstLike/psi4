@@ -520,7 +520,7 @@ def _write_ssr_molden(self: core.Wavefunction, prefix: Optional[str] = None,
     cassette e:
 
     - natural orbitals of each reported state k, ``<prefix>.no.<k>_cassette<e>.molden``:
-      the core MOs of "REKS C PATH B K=e" (``Occup`` 2) and the active natural
+      the core MOs of "SA-REKS ORBITALS" (``Occup`` 2) and the active natural
       orbitals "SSR NATURAL ORBITALS AO STATE=k K=e" (``Occup`` = "SSR NATURAL
       OCCUPATIONS K=e" row k); ``Ene`` = -Occup orders the file by decreasing
       occupation;
@@ -536,12 +536,12 @@ def _write_ssr_molden(self: core.Wavefunction, prefix: Optional[str] = None,
       attachment lambda > 0).
 
     Pair rows follow I = 0, 1, ... with J = I + 1, ..., n - 1 (the C++ si_pair_index
-    order) over the n = "SSR STORED STATES K=e" stored states. Each family is written when
-    its arrays are on the wavefunction (SI_REKS_ANALYSIS NO_OCCUPATIONS, NTO, EXCITON) and its
-    kind ("no", "nto", "ndo") is in *kinds*; *kinds* None = every family.
+    order) over the n = "SSR STORED STATES (IN CASSETTE e)" stored states. Each family is
+    written when its arrays are on the wavefunction (SI_REKS_ANALYSIS NO_OCCUPATIONS, NTO,
+    EXCITON) and its kind ("no", "nto", "ndo") is in *kinds*; *kinds* None = every family.
     ``<k>`` is the state label of 0-based root k: S<k> in a singlet cassette, T<k+1>,
-    Q<k+1>, ... otherwise ("SSR CASSETTE 2S K=e"), as in the printout. *prefix* defaults to
-    ``molden_file_prefix`` of the molecule. Returns the file names written (none without
+    Q<k+1>, ... otherwise (entry e of "SSR CASSETTE 2S"), as in the printout. *prefix*
+    defaults to ``molden_file_prefix`` of the molecule. Returns the file names written (none without
     SSR data).
     """
     if prefix is None:
@@ -554,7 +554,7 @@ def _write_ssr_molden(self: core.Wavefunction, prefix: Optional[str] = None,
         pairs = list(itertools.combinations(range(n), 2))
 
         if wants("no") and self.has_array_variable(name("SSR NATURAL OCCUPATIONS")):
-            C_core, _ = _reks_ssr_core_active(self, e, s)
+            C_core, _ = _reks_ssr_core_active(self, e)
             occ_core = np.full(C_core.shape[1], 2.0)
             nat_occ = self.array_variable(name("SSR NATURAL OCCUPATIONS")).np
             for k in range(n):

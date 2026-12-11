@@ -102,8 +102,8 @@ def _record_d_norm(key, value):
 psi4.core.set_variable = _record_d_norm
 e_cfm, wfn = energy('bhhlyp', return_wfn=True)
 
-gate_rms = wfn.scalar_variable("REKS GATE RMS")
-compare_values(wfn.scalar_variable("REKS GORB FRO") / wfn.nmo(), d_norms[-1], 12,  #TEST
+gate_rms = wfn.scalar_variable("REKS ORBITAL GRADIENT RMS")
+compare_values(wfn.scalar_variable("REKS ORBITAL GRADIENT NORM") / wfn.nmo(), d_norms[-1], 12,  #TEST
                "gate units: SCF Dnorm == ||g_orb||_F / nmo")  #TEST
 
 # Accepted gate rms < D_CONVERGENCE (the pre-confirmation sentinel is above it).  #TEST
@@ -115,7 +115,7 @@ d_norms.clear()
 e_orb, wfn2 = energy('bhhlyp', return_wfn=True)
 psi4.core.set_variable = _set_variable
 compare_values(e_cfm, e_orb, 8, "CFM vs ORBITAL SA energy")  #TEST
-compare_values(wfn2.scalar_variable("REKS GORB FRO") / wfn2.nmo(), d_norms[-1], 12,  #TEST
+compare_values(wfn2.scalar_variable("REKS ORBITAL GRADIENT NORM") / wfn2.nmo(), d_norms[-1], 12,  #TEST
                "gate units (ORBITAL): SCF Dnorm == ||g_orb||_F / nmo")  #TEST
 
 # H2 R = 1.6, 6-31G(d), REKS(2,2) GUESS READ from RHF: no window, [HOMO, LUMO], [HOMO, LUMO+1].
@@ -238,7 +238,7 @@ for label, ref, mult, alpha, beta in cases:
                    f"{label}: extras-only REKS gradient = {ref.upper()}")  #TEST
 
 # H6 chain R = 1.6, 6-31G(d), REKS(6,6) TRAH BH&HLYP: gate rms >= ||g_orb||_F / nmo;
-# E_L (SA-pool and SI-only) == UKS iteration-0 energy of the determinant at REKS C PATH B.
+# E_L (SA-pool and SI-only) == UKS iteration-0 energy of the determinant at SA-REKS ORBITALS.
 # Runs last: det_energy changes the multiplicity of h6.
 psi4.core.clean()
 psi4.core.clean_options()
@@ -283,12 +283,12 @@ psi4.set_options({'si_reks_configs': [['PPS1', 'OSS1', 'OSS2', 'OSS3', 'PPS2', '
 
 e_sa, wfn = energy('bhhlyp', return_wfn=True)
 
-gate_rms = wfn.scalar_variable("REKS GATE RMS")
-compare_values(1, int(wfn.scalar_variable("REKS GORB FRO") / wfn.nmo() <= gate_rms * (1.0 + 1e-12)),  #TEST
+gate_rms = wfn.scalar_variable("REKS ORBITAL GRADIENT RMS")
+compare_values(1, int(wfn.scalar_variable("REKS ORBITAL GRADIENT NORM") / wfn.nmo() <= gate_rms * (1.0 + 1e-12)),  #TEST
                "gate units: rms >= ||g_orb||_F / nmo")  #TEST
 compare_values(1, int(gate_rms < 1.0e-5), "TRAH gate below D_CONVERGENCE at exit")  #TEST
 
-C_snap = wfn.array_variable("REKS C PATH B").to_array()
+C_snap = wfn.array_variable("SA-REKS ORBITALS").to_array()
 nmo = C_snap.shape[1]
 
 labels = {wfn.get_microstate_label(L): L for L in range(wfn.n_microstates())}

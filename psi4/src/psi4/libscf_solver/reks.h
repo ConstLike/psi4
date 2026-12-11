@@ -787,7 +787,7 @@ class REKS : public HF {
     mutable std::array<bool, reks::properties::kPrintedAnalysisCount> printed_analysis_{};
     void mark_printed(reks::properties::PrintedAnalysis a) const { printed_analysis_[a] = true; }
 
-    /// Per-run convergence quality: wfn variables + the [QUALITY] trace line.
+    /// Per-run convergence quality: the [QUALITY] trace line.
     void report_convergence_quality();
 
     /// Orbital-gradient norm over the rotation pairs (aa, ca, cv, av); frozen flags aa pairs
@@ -1190,9 +1190,6 @@ class REKS : public HF {
     /// (canonical index), from the energy phase (SI_REKS_ANALYSIS E_TDM_VEL or M_TDM);
     /// p_JI = -p_IJ. False (p untouched) when it was not computed for this pair.
     bool si_velocity_moment(int K, int I, int J, std::array<double, 3>& p) const;
-
-    /// Name of SI cassette K's array variable `base`: "<base> K=K", sector-qualified.
-    [[nodiscard]] std::string si_array_name(int K, const std::string& base) const;
 
     /// The response deck: targets with their gradient / property / NAC flags.
     [[nodiscard]] const reks::studio::grad::GradDeck& response_deck() const { return grad_deck_; }

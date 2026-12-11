@@ -332,13 +332,13 @@ void register_sa_fon_wfn_variables(Wavefunction& wfn, const studio::Cassette& sa
 void register_si_fon_wfn_variables(Wavefunction& wfn, const studio::Cassette& sa_cassette,
                                    const studio::FONSnapshot& fons, int s, int spin2);
 
-/// Register SI-module data as wfn variables under "<BASE> K=<K>" (and bare
-/// base when primary_alias). Run sector s qualifies the names for s > 0
-/// ("REKS SECTOR s ..."); s == 0 keeps the byte-stable single-sector names.
-/// Arrays over the config axis (coefficients, Hamiltonian, overlap, diabatic
-/// 1-RDM) are exported from REKS_REPORT_LEVEL 3 up and carry no bare alias; the
-/// property arrays of the blocks ctx.analysis requests. heff: the Spectral H_eff result of the cassette (its
-/// SSR HAMILTONIAN / SSR DRESSING carry D_W), null for a Scalar cassette.
+/// Register SI-module data of cassette K as wfn variables: "SSR TOTAL ENERGIES (IN CASSETTE K)" (every physical
+/// root), "SSR ROOT n (IN CASSETTE K) TOTAL ENERGY" and "SSR ROOT 0 (IN CASSETTE K) -> ROOT n (IN CASSETTE K)
+/// EXCITATION ENERGY" (stored roots), with the unqualified names when primary_alias; "SSR CONFIGURATION
+/// COEFFICIENTS / HAMILTONIAN / DRESSING / OVERLAP SPARSE (IN CASSETTE K)" qualified only, from REKS_REPORT_LEVEL 3
+/// up. The property arrays of the blocks ctx.analysis requests go under "<BASE> K=<K>" (and bare base when
+/// primary_alias), prefixed "REKS SECTOR s " for run sector s > 0. heff: Spectral H_eff result of the
+/// cassette (its SSR CONFIGURATION HAMILTONIAN / DRESSING carry D_W), null for a Scalar cassette.
 void register_si_wfn_variables(Wavefunction& wfn, const PropertyContext& ctx, int K, int s,
                                const SIResult& sir, const heff::HeffResult* heff, const SIProperties& props,
                                bool primary_alias, const rdm::DiabaticRdm& rho_diab);

@@ -181,7 +181,7 @@ def topography(GA, GB, d, EA, EB):
 G0 = np.asarray(wfn.array_variable("SSR ROOT 0 GRADIENT CASSETTE 0")).ravel()
 G1 = np.asarray(wfn.array_variable("SSR ROOT 1 GRADIENT CASSETTE 0")).ravel()
 d01 = np.asarray(wfn.array_variable("SSR NAC 0 1 CASSETTE 0")).ravel()
-E = np.asarray(wfn.array_variable("SSR ENERGIES K=0")).ravel()
+E = np.asarray(wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)")).ravel()
 topo = np.asarray(wfn.array_variable("SSR CI TOPOGRAPHY 0 1 CASSETTE 0")).ravel()
 g_rot = np.asarray(wfn.array_variable("SSR CI G 0 1 CASSETTE 0")).ravel()
 h_rot = np.asarray(wfn.array_variable("SSR CI H 0 1 CASSETTE 0")).ravel()

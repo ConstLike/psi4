@@ -85,11 +85,11 @@ def case_c2h4_22_mtdm():
         e, wfn = psi4.energy("bhhlyp", return_wfn=True)
         arr = lambda name: np.asarray(wfn.array_variable(name))
         out = {
-            "E": arr("SSR ENERGIES").ravel()[:3],
-            "C": arr("REKS C PATH B"),
-            "ncore": int(round(arr("REKS NCORE")[0, 0])),
+            "E": arr("SSR TOTAL ENERGIES").ravel()[:3],
+            "C": arr("SA-REKS ORBITALS"),
+            "ncore": int(wfn.variable("REKS INACTIVE ORBITALS")),
             "n_a": float(arr("SA-REKS FON")[0, 0]),
-            "coef": arr("SSR COEFFICIENTS K=0")[:3, :3],
+            "coef": arr("SSR CONFIGURATION COEFFICIENTS (IN CASSETTE 0)")[:3, :3],
             "perm": arr("SSR PERMANENT DIPOLES K=0"),
             "mu": arr("SSR TRANSITION DIPOLES K=0"),
             "m": arr("SSR MAGNETIC TRANSITION DIPOLES K=0"),
@@ -292,11 +292,12 @@ def case_c2h4_44_veltdm_cassettes():
     N = 4
     for K, n in ((0, 5), (1, 18)):
         rho_kl, S_kl = np.zeros(n * n * N * N), np.zeros(n * n)
-        for dense, name in ((rho_kl, "1-RDM DIABATIC SPARSE"), (S_kl, "OVERLAP SPARSE")):
-            sp = arr(f"SSR {name} K={K}")
+        for dense, name in ((rho_kl, f"SSR 1-RDM DIABATIC SPARSE K={K}"),
+                            (S_kl, f"SSR CONFIGURATION OVERLAP SPARSE (IN CASSETTE {K})")):
+            sp = arr(name)
             dense[sp[:, 0].astype(int)] = sp[:, 1]
         rho_kl = rho_kl.reshape(n, n, N, N)
-        X = arr(f"SSR COEFFICIENTS K={K}").reshape(-1, n)
+        X = arr(f"SSR CONFIGURATION COEFFICIENTS (IN CASSETTE {K})").reshape(-1, n)
         rho_ad = arr(f"SSR 1-RDM ADIABATIC K={K}")
         n_rep = int(round(np.sqrt(rho_ad.shape[0])))
         rho_ad = rho_ad.reshape(n_rep, n_rep, N, N)
@@ -443,8 +444,8 @@ def case_c2h4_44_state_props():
     n_atom = mol.natom()
     Z = np.array([mol.Z(A) for A in range(n_atom)])
     S = np.asarray(psi4.core.MintsHelper(wfn.basisset()).ao_overlap())
-    C = arr("REKS C PATH B")
-    ncore = int(round(arr("REKS NCORE")[0, 0]))
+    C = arr("SA-REKS ORBITALS")
+    ncore = int(wfn.variable("REKS INACTIVE ORBITALS"))
     N = 4
     C_core = C[:, :ncore]
     C_act = C[:, ncore:ncore + N]
@@ -484,7 +485,7 @@ def case_c2h4_44_state_props():
 
     # (a) unrelaxed states, both cassettes
     for K in CASSETTES:
-        n_rep = arr(f"SSR ENERGIES K={K}").size
+        n_rep = arr(f"SSR TOTAL ENERGIES (IN CASSETTE {K})").size
         quad = arr(f"SSR QUADRUPOLES K={K}")
         theta = arr(f"SSR TRACELESS QUADRUPOLES K={K}")
         qM = arr(f"SSR MULLIKEN CHARGES K={K}")
@@ -516,7 +517,7 @@ def case_c2h4_44_state_props():
     # (b) transition quadrupoles and charges: all pairs of cassette 0, S0 -> SJ of cassette 1;
     # the sum rule over every pair of both.
     for K in CASSETTES:
-        n_rep = arr(f"SSR ENERGIES K={K}").size
+        n_rep = arr(f"SSR TOTAL ENERGIES (IN CASSETTE {K})").size
         rho_ad = arr(f"SSR 1-RDM ADIABATIC K={K}")
         tq = arr(f"SSR TRANSITION QUADRUPOLES K={K}")
         tM = arr(f"SSR TRANSITION MULLIKEN CHARGES K={K}")
@@ -540,7 +541,7 @@ def case_c2h4_44_state_props():
 
     # (c) NTOs of every pair I < J
     for K in CASSETTES:
-        n_rep = arr(f"SSR ENERGIES K={K}").size
+        n_rep = arr(f"SSR TOTAL ENERGIES (IN CASSETTE {K})").size
         rho_ad = arr(f"SSR 1-RDM ADIABATIC K={K}")
         w = arr(f"SSR NTO WEIGHTS K={K}")
         rho00 = arr(f"SSR 1-RDM ACTIVE STATE=0 K={K}")
@@ -577,7 +578,7 @@ def case_c2h4_44_state_props():
     basis = wfn.basisset()
     atom_of = np.array([basis.function_to_center(mu) for mu in range(basis.nbf())])
     for K in CASSETTES:
-        n_rep = arr(f"SSR ENERGIES K={K}").size
+        n_rep = arr(f"SSR TOTAL ENERGIES (IN CASSETTE {K})").size
         rho_ad = arr(f"SSR 1-RDM ADIABATIC K={K}")
         exc = arr(f"SSR EXCITON DESCRIPTORS K={K}")
         om_atoms = arr(f"SSR CT OMEGA ATOMS K={K}")
@@ -691,7 +692,7 @@ def case_c2h4_44_state_props():
                      "REKS_MOLDEN_FOR [NO]: one NO Molden file per stored state")  #TEST
     compare_integers(0, len(glob.glob(f"{prefix}.nto.*.molden") + glob.glob(f"{prefix}.ndo.*.molden")),  #TEST
                      "REKS_MOLDEN_FOR [NO]: no NTO / NDO Molden files")  #TEST
-    C = arr("REKS C PATH B")
+    C = arr("SA-REKS ORBITALS")
     C_core = C[:, :ncore]
     C_act = C[:, ncore:ncore + N]
     D_core = 2.0 * C_core @ C_core.T

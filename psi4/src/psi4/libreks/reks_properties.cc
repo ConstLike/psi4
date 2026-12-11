@@ -942,25 +942,39 @@ void register_si_wfn_variables(Wavefunction& wfn, const PropertyContext& ctx, in
         wfn.set_array_variable(report::sector_psivar_name(s, base + suf), M);
     };
 
+    // q = cassette qualifier; bulk (configuration-space) arrays take it alone, with no unqualified alias.
+    const std::string q = report::psivar_qualifier(report::PsivarBlock::Cassette, K);
+    auto bulk = [&](SharedMatrix M) { wfn.set_array_variable(M->name(), M); };
+
     // Arrays carrying the config axis (coefficients, Hamiltonian, overlap, diabatic RDM)
     // scale as O(n^2); exported only with the extended report.
     const bool export_config_space = reports(3);
 
-    // SI eigensystem.
-    record("SSR ENERGIES",
-           flat_matrix("SSR ENERGIES" + suf, sir.energies.data(), 1, sir.n_physical));
-
-    if (export_config_space) {
-        record_k_only("SSR COEFFICIENTS",
-                      flat_matrix("SSR COEFFICIENTS" + suf, sir.coeffs.data(), sir.n_vec, n));
+    // SI eigensystem: every physical root as an array, the stored roots as scalars.
+    report::set_qualified_array(
+        wfn, [](const std::string& x) { return "SSR TOTAL ENERGIES" + x; }, q, primary_alias,
+        flat_matrix("SSR TOTAL ENERGIES" + q, sir.energies.data(), 1, sir.n_physical));
+    auto root = [](int I, const std::string& x) { return "ROOT " + std::to_string(I) + x; };
+    for (int I = 0; I < n_rep; ++I) {
+        report::set_qualified_scalar(
+            wfn, [&](const std::string& x) { return "SSR " + root(I, x) + " TOTAL ENERGY"; }, q, primary_alias,
+            sir.energies[I]);
+        if (I > 0)
+            report::set_qualified_scalar(
+                wfn, [&](const std::string& x) { return "SSR " + root(0, x) + " -> " + root(I, x) + " EXCITATION ENERGY"; },
+                q, primary_alias, sir.energies[I] - sir.energies[0]);
     }
+
+    if (export_config_space)
+        bulk(flat_matrix("SSR CONFIGURATION COEFFICIENTS" + q, sir.coeffs.data(), sir.n_vec, n));
     // The pre-diagonalization H and S: up to kSIMatrixMaxActive active orbitals only.
     if (export_config_space && sa_cassette.n_active_orbitals() <= kSIMatrixMaxActive &&
         sir.hamiltonian.has_pairs()) {
-        // SSR HAMILTONIAN carries the H_eff correction (SI_REKS_DH); SSR DRESSING is the correction alone.
+        // SSR CONFIGURATION HAMILTONIAN carries the H_eff correction (SI_REKS_DH); SSR CONFIGURATION DRESSING is
+        // the correction alone.
         const heff::ExportedH ex = heff::exported_hamiltonian(sir, heff, true);
-        record_k_only("SSR HAMILTONIAN", flat_matrix("SSR HAMILTONIAN" + suf, ex.H.data(), n, n));
-        if (ex.has_D) record_k_only("SSR DRESSING", flat_matrix("SSR DRESSING" + suf, ex.D.data(), n, n));
+        bulk(flat_matrix("SSR CONFIGURATION HAMILTONIAN" + q, ex.H.data(), n, n));
+        if (ex.has_D) bulk(flat_matrix("SSR CONFIGURATION DRESSING" + q, ex.D.data(), n, n));
 
         // S is nonzero only where a catalog pair with a nonempty overlap channel joins two
         // configs; exported as (flat index, value) pairs rather than a dense n x n matrix.
@@ -968,7 +982,7 @@ void register_si_wfn_variables(Wavefunction& wfn, const PropertyContext& ctx, in
         size_t nnz = 0;
         for (double v : S.data)
             if (v != 0.0) ++nnz;
-        auto S_sp = std::make_shared<Matrix>("SSR OVERLAP SPARSE" + suf,
+        auto S_sp = std::make_shared<Matrix>("SSR CONFIGURATION OVERLAP SPARSE" + q,
                                              static_cast<int>(nnz), 2);
         double** dst = S_sp->pointer(0);
         size_t j = 0;
@@ -986,7 +1000,7 @@ void register_si_wfn_variables(Wavefunction& wfn, const PropertyContext& ctx, in
                     ++j;
                 }
         }
-        record_k_only("SSR OVERLAP SPARSE", S_sp);
+        bulk(S_sp);
     }
 
     // State properties (physical states only), atomic units throughout, of the blocks
@@ -1113,15 +1127,6 @@ void register_si_wfn_variables(Wavefunction& wfn, const PropertyContext& ctx, in
                 }
             record_k_only("SSR 1-RDM DIABATIC SPARSE", rho_mat);
         }
-    }
-
-    // MOs (reel.Ca_fock_transform) and Ncore.
-    {
-        auto C_path_b = studio::fock_frame_C(ctx.frame.reel, ctx.frame.Ca);
-        record("REKS C PATH B", C_path_b);
-        auto ncore_mat = std::make_shared<Matrix>("REKS NCORE" + suf, 1, 1);
-        ncore_mat->set(0, 0, 0, static_cast<double>(ctx.frame.Ncore));
-        record("REKS NCORE", ncore_mat);
     }
 }
 

@@ -55,7 +55,7 @@ psi4.set_options(dict(OPTS, **DECK))
 grad, wfn = psi4.gradient('hf', molecule=mol, environment=environment(mol, SITES), restart_file=seed("h4_bent"),
                           return_wfn=True)
 
-E = np.asarray(wfn.array_variable("SSR ENERGIES K=0").np).ravel()
+E = np.asarray(wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np).ravel()
 G = {r: (np.asarray(wfn.array_variable(f"SSR ROOT {r} GRADIENT CASSETTE 0").np),
          np.asarray(wfn.array_variable(f"SSR ROOT {r} SITE GRADIENT SITES CASSETTE 0").np)) for r in (0, 1)}
 D01 = (np.asarray(wfn.array_variable("SSR NAC 0 1 CASSETTE 0").np),
@@ -120,7 +120,7 @@ compare_arrays(np.asarray(D01_REF[1]), sign * D01[1], 1.0e-8, "d01: environment 
 #     psi4.set_options(OPTS)
 #     _, w = psi4.energy('hf', molecule=m, environment=environment(m, sites), restart_file="h4_env_state_ref.npy",
 #                        return_wfn=True)
-#     return np.asarray(w.array_variable("SSR ENERGIES K=0").np).ravel()[:2]
+#     return np.asarray(w.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np).ravel()[:2]
 #
 # def stencil(i, h):
 #     def at(d):
@@ -154,13 +154,13 @@ mol = psi4.geometry(H4, name="h4")
 psi4.set_options(dict(OPTS_RD, **DECK))
 _, wfn_rd = psi4.gradient('hf', molecule=mol, environment=environment(mol, SITES), restart_file="h4_bent.npy",
                           return_wfn=True)
-H_rd = np.asarray(wfn_rd.array_variable("SSR HAMILTONIAN K=0").np)
+H_rd = np.asarray(wfn_rd.array_variable("SSR CONFIGURATION HAMILTONIAN (IN CASSETTE 0)").np)
 n_rd = H_rd.shape[0]
 S_rd = np.zeros((n_rd, n_rd))
-sp = np.asarray(wfn_rd.array_variable("SSR OVERLAP SPARSE K=0").np)
+sp = np.asarray(wfn_rd.array_variable("SSR CONFIGURATION OVERLAP SPARSE (IN CASSETTE 0)").np)
 S_rd.flat[sp[:, 0].astype(int)] = sp[:, 1]
-a_rd = np.asarray(wfn_rd.array_variable("SSR COEFFICIENTS K=0").np).reshape(-1, n_rd)
-E_rd = np.asarray(wfn_rd.array_variable("SSR ENERGIES K=0").np).ravel()
+a_rd = np.asarray(wfn_rd.array_variable("SSR CONFIGURATION COEFFICIENTS (IN CASSETTE 0)").np).reshape(-1, n_rd)
+E_rd = np.asarray(wfn_rd.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np).ravel()
 r_P = H_rd @ a_rd[1] - E_rd[1] * S_rd @ a_rd[1]
 s_rd = np.linalg.eigvalsh(S_rd)
 rank_rd = int((s_rd > 1e-10 * s_rd.max()).sum())
@@ -249,7 +249,7 @@ G_C2H4_REF = {  #TEST
          [0.000019511804, -0.000003752735, -0.000026904557], [-0.000001268767, -0.000001119726, 0.000007197824]]),  #TEST
 }  #TEST
 compare_integers(1, int(tuple(wfn_dft.followed_state()) == (0, 1)), "BHHLYP C2H4: followed state S1")  #TEST
-E_dft = np.asarray(wfn_dft.array_variable("SSR ENERGIES K=0").np).ravel()
+E_dft = np.asarray(wfn_dft.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np).ravel()
 compare_arrays(np.asarray(E_C2H4_REF), E_dft[:2], 1.0e-8, "BHHLYP C2H4: E(S0), E(S1) polarized by S1")  #TEST
 check_site_gradients(wfn_dft, G_C2H4_REF, "BHHLYP C2H4", translational=False)
 
@@ -265,7 +265,7 @@ check_site_gradients(wfn_dft, G_C2H4_REF, "BHHLYP C2H4", translational=False)
 #     psi4.set_options(OPTS_C2H4)
 #     _, w = psi4.energy('bhhlyp', molecule=m, environment=environment(m, sites),
 #                        restart_file="c2h4_env_ref.npy", return_wfn=True)
-#     return np.asarray(w.array_variable("SSR ENERGIES K=0").np).ravel()[:2]
+#     return np.asarray(w.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np).ravel()[:2]
 #
 # for i in range(X0.size + SITES_C2H4.size):
 #     def at(d):

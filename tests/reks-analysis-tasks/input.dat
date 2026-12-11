@@ -38,7 +38,8 @@ def arr(wfn, name):
 
 
 def ssr_arrays(wfn):
-    return {k: arr(wfn, k) for k in wfn.array_variables() if k.startswith("SSR") and k.endswith("K=0")}
+    return {k: arr(wfn, k) for k in wfn.array_variables()
+            if k.startswith("SSR") and (k.endswith("K=0") or k.endswith("(IN CASSETTE 0)"))}
 
 
 def max_dev(ref, val, keys):
@@ -50,7 +51,7 @@ w_all = reks({"si_reks_analysis": ["all"]})
 A = ssr_arrays(w_all)
 E_sa = w_all.energy()
 compare_values(ref_sa, E_sa, 8, "SA-REKS energy")                                        #TEST
-compare_values(ref_ssr, A["SSR ENERGIES K=0"].ravel(), 7, "SSR energies S0, S1, S2")    #TEST
+compare_values(ref_ssr, A["SSR TOTAL ENERGIES (IN CASSETTE 0)"].ravel(), 7, "SSR energies S0, S1, S2")    #TEST
 
 # sum q = +1, sum q_trans = 0, Mayer/Wiberg symmetric, sum n_occ = 2, sum NTO weights = 1.
 n_rep = 3
@@ -67,7 +68,7 @@ compare_values(np.ones(n_rep), A["SSR NTO WEIGHTS K=0"].sum(axis=1), TOL, "NTO w
 
 # FCD: V_mn = (E_n - E_m) D_mn / sqrt((D_mm - D_nn)^2 + 4 D_mn^2), D = q(He) - q(H)
 # (state charges on the diagonal, transition charges off it).
-E = A["SSR ENERGIES K=0"].ravel()
+E = A["SSR TOTAL ENERGIES (IN CASSETTE 0)"].ravel()
 pairs = [(I, J) for I in range(n_rep) for J in range(I + 1, n_rep)]
 for kind in ("LOWDIN", "MULLIKEN"):
     qs, qt = A[f"SSR {kind} CHARGES K=0"], A[f"SSR TRANSITION {kind} CHARGES K=0"]
@@ -140,8 +141,8 @@ compare_values(0.0, max_dev(A, got, sorted(got)), TOL, "default SI_REKS_ANALYSIS
 # M_I = sum_A Z_A x^a y^b z^c + tr(D_I mu), D_I = 2 C_core C_core^T + C_act rho_I C_act^T;
 # M_IJ = tr(sym(C_act rho_IJ C_act^T) mu).
 mol = w_all.molecule()
-C = arr(w_all, "REKS C PATH B")
-ncore = int(round(arr(w_all, "REKS NCORE")[0, 0]))
+C = arr(w_all, "SA-REKS ORBITALS")
+ncore = int(w_all.variable("REKS INACTIVE ORBITALS"))
 C_core, C_act = C[:, :ncore], C[:, ncore:ncore + 2]
 mp = [np.asarray(M) for M in core.MintsHelper(w_all.basisset()).ao_multipoles(3, [0.0, 0.0, 0.0])]
 mp1, mp3 = mp[:3], mp[9:19]
@@ -172,14 +173,16 @@ for cmin in (0.0, 10.0):
     compare_values(0.0, max_dev(A, got, A), TOL, f"CHANGE_MIN {cmin}: same values")         #TEST
 
 # SI_REKS_STORE_STATES / PRINT_STATES with relaxed S0: stored rows = leading rows of the
-# full arrays, SSR ENERGIES = all roots, relaxed S0 arrays independent of both counts.
+# full arrays, SSR TOTAL ENERGIES = all roots, relaxed S0 arrays independent of both counts.
 relaxed = None
 for store, prnt, n_store in (([-1], 1, 3), ([2], -1, 2), ([0], 0, 0)):
     w = reks({"si_reks_store_states": store, "si_reks_print_states": prnt, "si_reks_property_for": [[0]],
               "si_reks_analysis": ["mulliken_charges"]})
     tag = f"STORE_STATES {store} PRINT_STATES {prnt}"
-    compare_integers(n_store, int(w.variable("SSR STORED STATES K=0")), f"{tag}: stored states")  #TEST
-    compare_values(E, arr(w, "SSR ENERGIES K=0").ravel(), TOL, f"{tag}: every root energy")      #TEST
+    compare_integers(n_store, int(w.variable("SSR STORED STATES (IN CASSETTE 0)")), f"{tag}: stored states")  #TEST
+    compare_values(E, arr(w, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel(), TOL, f"{tag}: every root energy")      #TEST
+    roots = [n for n in range(E.size) if w.has_scalar_variable(f"SSR ROOT {n} (IN CASSETTE 0) TOTAL ENERGY")]
+    compare_integers(1, int(roots == list(range(n_store))), f"{tag}: SSR ROOT n TOTAL ENERGY of the stored roots")  #TEST
     if n_store > 0:
         q = arr(w, "SSR MULLIKEN CHARGES K=0")
         tdm = arr(w, "SSR TRANSITION DIPOLES K=0")
@@ -235,6 +238,6 @@ for gap in (None, 1.0):
     w = reks({"si_reks_grad": [[1, 0]], "si_reks_nac": [[[0, 1]]],
               **({} if gap is None else {"reks_ci_topography_gap": gap})}, driver=gradient)
     topo.append(arr(w, "SSR CI TOPOGRAPHY 0 1 CASSETTE 0").ravel())
-    e = arr(w, "SSR ENERGIES K=0").ravel()
+    e = arr(w, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel()
     compare_values(e[1] - e[0], topo[-1][-1], TOL, f"CI topography gap {gap}: dE = E(S1) - E(S0)")  #TEST
 compare_values(topo[0], topo[1], TOL, "REKS_CI_TOPOGRAPHY_GAP: same topography")         #TEST

@@ -67,8 +67,8 @@ def reks(xyz, name, seed, options):
                  "si_reks_2spin": spins, "si_reks_configs": [[["full"]] for _ in spins],
                  "si_reks_analysis": [], "si_reks_print_states": 0, **options})
     wfn = energy("hf", restart_file=seed, return_wfn=True)[1]
-    return wfn, [np.asarray(wfn.array_variable(("" if k == 0 else f"REKS SECTOR {k} ") + f"SSR ENERGIES K={k}").np)
-                 .ravel() for k in range(len(spins))]
+    return wfn, [np.asarray(wfn.array_variable(f"SSR TOTAL ENERGIES (IN CASSETTE {k})").np).ravel()
+                 for k in range(len(spins))]
 
 
 # H6: dressed SI energies of all sectors (lowest six roots each); 2S = 6 has no Q coupling.
@@ -81,11 +81,11 @@ compare_values(E_off[3], E_on[3], 1.0e-12, "H6 2S=6: dH on == off")  #TEST
 for k in (0, 1, 2):
     compare_integers(1, int(np.abs(E_on[k][:5] - E_off[k][:5]).max() > 1.0e-5), f"H6 2S={2 * k}: dH shifts the levels")  #TEST
 
-# H2 REKS(2,2): the reks22 record holds no Q determinant, so dH = 0 and no SSR DRESSING is exported.
+# H2 REKS(2,2): the reks22 record holds no Q determinant, so dH = 0 and no SSR CONFIGURATION DRESSING is exported.
 seed2 = pair_local_seed(H2, "h2")
 w_off, E2_off = reks(H2, "h2", seed2, {"si_reks_dh": False, "reks_report_level": 3})
 w_on, E2_on = reks(H2, "h2", seed2, {"si_reks_dh": True, "reks_report_level": 3})
 for k in (0, 1):
     compare_integers(1, int(np.array_equal(E2_off[k], E2_on[k])), f"H2 2S={2 * k}: dH on == off bit-equal")  #TEST
-compare_integers(1, int(w_on.has_array_variable("SSR HAMILTONIAN K=0")), "H2: SSR HAMILTONIAN exported")  #TEST
-compare_integers(0, int(any("SSR DRESSING" in n for n in w_on.array_variables())), "H2: no SSR DRESSING")  #TEST
+compare_integers(1, int(w_on.has_array_variable("SSR CONFIGURATION HAMILTONIAN (IN CASSETTE 0)")), "H2: SSR CONFIGURATION HAMILTONIAN exported")  #TEST
+compare_integers(0, int(any("SSR CONFIGURATION DRESSING" in n for n in w_on.array_variables())), "H2: no SSR CONFIGURATION DRESSING")  #TEST
