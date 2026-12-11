@@ -153,9 +153,6 @@ void print_memory_footprint(const std::string& tag, const ReportFrame& frame, in
                             const std::vector<std::pair<const char*, SharedMatrix>>& wfn_rows,
                             const JK* jk);
 
-/// REKS input templates for the Python API and the PSithon (.dat) front-ends.
-std::string input_usage_examples();
-
 /// Consume the next table tag "[tagN]" and advance the counter.
 std::string next_table_tag();
 

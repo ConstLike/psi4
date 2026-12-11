@@ -60,66 +60,6 @@ namespace psi {
 namespace reks {
 namespace report {
 
-std::string input_usage_examples() {
-    return
-"\n"
-"  How to set up a REKS calculation ([N, M] = active electrons,\n"
-"  active orbitals):\n"
-"\n"
-"  Python API:\n"
-"      psi4.set_options({\n"
-"          'reference':       'reks',\n"
-"          'reks':            [4, 4],\n"
-"          'sa_reks_configs': ['PPS1', 'OSS1', 'OSS2'],\n"
-"          'sa_reks_weights': [0.5, 0.25, 0.25],\n"
-"          'si_reks_configs': [['PPS1', 'OSS1'], ['PPS2', 'OSS3']],\n"
-"      })\n"
-"      psi4.energy('scf')\n"
-"\n"
-"  PSithon (.dat) input:\n"
-"      set {\n"
-"          reference        reks\n"
-"          reks             [ 4, 4 ]\n"
-"          sa_reks_configs  [ PPS1, OSS1, OSS2 ]\n"
-"          sa_reks_weights  [ 0.5, 0.25, 0.25 ]\n"
-"          si_reks_configs  [ [PPS1, OSS1], [PPS2, OSS3] ]\n"
-"      }\n"
-"      energy('scf')\n"
-"\n"
-"  Optional: sa_reks_configs defaults to the variant's built-in SA pool;\n"
-"  si_reks_configs defaults to one cassette spanning the full config block of\n"
-"  the run's lowest manifold; sa_reks_weights defaults to a uniform average;\n"
-"  sa_reks_extra adds raw microstates [alpha(M)|beta(M)] to the SA ensemble only.\n"
-"\n"
-"  Bulk tokens (in place of indices/names): 'full' selects the whole manifold\n"
-"  config block; a config type ('PPS', 'OSS', ...) selects every config of that\n"
-"  type, e.g. si_reks_configs [['full']] or [['PPS', 'OSS']].\n"
-"  'single-scheme:N' selects the configs of pairing scheme N and 'mixed-scheme:N'\n"
-"  the SSR state set on scheme N (open-shell singlets from every scheme); the\n"
-"  orthogonalized _SPS configs are the base and are included with either. Both default to 0\n"
-"  and take several indices ('single-scheme-1-2-3' unions the three) or scheme\n"
-"  classes relative to scheme 0: 'T' (one transposition of antibonding partners),\n"
-"  'D<k>' (k disjoint transpositions), 'C<l>' (an l-cycle), e.g.\n"
-"  si_reks_configs [[['mixed-scheme', 'single-scheme-0-T-D2']]]. Quote them, and\n"
-"  in a PSithon input write the indices behind '-' or '_', since the PSithon array\n"
-"  parser splits an element on ':'.\n"
-"  'sps' selects the orthogonalized _SPS base and a pattern with '*' or '?' the names\n"
-"  it matches. In an SI cassette, 'exclude:X' subtracts what X names from the rest\n"
-"  of the cassette, e.g. si_reks_configs [[['full', 'exclude:sps']]].\n";
-}
-
-void input_error(const std::string& detail, bool show_usage) {
-    const std::string usage = show_usage ? input_usage_examples() : std::string();
-    outfile->Printf("\n");
-    outfile->Printf(
-        "  ========================= REKS INPUT ERROR =========================\n");
-    outfile->Printf("  %s\n", detail.c_str());
-    if (show_usage) outfile->Printf("%s", usage.c_str());
-    outfile->Printf(
-        "  ====================================================================\n\n");
-    throw PSIEXCEPTION("REKS input error: " + detail + usage);
-}
-
 namespace {
 
 // Report printing is serial; no synchronization needed.

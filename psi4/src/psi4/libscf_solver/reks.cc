@@ -33,6 +33,7 @@
 #include "psi4/libreks/reks_diis_step.h"
 #include "psi4/libreks/reks_gvb_driver.h"
 #include "psi4/libreks/reks_heff.h"
+#include "psi4/libreks/reks_input.h"
 #include "psi4/libreks/reks_objectives.h"
 #include "psi4/libreks/reks_response.h"
 #include "psi4/libreks/reks_ekt.h"
@@ -440,113 +441,6 @@ bool orders_targets(Options& opts, const char* option) {
     for (size_t e = 0; e < lists.size(); ++e)
         if (!lists[e].is_array() || lists[e].size() > 0) return true;
     return false;
-}
-
-// Returns true iff user assigned a value to either form of an alias pair.
-bool alias_changed(Options& opts,
-                   const std::string& primary,
-                   const std::string& alias) {
-    return opts[primary].has_changed() || opts[alias].has_changed();
-}
-
-// Returns the Data entry for whichever alias the user set; throws if both
-// were set. Precondition: alias_changed() holds, else returns primary's
-// (default-valued) Data.
-Data& read_alias(Options& opts,
-                 const std::string& primary,
-                 const std::string& alias) {
-    const bool p = opts[primary].has_changed();
-    const bool a = opts[alias].has_changed();
-    if (p && a) {
-        reks::report::input_error("Specify only one of '" + primary + "' and '" + alias +
-                                  "' (both were set).");
-    }
-    return a ? opts[alias] : opts[primary];
-}
-
-// One config-pool entry -> the global K indices it names. A bulk token ("full" =
-// whole sector block; a config type = every config of that type; "sps" = the
-// spin-projected base; "single-scheme[:N]" / "mixed-scheme[:N]" = the pairing-
-// scheme selections; a pattern with '*' or '?' = the names it matches) expands to
-// many, a config name to one.
-std::vector<int> resolve_config_entry(const reks::studio::Catalog& cat,
-                                      const std::string& tok) {
-    std::vector<int> bulk = reks::studio::expand_config_token(cat, tok);
-    if (!bulk.empty()) return bulk;
-    const int K = reks::studio::find_config_index(cat, tok);
-    if (K < 0)
-        reks::report::input_error(
-            "Unknown REKS config token '" + tok +
-            "'. Use the keyword 'full', 'sps', 'single-scheme[:N]', 'mixed-scheme[:N]', "
-            "a name pattern with '*' or '?', a config type (" +
-            reks::studio::config_types_csv(cat) +
-            "), or a config name (" +
-            reks::studio::config_names_csv(cat) + ").");
-    return {K};
-}
-
-// "exclude:X" (also 'exclude-X' / 'exclude_X', since the PSithon array parser
-// splits an element on ':') -> X, else empty.
-std::string exclude_payload(const std::string& tok) {
-    const std::string key = "exclude";
-    if (tok.size() <= key.size() + 1) return {};
-    for (size_t i = 0; i < key.size(); ++i)
-        if (std::tolower(static_cast<unsigned char>(tok[i])) != key[i]) return {};
-    const char sep = tok[key.size()];
-    if (sep != ':' && sep != '-' && sep != '_') return {};
-    return tok.substr(key.size() + 1);
-}
-
-// One config-pool array (flat SA list or one SI row) -> global K indices. A
-// string element is a config-pool entry, or "exclude:<entry>", which subtracts
-// what that entry names from everything the list adds, whatever their order. A
-// numeric element is a sector-LOCAL int index (shifted by the selected sector's
-// config_start). No range/dup validation here.
-std::vector<int> parse_config_indices(Data& arr, const reks::studio::Catalog& cat,
-                                      bool allow_exclude) {
-    const int config_start = cat.sector_config_start();
-    std::vector<int> out;
-    std::set<int> dropped;
-    const int n = static_cast<int>(arr.size());
-    out.reserve(n);
-    for (int i = 0; i < n; ++i) {
-        const std::string t = arr[i].type();
-        if (t != "string" && t != "istring") {
-            out.push_back(config_start + static_cast<int>(arr[i].to_double()));
-            continue;
-        }
-        const std::string tok = arr[i].to_string();
-        const std::string drop = exclude_payload(tok);
-        if (drop.empty()) {
-            const std::vector<int> add = resolve_config_entry(cat, tok);
-            out.insert(out.end(), add.begin(), add.end());
-            continue;
-        }
-        if (!allow_exclude)
-            reks::report::input_error(
-                "SA_REKS_CONFIGS: '" + tok +
-                "' is not allowed in an SA block, whose weights follow the typed "
-                "order; list the configs the block keeps instead.");
-        const std::vector<int> gone = resolve_config_entry(cat, drop);
-        dropped.insert(gone.begin(), gone.end());
-    }
-    if (!dropped.empty()) {
-        std::vector<int> kept;
-        kept.reserve(out.size());
-        for (int K : out)
-            if (dropped.count(K) == 0) kept.push_back(K);
-        out.swap(kept);
-    }
-    return out;
-}
-
-// Nesting depth of one option entry: scalar = 0, list of scalars (or empty
-// list) = 1, list of lists = 2, and so on.
-int entry_depth(Data& d) {
-    if (!d.is_array()) return 0;
-    int mx = 0;
-    for (int i = 0; i < static_cast<int>(d.size()); ++i) mx = std::max(mx, entry_depth(d[i]));
-    return 1 + mx;
 }
 
 // Roots named by one inner list of the state-list option `option` (SI_REKS_PROPERTY_FOR,
@@ -2470,7 +2364,7 @@ void REKS::reks_common_init() {
         for (int i = 0; i < static_cast<int>(src.size()); ++i) {
             Data& e = src[i];
             if (e.is_array() && e.size() == 0) continue;
-            const int d = entry_depth(e);
+            const int d = reks::entry_depth(e);
             if (form < 0) {
                 form = d;
                 first_i = i;
@@ -2495,12 +2389,12 @@ void REKS::reks_common_init() {
     // and SA_REKS_EXTRA set. No config is read, so the catalog is the empty one and
     // no installed blob is needed.
     auto set_and_empty = [&](const char* name, const char* alias, int max_depth) {
-        return alias_changed(options_, name, alias) &&
-               probe_form(name, read_alias(options_, name, alias), max_depth) < 0;
+        return reks::alias_changed(options_, name, alias) &&
+               probe_form(name, reks::read_alias(options_, name, alias), max_depth) < 0;
     };
     const bool extras_only = set_and_empty("SA_REKS_CONFIGS", "REKS_SA_CONFIGS", 1) &&
                              set_and_empty("SI_REKS_CONFIGS", "REKS_SI_CONFIGS", 2) &&
-                             alias_changed(options_, "SA_REKS_EXTRA", "REKS_SA_EXTRA");
+                             reks::alias_changed(options_, "SA_REKS_EXTRA", "REKS_SA_EXTRA");
     // SI_REKS_DH picks the dressed shelf at load (the dressing records enter its run tables).
     si_dress_ = options_.get_bool("SI_REKS_DH");
     if (si_dress_ && extras_only)
@@ -2626,7 +2520,7 @@ void REKS::reks_common_init() {
         const reks::studio::Catalog cv = blob_view(b);
         const int start = cv.sector_config_start();
         const int count = cv.sector_config_count();
-        std::vector<int> Ks = parse_config_indices(list, cv, /*allow_exclude=*/false);
+        std::vector<int> Ks = reks::parse_config_indices(list, cv, /*allow_exclude=*/false);
         std::set<int> seen;
         for (int K : Ks) {
             if (K < start || K >= start + count) {
@@ -2650,7 +2544,7 @@ void REKS::reks_common_init() {
         const reks::studio::Catalog cv = blob_view(b);
         const int start = cv.sector_config_start();
         const int count = cv.sector_config_count();
-        const std::vector<int> parsed = parse_config_indices(list, cv, /*allow_exclude=*/true);
+        const std::vector<int> parsed = reks::parse_config_indices(list, cv, /*allow_exclude=*/true);
         std::set<int> seen;
         std::vector<int> Ks;
         Ks.reserve(parsed.size());
@@ -2674,15 +2568,15 @@ void REKS::reks_common_init() {
     };
     std::vector<SaBlockBind> sa_blocks;
 
-    const bool have_sa       = alias_changed(options_, "SA_REKS_CONFIGS", "REKS_SA_CONFIGS");
-    const bool have_sa_2spin = alias_changed(options_, "SA_REKS_2SPIN", "REKS_SA_2SPIN");
+    const bool have_sa       = reks::alias_changed(options_, "SA_REKS_CONFIGS", "REKS_SA_CONFIGS");
+    const bool have_sa_2spin = reks::alias_changed(options_, "SA_REKS_2SPIN", "REKS_SA_2SPIN");
     std::vector<int> sa_labels;
     if (have_sa_2spin)
         sa_labels = parse_2spin("SA_REKS_2SPIN",
-                                read_alias(options_, "SA_REKS_2SPIN", "REKS_SA_2SPIN"));
+                                reks::read_alias(options_, "SA_REKS_2SPIN", "REKS_SA_2SPIN"));
 
     if (have_sa) {
-        Data& src = read_alias(options_, "SA_REKS_CONFIGS", "REKS_SA_CONFIGS");
+        Data& src = reks::read_alias(options_, "SA_REKS_CONFIGS", "REKS_SA_CONFIGS");
         const int form = probe_form("SA_REKS_CONFIGS", src, 1);
         const bool flat = (form == 0);  // flat list of scalars/names = one block
         const int n_blocks = flat ? 1 : static_cast<int>(src.size());
@@ -2762,20 +2656,20 @@ void REKS::reks_common_init() {
     bool si_default_deferred = false;  // default cassette on run sector 0 (resolved below)
     Data* si_implicit_src = nullptr;   // 2-level form; the group's sector is run sector 0
 
-    const bool have_si       = alias_changed(options_, "SI_REKS_CONFIGS", "REKS_SI_CONFIGS");
-    const bool have_si_2spin = alias_changed(options_, "SI_REKS_2SPIN", "REKS_SI_2SPIN");
+    const bool have_si       = reks::alias_changed(options_, "SI_REKS_CONFIGS", "REKS_SI_CONFIGS");
+    const bool have_si_2spin = reks::alias_changed(options_, "SI_REKS_2SPIN", "REKS_SI_2SPIN");
     std::vector<int> si_labels;
     if (have_si_2spin)
         si_labels = parse_2spin("SI_REKS_2SPIN",
-                                read_alias(options_, "SI_REKS_2SPIN", "REKS_SI_2SPIN"));
+                                reks::read_alias(options_, "SI_REKS_2SPIN", "REKS_SI_2SPIN"));
 
     // Per-cassette count of stored SI states; entry t governs the t-th typed cassette.
     // Validated and mapped to canonical cassettes once the final cassette list is known.
     const bool have_si_store =
-        alias_changed(options_, "SI_REKS_STORE_STATES", "REKS_SI_STORE_STATES");
+        reks::alias_changed(options_, "SI_REKS_STORE_STATES", "REKS_SI_STORE_STATES");
     std::vector<int> si_store;
     if (have_si_store) {
-        Data& src = read_alias(options_, "SI_REKS_STORE_STATES", "REKS_SI_STORE_STATES");
+        Data& src = reks::read_alias(options_, "SI_REKS_STORE_STATES", "REKS_SI_STORE_STATES");
         const int n_entries = static_cast<int>(src.size());
         si_store.reserve(n_entries);
         for (int i = 0; i < n_entries; ++i)
@@ -2825,7 +2719,7 @@ void REKS::reks_common_init() {
     };
 
     if (have_si) {
-        Data& src = read_alias(options_, "SI_REKS_CONFIGS", "REKS_SI_CONFIGS");
+        Data& src = reks::read_alias(options_, "SI_REKS_CONFIGS", "REKS_SI_CONFIGS");
         const int form = probe_form("SI_REKS_CONFIGS", src, 2);
         const int n_elems = static_cast<int>(src.size());
         if (form == 0) {
@@ -2991,8 +2885,8 @@ void REKS::reks_common_init() {
     const int n_active_orb = catalog_.n_active_orbitals();
     const int n_active_elec = catalog_.n_electrons();
     std::vector<reks::studio::Microstate> extra_microstates;
-    if (alias_changed(options_, "SA_REKS_EXTRA", "REKS_SA_EXTRA")) {
-        Data& src = read_alias(options_, "SA_REKS_EXTRA", "REKS_SA_EXTRA");
+    if (reks::alias_changed(options_, "SA_REKS_EXTRA", "REKS_SA_EXTRA")) {
+        Data& src = reks::read_alias(options_, "SA_REKS_EXTRA", "REKS_SA_EXTRA");
         const int n = static_cast<int>(src.size());
         extra_microstates.reserve(n);
         for (int i = 0; i < n; ++i) {
@@ -3039,8 +2933,8 @@ void REKS::reks_common_init() {
     }
     std::vector<double> sa_weights;
     std::vector<double> extra_weights;
-    if (alias_changed(options_, "SA_REKS_WEIGHTS", "REKS_SA_WEIGHTS")) {
-        Data& src = read_alias(options_, "SA_REKS_WEIGHTS", "REKS_SA_WEIGHTS");
+    if (reks::alias_changed(options_, "SA_REKS_WEIGHTS", "REKS_SA_WEIGHTS")) {
+        Data& src = reks::read_alias(options_, "SA_REKS_WEIGHTS", "REKS_SA_WEIGHTS");
         if (static_cast<int>(src.size()) != n_pool) {
             reks::report::input_error(
                 "SA_REKS_WEIGHTS: expected " + std::to_string(n_pool) +

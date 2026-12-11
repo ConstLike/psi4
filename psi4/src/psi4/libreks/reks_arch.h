@@ -1729,14 +1729,6 @@ bool variant_supported(int N, int M, const UnitSpec& units = {});
 /// Installed catalog stems, "reks22, reks43_uh3, ...", each stem once.
 std::string supported_variants_str();
 
-/// Default SI si_cassettes: single si_cassette holding the bound sector's config block,
-/// [config_start, config_start + config_count) in run config indices.
-std::vector<std::vector<int>> default_si_indices(const Catalog& s);
-
-/// config_label display name -> run config index K of the bound sector
-/// (case-insensitive), or -1 if the name is not in it.
-int find_config_index(const Catalog& s, const std::string& name);
-
 /// Position of the doublet placement token "_D<x>" (x one lowercase letter: a non-aufbau
 /// placement of the doublet unit) in a config label; npos when the label carries none.
 size_t doublet_placement_pos(const char* label);
@@ -1746,38 +1738,6 @@ size_t doublet_placement_pos(const char* label);
 inline bool definition_placement_at(const char* p) {
     return p[0] == 'D' && std::islower(static_cast<unsigned char>(p[1])) && p[2] == '(';
 }
-
-/// Default SA pool of shelf sector b, run K in config order: PPS + OSS of scheme 0, i.e.
-/// configs with no doubly excited unit and at most one open-shell singlet unit, of a type
-/// without a triplet word, the doublet unit at its aufbau placement, that are scheme-0
-/// configs or spin-projected configs defined as one product of the scheme-0 units.
-std::vector<int> default_sa_pool(const Catalog& s, int b);
-
-/// config_label of the bound sector joined as "NAME1, NAME2, ..." in catalog order.
-std::string config_names_csv(const Catalog& s);
-
-/// Distinct config types of the bound sector's block, joined "TYPE1, TYPE2, ..."
-/// in first-occurrence catalog order.
-std::string config_types_csv(const Catalog& s);
-
-/// Bulk config-selection token -> the bound sector's matching run config
-/// indices, in catalog order. Tokens (case-insensitive): "full" selects the
-/// whole sector block; "sps" the spin-projected base; a pattern holding '*' or
-/// '?' the names it matches; a config-type name selects every config of that type;
-/// "single-scheme[:N]" selects the configs of pairing scheme N; "mixed-scheme[:N]"
-/// selects the SSR state set on scheme N (its single-excitation configs plus every
-/// open-shell-singlet config). The spin-projected configs belong to no single
-/// scheme and are the manifold's base: every scheme token carries them whole and
-/// none repeats them. A scheme token takes one index or several
-/// ("mixed-scheme-1-2-3" = their union), each behind ':', '-', '_' or ',', and
-/// defaults to scheme 0; it throws when an index is malformed, repeated, out of
-/// range, or the selection is empty. Empty when the token is neither "full" nor a
-/// type present in the sector.
-std::vector<int> expand_config_token(const Catalog& s, const std::string& token);
-
-/// Uniform weights vector of length n; each entry = 1.0 / n. Returns empty
-/// vector when n <= 0.
-std::vector<double> uniform_weights(int n);
 
 
 // Compile-time ABI lock: fixed-stride struct geometry + semantic constants must equal the
