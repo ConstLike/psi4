@@ -388,11 +388,9 @@ std::vector<double> fon_init_from_ci(int s,
     int lwork = std::max(3 * N - 1, 1);
     std::vector<double> work(lwork);
     int info = C_DSYEV('V', 'L', N, H.data(), N, w.data(), work.data(), lwork);
-    if (info != 0) {
-        if (narrate && report::reports(4))
-            outfile->Printf("  [CI-INIT] iter=%d dsyev failed (info=%d), returning FON=2/w\n", iteration, info);
-        return equal_occupancy();
-    }
+    if (info != 0)
+        throw PSIEXCEPTION("reks CI-init FON: C_DSYEV of the CS-microstate Hamiltonian failed, info=" +
+                           std::to_string(info));
 
     // Per-geminal occupation n_k = 2 * sum_{i: cs_cfg[i][gi]==k} c_i^2 over the
     // ground-state eigenvector c (column 0 of H after C_DSYEV).
