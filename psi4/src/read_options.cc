@@ -1538,15 +1538,6 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
         /*- If true, then repeat the specified guess procedure for the orbitals every time -
         even during a geometry optimization. -*/
         options.add_bool("GUESS_PERSIST", false);
-        /*- Fill the REKS active MO columns from the READ guess. One token per active
-        orbital, in active-column order: the listed guess MOs are permuted into the
-        columns the active space occupies. Tokens may be integer 0-based MO indices,
-        or symbolic ``HOMO`` / ``LUMO`` / ``HOMO-k`` / ``LUMO+k`` resolved against the
-        loaded wavefunction's alpha occupation. Addresses |scf__reference| ``REKS``
-        runs, which require |scf__guess| ``READ``; other references report the keyword
-        and ignore it. Empty disables. ``nirrep=1`` only. Example for ``reks [4, 4]``:
-        ``["HOMO-1", "HOMO", "LUMO", "LUMO+1"]``. -*/
-        options.add("GUESS_ACTIVE_WINDOW", new ArrayType());
         /*- File name (case sensitive) to which to serialize Wavefunction orbital data. -*/
         options.add_str_i("ORBITALS_WRITE", "");
 
@@ -1705,6 +1696,15 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             catalog, not an option; the config pools select by scheme through the
             SA_REKS_CONFIGS bulk tokens. Example: set reks [4, 4]. -*/
         options.add("REKS", new ArrayType());
+        /*- Fill the REKS active MO columns from the READ guess. One token per active
+        orbital, in active-column order: the listed guess MOs are permuted into the
+        columns the active space occupies. Tokens may be integer 0-based MO indices,
+        or symbolic ``HOMO`` / ``LUMO`` / ``HOMO-k`` / ``LUMO+k`` resolved against the
+        loaded wavefunction's alpha occupation. Addresses |scf__reference| ``REKS``
+        runs, which require |scf__guess| ``READ``; other references report the keyword
+        and ignore it. Empty disables. ``nirrep=1`` only. Example for ``reks [4, 4]``:
+        ``["HOMO-1", "HOMO", "LUMO", "LUMO+1"]``. -*/
+        options.add("GUESS_ACTIVE_WINDOW", new ArrayType());
         /*- SA-REKS configuration pool. Two forms. Flat list = ONE block of
             config indices or names (e.g. [0, 1, 2] or [PPS1, OSS1]); indices
             are local to the block's spin manifold, each at most once per block.

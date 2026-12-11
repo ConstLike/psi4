@@ -119,12 +119,8 @@ class PSI_API VBase {
     size_t nblocks();
     std::map<std::string, double>& quadrature_values() { return quad_values_; }
 
-    /// Builds the collocation cache within a memory budget of doubles; not
-    /// every block is necessarily cached. deriv >= 0 builds at that
-    /// basis-derivative level (point workers are switched for the build
-    /// and restored); deriv == -1 uses the workers' current level. Workers
-    /// consult this object's cache after the call.
-    void build_collocation_cache(size_t memory, int deriv = -1);
+    // Creates a collocation cache map based on stride
+    void build_collocation_cache(size_t memory);
     void clear_collocation_cache() {
         collocation_cache_.entries.clear();
         collocation_cache_.deriv = -1;

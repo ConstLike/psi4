@@ -322,7 +322,7 @@ class HF : public Wavefunction {
     virtual int soscf_update(double soscf_conv, int soscf_min_iter, int soscf_max_iter, bool soscf_print);
 
     /// Figure out how to occupy the orbitals in the absence of DOCC and SOCC
-    virtual void find_occupation();
+    void find_occupation();
 
     /// False when the Aufbau occupation is internal bookkeeping only (fractional-occupation methods); then
     /// find_occupation does not print it

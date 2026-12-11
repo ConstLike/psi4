@@ -123,9 +123,6 @@ TwoBodyAOInt::~TwoBodyAOInt() {}
 // Haser 1989, Equation 7 
 void TwoBodyAOInt::update_density(const std::vector<SharedMatrix>& D) {
 
-    // resize() is idempotent at equal size; cheap no-op on the steady-state
-    // path and the only place where a varying density-list length (e.g. REKS
-    // microstate batches) is reconciled.
     max_dens_shell_pair_.resize(D.size());
     for (auto& mp : max_dens_shell_pair_) {
         mp.resize(nshell_ * nshell_);
@@ -171,17 +168,11 @@ double TwoBodyAOInt::shell_pair_max_density(int M, int N) const {
     return D_max;
 }
 
-// Haser 1989 Equations 6 to 14. Generalized to arbitrary density-list size:
-// J-like blocks (M,N) and (R,S) are summed across the list (all densities
-// contribute additively to the Coulomb operator), K-like blocks take the
-// per-density maximum (each exchange channel is independent). The two
-// historical special cases recover exactly: RHF (size == 1) keeps the
-// closed-shell factor of 4; UHF / ROHF (size == 2) and the open generic
-// case (REKS microstate batches, size > 2) share the factor-2 path. Indexing
-// is contract-checked: the loop stops at .size() so a stale list never
-// reaches an unallocated row.
+// Haser 1989 Equations 6 to 14
 bool TwoBodyAOInt::shell_significant_density(int M, int N, int R, int S) {
 
+    // Equation 6, over every density in the list: J-like terms add up, K-like
+    // terms take the largest. One density is the RHF case and carries 4.0.
     double D_MN_sum = 0.0, D_RS_sum = 0.0;
     double D_MR_max = 0.0, D_MS_max = 0.0, D_NR_max = 0.0, D_NS_max = 0.0;
     for (auto const& mp : max_dens_shell_pair_) {

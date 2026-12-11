@@ -733,20 +733,16 @@ void VBase::print_header() const {
 std::shared_ptr<BlockOPoints> VBase::get_block(int block) { return grid_->blocks()[block]; }
 size_t VBase::nblocks() { return grid_->blocks().size(); }
 void VBase::finalize() { grid_.reset(); }
-void VBase::build_collocation_cache(size_t memory, int deriv) {
-    const int old_deriv = point_workers_[0]->deriv();
-    const int build_deriv = (deriv >= 0) ? deriv : old_deriv;
-    if (build_deriv != old_deriv) {
-        for (auto& pworker : point_workers_) pworker->set_deriv(build_deriv);
-    }
-
+void VBase::build_collocation_cache(size_t memory) {
     // Figure out many blocks to skip
 
     size_t collocation_size = grid_->collocation_size();
-    if (build_deriv >= 2) {
-        collocation_size *= 10;  // values, gradients and Hessians
-    } else if (build_deriv >= 1) {
-        collocation_size *= 4;  // values and gradients
+    const int deriv = point_workers_[0]->deriv();
+    if (deriv == 1) {
+        collocation_size *= 4;  // Values and first derivatives
+    }
+    if (deriv == 2) {
+        collocation_size *= 10;  // Values, first and second derivatives
     }
 
     // Figure out stride as closest whole number to amount we need
@@ -760,14 +756,11 @@ void VBase::build_collocation_cache(size_t memory, int deriv) {
 
     // Effectively zero blocks saved.
     if (stride > grid_->blocks().size()) {
-        if (build_deriv != old_deriv) {
-            for (auto& pworker : point_workers_) pworker->set_deriv(old_deriv);
-        }
         return;
     }
 
     timer_on("V: Collocation cache");
-    collocation_cache_.deriv = build_deriv;
+    collocation_cache_.deriv = deriv;
     auto saved_size_rank = std::vector<size_t>(num_threads_, 0);
     auto ncomputed_rank = std::vector<size_t>(num_threads_, 0);
 
@@ -810,10 +803,6 @@ void VBase::build_collocation_cache(size_t memory, int deriv) {
         collocation_cache_.entries[block->index()] = collocation_map;
     }
 
-    if (build_deriv != old_deriv) {
-        for (auto& pworker : point_workers_) pworker->set_deriv(old_deriv);
-    }
-
     size_t saved_size = std::accumulate(saved_size_rank.begin(), saved_size_rank.end(), 0.0);
     size_t ncomputed = std::accumulate(ncomputed_rank.begin(), ncomputed_rank.end(), 0.0);
 
@@ -838,7 +827,6 @@ void VBase::prepare_vv10_cache(DFTGrid& nlgrid, SharedMatrix D,
         // Need a points worker per thread, only need RKS-like terms
         auto point_tmp = std::make_shared<RKSFunctions>(primary_, max_points, max_functions);
         point_tmp->set_ansatz(ansatz);
-        if (ansatz >= 2) point_tmp->set_deriv(2);
         point_tmp->set_pointers(D);
         nl_point_workers.push_back(point_tmp);
     }
