@@ -48,6 +48,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
 #include <map>
 #include <numeric>
 #include <sstream>
@@ -465,6 +466,38 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
     // "S0 (cassette 0)" or "the SA-REKS ensemble".
     std::string followed_state;
 
+    // Variable `what` of a target by qualifier x: State "SSR ROOT n<x> <what>", coupling
+    // "SSR ROOT i<x> -> ROOT j<x> <what>", SA "SA-REKS <what>". A State / coupling variable is set
+    // under x = q, the qualifier of its cassette, and for cassette 0 also under x = "".
+    struct VariableName {
+        std::function<std::string(const std::string&)> of;
+        std::string q;
+        bool alias = false;
+    };
+    const auto pair_name = [](int k, int I, int J, const std::string& what) {
+        return VariableName{[=](const std::string& x) { return reks::report::ssr_pair(I, J, x) + " " + what; },
+                            reks::report::psivar_qualifier(reks::report::PsivarBlock::Cassette, k), k == 0};
+    };
+    const auto sa_name = [](const std::string& what) {
+        return VariableName{[what](const std::string&) { return "SA-REKS " + what; }, std::string(), false};
+    };
+    const auto target_name = [&](const SweepTarget& d, const std::string& what) {
+        switch (d.kind) {
+            case SweepKind::State:
+                return VariableName{
+                    [root = d.root, what](const std::string& x) { return reks::report::ssr_root(root, x) + " " + what; },
+                    reks::report::psivar_qualifier(reks::report::PsivarBlock::Cassette, d.cassette), d.cassette == 0};
+            case SweepKind::Nac:
+                return pair_name(d.cassette, d.I, d.J, what);
+            case SweepKind::SA:
+                break;
+        }
+        return sa_name(what);
+    };
+    const auto set_variable = [&wfn](const VariableName& n, const SharedMatrix& M) {
+        reks::report::set_qualified_array(*wfn, n.of, n.q, n.alias, M);
+    };
+
     // CI topography of a coupled pair whose two root gradients exist. The psivars keep the
     // pair's listed order "I J"; A is the lower root by energy and d_AB = d_IJ when A = I,
     // -d_IJ otherwise (d_JI = -d_IJ).
@@ -484,18 +517,16 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
             for (double& v : d_AB) v = -v;
         const auto topo = reks::report::ci_topography(flat(A.G), flat(B.G), d_AB, A.E, B.E);
 
-        const std::string tag = std::to_string(pc.I) + " " + std::to_string(pc.J) +
-                                " CASSETTE " + std::to_string(pc.cassette);
         const std::vector<double> row = topo.row();
-        auto topo_mat = std::make_shared<Matrix>("SSR CI topography", 1, static_cast<int>(row.size()));
+        auto topo_mat = std::make_shared<Matrix>("Conical intersection topography", 1, static_cast<int>(row.size()));
         for (size_t k = 0; k < row.size(); ++k) topo_mat->set(0, static_cast<int>(k), row[k]);
-        auto g_mat = std::make_shared<Matrix>("SSR CI g~", natom, 3);
-        auto h_mat = std::make_shared<Matrix>("SSR CI h~", natom, 3);
+        auto g_mat = std::make_shared<Matrix>("Branching plane g~", natom, 3);
+        auto h_mat = std::make_shared<Matrix>("Branching plane h~", natom, 3);
         std::copy(topo.g_rot.begin(), topo.g_rot.end(), g_mat->pointer()[0]);
         std::copy(topo.h_rot.begin(), topo.h_rot.end(), h_mat->pointer()[0]);
-        wfn->set_array_variable("SSR CI TOPOGRAPHY " + tag, topo_mat);
-        wfn->set_array_variable("SSR CI G " + tag, g_mat);
-        wfn->set_array_variable("SSR CI H " + tag, h_mat);
+        set_variable(pair_name(pc.cassette, pc.I, pc.J, "CONICAL INTERSECTION TOPOGRAPHY"), topo_mat);
+        set_variable(pair_name(pc.cassette, pc.I, pc.J, "BRANCHING PLANE G"), g_mat);
+        set_variable(pair_name(pc.cassette, pc.I, pc.J, "BRANCHING PLANE H"), h_mat);
 
         reks::report::print_ci_topography(topo, state_of(pc.cassette, i_lower ? pc.I : pc.J),
                                           state_of(pc.cassette, i_lower ? pc.J : pc.I), pc.cassette,
@@ -587,36 +618,22 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
         }
     }
 
-    auto root_name = [](const SweepTarget& d, const std::string& what) {
-        return "SSR ROOT " + std::to_string(d.root) + " " + what + " CASSETTE " + std::to_string(d.cassette);
-    };
-
     // Arrays of a target on sites outside the molecule (external charges, sites of an environment
-    // term), scaled like the target's atomic vector and kept under the target's name:
-    //   State  "SSR ROOT n <what> CASSETTE k",   SA  "SSR SA <what>",
-    //   coupling  "SSR NAC i j <what> CASSETTE k".
-    // add_site_array(name, scale, value): array name += scale * value.
-    std::map<std::string, SharedMatrix> site_arrays;
-    auto add_site_array = [&](const std::string& name, double scale, const SharedMatrix& value) {
+    // term), scaled like the target's atomic vector and kept as the target's variable `what`
+    // (target_name). add_site_array(n, scale, value): array n += scale * value.
+    std::map<std::string, std::pair<VariableName, SharedMatrix>> site_arrays;
+    auto add_site_array = [&](const VariableName& n, double scale, const SharedMatrix& value) {
+        const std::string name = n.of(n.q);
         auto it = site_arrays.find(name);
         if (it == site_arrays.end()) {
-            it = site_arrays.emplace(name, value->clone()).first;
-            it->second->zero();
-            it->second->set_name(name);
+            it = site_arrays.emplace(name, std::make_pair(n, value->clone())).first;
+            it->second.second->zero();
+            it->second.second->set_name(name);
         }
-        it->second->axpy(scale, value);
+        it->second.second->axpy(scale, value);
     };
     auto add_target_array = [&](const SweepTarget& d, const std::string& what, const SharedMatrix& value) {
-        std::string name;
-        switch (d.kind) {
-            case SweepKind::State: name = root_name(d, what); break;
-            case SweepKind::SA: name = "SSR SA " + what; break;
-            case SweepKind::Nac:
-                name = "SSR NAC " + std::to_string(d.I) + " " + std::to_string(d.J) + " " + what + " CASSETTE " +
-                       std::to_string(d.cassette);
-                break;
-        }
-        add_site_array(name, d.scale, value);
+        add_site_array(target_name(d, what), d.scale, value);
     };
 
     // Channel (A) + external potential: per term of the one-electron Hamiltonian ONE call for
@@ -697,7 +714,8 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
                                        " returned no array with the key GRADIENT.");
                 for (const auto& [key, value] : arrays[t]) {
                     if (t == targets.size()) {
-                        if (key != "GRADIENT") add_site_array("SSR SA " + key + " " + term.name, 1.0, value);
+                        if (key != "GRADIENT")
+                            add_site_array(sa_name(key + " " + term.name), 1.0, value);
                     } else if (key == "GRADIENT") {
                         g_1e[t].emplace_back(term.name, value);
                     } else {
@@ -707,7 +725,7 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
             }
         }
     }
-    for (const auto& [name, value] : site_arrays) wfn->set_array_variable(name, value);
+    for (const auto& [name, array] : site_arrays) set_variable(array.first, array.second);
 
     for (size_t t = 0; t < targets.size(); ++t) {
         const auto& d = targets[t];
@@ -809,17 +827,15 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
         switch (d.kind) {
             case SweepKind::State:
                 total->set_name("SI Total Gradient");
-                wfn->set_array_variable(root_name(d, "GRADIENT"), total);
+                set_variable(target_name(d, "TOTAL GRADIENT"), total);
                 root_gradients[{d.cassette, d.root}] = {total, d.E};
                 break;
             case SweepKind::SA:
                 total->set_name("Total Gradient");
                 break;
             case SweepKind::Nac:
-                total->set_name("SSR NAC");
-                wfn->set_array_variable("SSR NAC " + std::to_string(d.I) + " " + std::to_string(d.J) +
-                                            " CASSETTE " + std::to_string(d.cassette),
-                                        total);
+                total->set_name("Nonadiabatic coupling");
+                set_variable(target_name(d, "NONADIABATIC COUPLING"), total);
                 print_nac(d.cassette, d.I, d.J, total);
                 ci_topography({d.cassette, d.I, d.J, total});
                 break;

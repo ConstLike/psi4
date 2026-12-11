@@ -1751,7 +1751,7 @@ void print_ci_topography(const CITopography& t, const std::string& label_A,
     buf += head + rule + body + rule;
     append_legend(buf, "g = (G_B - G_A)/2,  h = (E_B - E_A) d_AB,  s = (G_A + G_B)/2;  A = " + label_A +
                        ", B = " + label_B + ", G = state gradient.\n"
-                       "g~, h~ = g, h rotated by phi to mutual orthogonality (SSR CI G, SSR CI H);  s_x, s_y = s "
+                       "g~, h~ = g, h rotated by phi to mutual orthogonality (BRANCHING PLANE G, H);  s_x, s_y = s "
                        "along g~/|g~|, h~/|h~|.\n"
                        "delta_gh = sqrt((|g~|^2 + |h~|^2)/2),  Delta_gh = (|g~|^2 - |h~|^2)/(|g~|^2 + |h~|^2),\n"
                        "sigma = sqrt(s_x^2 + s_y^2)/delta_gh,  theta_s = atan2(|s_y|, |s_x|).\n"
@@ -1941,12 +1941,10 @@ void set_qualified_scalar(Wavefunction& wfn, const std::string& stem, const std:
     if (alias) wfn.set_scalar_variable(stem, v);
 }
 
-std::string sector_psivar_name(int s, const std::string& name) {
-    if (s == 0) return name;
-    const std::string reks_prefix = "REKS ";
-    const std::string tail =
-        (name.rfind(reks_prefix, 0) == 0) ? name.substr(reks_prefix.size()) : name;
-    return "REKS SECTOR " + std::to_string(s) + " " + tail;
+std::string ssr_root(int I, const std::string& x) { return "SSR ROOT " + std::to_string(I) + x; }
+
+std::string ssr_pair(int I, int J, const std::string& x) {
+    return ssr_root(I, x) + " -> ROOT " + std::to_string(J) + x;
 }
 
 std::vector<int> mo_energy_rank(const SharedVector& epsilon, int nmo) {

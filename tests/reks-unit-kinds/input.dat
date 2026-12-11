@@ -177,8 +177,8 @@ compare_values(high_spin_roots(wfn, 5), q, 10, "reks65_uh32 sqrt limit: SI 2S=4 
 # h = 5e-3 bohr: S0 5.9e-9, S1 8.2e-10; NAC by the wavefunction-overlap FD
 #   d_01 = [<0(-h)|1(+h)> - <1(-h)|0(+h)>] / (4h), Richardson over h and 2h, 9.6e-9); the sign of d_01 follows
 # the SI state signs: leading coefficient of every SI state positive.
-g0, g1 = arr(wfn, "SSR ROOT 0 GRADIENT CASSETTE 0"), arr(wfn, "SSR ROOT 1 GRADIENT CASSETTE 0")
-d = arr(wfn, "SSR NAC 0 1 CASSETTE 0")
+g0, g1 = arr(wfn, "SSR ROOT 0 (IN CASSETTE 0) TOTAL GRADIENT"), arr(wfn, "SSR ROOT 1 (IN CASSETTE 0) TOTAL GRADIENT")
+d = arr(wfn, "SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) NONADIABATIC COUPLING")
 compare_values(ref["h6 sqrt g0"], g0, 7, "reks65_uh32 sqrt limit: S0 gradient")  #TEST
 compare_values(ref["h6 sqrt g1"], g1, 7, "reks65_uh32 sqrt limit: S1 gradient")  #TEST
 compare_values(ref["h6 sqrt d01"], d, 7, "reks65_uh32 sqrt limit: NAC d_01")  #TEST

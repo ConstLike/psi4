@@ -1999,9 +1999,10 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             the first nonempty list is the followed target: its energy defines
             CURRENT ENERGY (the surface energy/gradient/optimize follow) and
             its gradient is the one the driver returns; every ordered gradient
-            is published as "SSR ROOT m GRADIENT CASSETTE K", K the printed
-            cassette index (ascending 2S, as in "SSR TOTAL ENERGIES (IN CASSETTE
-            K)"). Relaxed properties of a root are ordered separately, by
+            is published as "SSR ROOT m (IN CASSETTE K) TOTAL GRADIENT", K the
+            printed cassette index (ascending 2S, as in "SSR TOTAL ENERGIES (IN
+            CASSETTE K)"; cassette 0 also without the qualifier). Relaxed
+            properties of a root are ordered separately, by
             SI_REKS_PROPERTY_FOR; when the followed root is among them, the
             driver sets its relaxed dipole as CURRENT DIPOLE, otherwise
             CURRENT DIPOLE is unset. Not set while SI_REKS_NAC lists pairs:
@@ -2018,17 +2019,19 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             list-of-lists mirroring SI_REKS_CONFIGS, inner list t = the states
             of the t-th typed SI cassette (as in SI_REKS_GRAD), [] = none.
             Entries are root indices (0-based, as in SI_REKS_GRAD) or strings
-            of labels, ranges a..b and lists a,b mixed: "S0..5", "S0,S4", "0..3", "T1..3". A label is the spin letter
+            of labels, ranges a..b and lists a,b mixed: "S0..5", "S0,S4",
+            "0..3", "T1..3". A label is the spin letter
             of the cassette (S, D, T, Qa, Q, Sx, Sp, Oc, N, De, U, Du, Tr for 2S = 0 .. 12)
             with the roots of the lowest manifold counted from S0, D0 and every other
             multiplicity from 1 (root k = T{k+1}); a letter of another spin is an input
-            error. Each state publishes (e = the printed cassette index K)
-            "SSR ROOT k RELAXED DENSITY CASSETTE e"
-            (AO), "SSR ROOT k RELAXED DIPOLE CASSETTE e" (e a0, nuclear +
-            electronic), "SSR ROOT k RELAXED QUADRUPOLES CASSETTE e" (1 x 6,
-            xx,xy,xz,yy,yz,zz, e a0^2, origin 0), "SSR ROOT k RELAXED MULLIKEN
-            CHARGES CASSETTE e" and "... LOWDIN CHARGES ..." (1 x n_atom),
-            "... MAYER INDICES ..." and "... WIBERG LOWDIN INDICES ..."
+            error. Each state publishes (Q = " (IN CASSETTE e)", e the printed
+            cassette index K; cassette 0 also without Q, the density excepted)
+            "SSR ROOT k<Q> RELAXED DENSITY"
+            (AO), "SSR ROOT k<Q> RELAXED DIPOLE" (e a0, nuclear +
+            electronic), "SSR ROOT k<Q> RELAXED QUADRUPOLES" (1 x 6,
+            xx,xy,xz,yy,yz,zz, e a0^2, origin 0), "SSR ROOT k<Q> RELAXED MULLIKEN
+            CHARGES" and "... RELAXED LOWDIN CHARGES" (1 x n_atom),
+            "... RELAXED MAYER INDICES" and "... RELAXED WIBERG LOWDIN INDICES"
             (n_atom x n_atom; indices of the response density P^r, which is
             not N-representable), and with REKS_EKT its EKT ionization
             energies and Dyson orbitals. The response for these states
@@ -2111,20 +2114,23 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             exempt from the REKS_GRAD_DEGEN_TOL guard (the pair coupling
             primitives stay well-defined at a degeneracy). Duplicate pairs
             collapse to the first listing; the reverse coupling is minus the
-            computed one. Each pair (I, J) publishes (e = the printed cassette
-            index K) the natom x 3 arrays (1/bohr)
-            "SSR NAC I J CASSETTE e" = d_IJ = <I|nabla J> (its sign follows
-            the SI eigenvector phases), and the root gradients
-            "SSR ROOT I GRADIENT CASSETTE e", "SSR ROOT J GRADIENT CASSETTE e"
+            computed one. Each pair (I, J) publishes (Q = " (IN CASSETTE e)",
+            e the printed cassette index K; cassette 0 also without Q) the
+            natom x 3 arrays (1/bohr)
+            "SSR ROOT I<Q> -> ROOT J<Q> NONADIABATIC COUPLING" = d_IJ = <I|nabla J>
+            (its sign follows the SI eigenvector phases), and the root gradients
+            "SSR ROOT I<Q> TOTAL GRADIENT", "SSR ROOT J<Q> TOTAL GRADIENT"
             (Eh/bohr). From these the conical-intersection topography is
             evaluated (Fdez. Galvan, I. et al. Phys. Chem. Chem. Phys. 2022,
-            24, 1638; A, B = lower, upper root by energy, g = (G_B - G_A)/2, h = (E_B - E_A) d_AB rotated
-            to g~ . h~ = 0) and published as "SSR CI TOPOGRAPHY I J CASSETTE e"
+            24, 1638; A, B = lower, upper root by energy, g = (G_B - G_A)/2,
+            h = (E_B - E_A) d_AB rotated to g~ . h~ = 0) and published as
+            "SSR ROOT I<Q> -> ROOT J<Q> CONICAL INTERSECTION TOPOGRAPHY"
             (1 x 12: |g~|, |h~|, g-h rotation angle phi, s_x, s_y, pitch
             delta_gh, asymmetry Delta_gh, relative tilt sigma, tilt heading
             theta_s, P (< 1 peaked), B (< 1 bifurcating), E_B - E_A) and the
-            natom x 3 vectors "SSR CI G I J CASSETTE e" and
-            "SSR CI H I J CASSETTE e". The topography table is printed when
+            natom x 3 vectors g~ "SSR ROOT I<Q> -> ROOT J<Q> BRANCHING PLANE G"
+            and h~ "SSR ROOT I<Q> -> ROOT J<Q> BRANCHING PLANE H". The
+            topography table is printed when
             E_B - E_A <= REKS_CI_TOPOGRAPHY_GAP, one line otherwise; the psivars
             are published at any gap. -*/
         options.add("SI_REKS_NAC", new ArrayType());
@@ -2146,17 +2152,20 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             weights (1, 0)) from the generalized Fock and the FON density,
             computed by energy(). Each
             state publishes
-            "<P> EKT IONIZATION ENERGIES<S>" (Hartree, ascending), "<P> EKT
-            POLE STRENGTHS<S>" (per spin), "<P> EKT NATURAL OCCUPATIONS<S>"
-            (kept eigenvalues of D) and the Dyson orbitals "<P> DYSON ORBITALS
-            MO<S>" (in the REKS Fock-snapshot orbitals, "SA-REKS ORBITALS") /
-            "<P> DYSON ORBITALS AO<S>" (one column per pole, norm squared =
-            pole), with <P> = SSR and <S> = " ROOT r CASSETTE e" for
-            an SI root, <P> = REKS and no suffix for the ensemble. One table per
-            state at REKS_REPORT_LEVEL 2; level 3 adds the dropped eigenvalues
+            "<P> EKT IONIZATION ENERGIES" (Hartree, ascending), "<P> EKT
+            POLE STRENGTHS" (per spin), "<P> EKT NATURAL OCCUPATIONS"
+            (kept eigenvalues of D) and the Dyson orbitals "<P> MO DYSON
+            ORBITALS" (in the REKS Fock-snapshot orbitals, "SA-REKS ORBITALS") /
+            "<P> DYSON ORBITALS" (AO, one column per pole, norm squared =
+            pole), with <P> = "SSR ROOT r (IN CASSETTE e)" for an SI root and
+            "SA-REKS" + suffix " (IN SPIN SECTOR 2S)" (2S of the SA sector) for
+            the ensemble; the EKT arrays also without the qualifier for
+            cassette 0 / the lowest spin sector of the run, the Dyson orbitals
+            qualified only. One table per state at REKS_REPORT_LEVEL 2; level 3 adds the dropped eigenvalues
             and the Dyson MO block. With MOLDEN_WRITE and REKS_MOLDEN_FOR DYSON
             each state's Dyson orbitals also go to "<prefix>.dyson.<state>.molden"
-            (Ene = -IP, Occup = pole strength; state = S<r>_cassette<e> or sa),
+            (Ene = -IP, Occup = pole strength; state = S<r>_cassette<e>, sa for
+            an ensemble of the lowest spin sector, sa_2s<2S> otherwise),
             the same files wfn.write_dyson_molden(prefix) writes on request. -*/
         options.add_bool("REKS_EKT", false);
         /*- REKS Molden file families written besides the SA-REKS orbitals

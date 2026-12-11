@@ -72,7 +72,7 @@ compare_values(ref["h2o_ssr"], e_ssr, 8, "H2O (2,2) HF: SI energies S0, S1, S2")
 compare_values(e_ssr[1], variable("CURRENT ENERGY"), 10, "H2O (2,2) HF: CURRENT ENERGY = E(S1)")  #TEST
 compare_values(ref["h2o_grad_s1"], g.np, 6, "H2O (2,2) HF: S1 gradient")  #TEST
 compare_values(0.0, float(np.abs(g.np.sum(axis=0)).max()), 9, "H2O (2,2) HF: translational sum of the S1 gradient")  #TEST
-d = wfn.array_variable("SSR NAC 0 1 CASSETTE 0").np
+d = wfn.array_variable("SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) NONADIABATIC COUPLING").np
 p01 = wfn.array_variable("SSR ELECTRIC TRANSITION DIPOLE MOMENTS (VEL) (IN CASSETTE 0)").np[0]
 compare_values(-p01, d.sum(axis=0), 7, "H2O (2,2) HF: NAC sum rule sum_A d_A = -p_01")  #TEST
 f_len = wfn.array_variable("SSR OSCILLATOR STRENGTHS (LEN) (IN CASSETTE 0)").np

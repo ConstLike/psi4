@@ -87,7 +87,7 @@ namespace psi {
 namespace scf {
 
 using reks::report::reports;
-using reks::report::sector_psivar_name;
+using reks::report::ssr_root;
 using reks::report::print_text;
 using reks::ScopedStage;
 using reks::properties::append_dipole_table;
@@ -1339,15 +1339,15 @@ void REKS::finalize() {
         reks::report::print_spin_state_energetics(lows, couplings);
         if (!couplings.empty()) {
             const int n_c = static_cast<int>(couplings.size());
-            auto J = std::make_shared<Matrix>("REKS HEISENBERG J", 1, n_c);
-            auto spins = std::make_shared<Matrix>("REKS HEISENBERG J SPINS", n_c, 2);
+            auto J = std::make_shared<Matrix>("SSR HEISENBERG J", 1, n_c);
+            auto spins = std::make_shared<Matrix>("SSR HEISENBERG J SPIN SECTORS", n_c, 2);
             for (int c = 0; c < n_c; ++c) {
                 J->set(0, 0, c, couplings[c].J);
                 spins->set(0, c, 0, static_cast<double>(couplings[c].lo.spin2));
                 spins->set(0, c, 1, static_cast<double>(couplings[c].hi.spin2));
             }
-            set_array_variable("REKS HEISENBERG J", J);
-            set_array_variable("REKS HEISENBERG J SPINS", spins);
+            set_array_variable("SSR HEISENBERG J", J);
+            set_array_variable("SSR HEISENBERG J SPIN SECTORS", spins);
         }
     }
 
@@ -5243,9 +5243,15 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         d.P_ao->set_name("SI P_relax AO");
 
         if (tg.properties) {
-            auto root_name = [&](const std::string& what) {
-                return "SSR ROOT " + std::to_string(tg.root) + " " + what + " CASSETTE " +
-                       std::to_string(tg.cassette);
+            // Variable "SSR ROOT n<x> <what>", x = q (cassette qualifier); cassette 0 also x = "".
+            const std::string q =
+                reks::report::psivar_qualifier(reks::report::PsivarBlock::Cassette, tg.cassette);
+            auto root_var = [&](const std::string& what, const std::string& x) {
+                return ssr_root(tg.root, x) + " " + what;
+            };
+            auto put_root = [&](const std::string& what, SharedMatrix M) {
+                reks::report::set_qualified_array(
+                    *this, [&](const std::string& x) { return root_var(what, x); }, q, tg.cassette == 0, M);
             };
             PropertyState ps{tg.cassette, tg.root, dens.P_relax, dens.W_ew, {}, {}, {}, {}};
             auto mu = std::make_shared<Matrix>("SI Relaxed Dipole", 1, 3);
@@ -5253,13 +5259,13 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
                 ps.mu[k] = mu_nuc[k] + d.P_ao->vector_dot(ao_dipole[k]);
                 mu->set(0, 0, k, ps.mu[k]);
             }
-            set_array_variable(root_name("RELAXED DIPOLE"), mu);
-            set_array_variable(root_name("RELAXED DENSITY"), d.P_ao);
+            put_root("RELAXED DIPOLE", mu);
+            set_array_variable(root_var("RELAXED DENSITY", q), d.P_ao);
             const int n_atom = molecule_->natom();
-            auto q = std::make_shared<Matrix>("SI Relaxed Quadrupoles", 1, 6);
+            auto quad = std::make_shared<Matrix>("SI Relaxed Quadrupoles", 1, 6);
             for (int c = 0; c < 6; ++c) {
                 ps.quad[c] = q_nuc->get(c) + d.P_ao->vector_dot(ao_quadrupole[c]);
-                q->set(0, 0, c, ps.quad[c]);
+                quad->set(0, 0, c, ps.quad[c]);
             }
             // Spin-summed P^r only: no relaxed spin density exists, so a 2S > 0 root's
             // relaxed bond indices carry no B[Q] term.
@@ -5268,10 +5274,9 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
             ps.bonds = reks::pop::bond_indices(views, ao2atom_, n_atom);
             auto publish = [&](const std::string& what, const std::vector<double>& v, int nrow,
                                int ncol) {
-                set_array_variable(root_name(what),
-                                   flat_matrix(root_name(what), v.data(), nrow, ncol));
+                put_root(what, flat_matrix(root_var(what, q), v.data(), nrow, ncol));
             };
-            set_array_variable(root_name("RELAXED QUADRUPOLES"), q);
+            put_root("RELAXED QUADRUPOLES", quad);
             publish("RELAXED MULLIKEN CHARGES", ps.charges.mulliken, 1, n_atom);
             publish("RELAXED LOWDIN CHARGES", ps.charges.lowdin, 1, n_atom);
             publish("RELAXED MAYER INDICES", ps.bonds.mayer, n_atom, n_atom);
@@ -5380,12 +5385,12 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
                 outfile->Printf(
                     "\n  ==> Ionization energies (EKT) and Dyson orbitals [REKS_EKT], cassette %d <==\n\n",
                     ps.cassette);
-            const std::string tail =
-                " ROOT " + std::to_string(ps.root) + " CASSETTE " + std::to_string(ps.cassette);
             section.push_back(publish_ekt(
                 ps.W_mo, ps.P_mo, cassette.sector(),
                 reks::report::state_label(cassette_spin2(cassette), ps.root, ps.cassette),
-                [&](const std::string& what) { return "SSR " + what + tail; }));
+                [&](const std::string& what, const std::string& x) { return ssr_root(ps.root, x) + " " + what; },
+                reks::report::psivar_qualifier(reks::report::PsivarBlock::Cassette, ps.cassette),
+                ps.cassette == 0));
             section.back().mo_occ = state_mo_occupations(ps.cassette, ps.root, ps.P_mo->rowdim(0), rho_diab);
             section.back().E_rel = si_results_[ps.cassette].energies[ps.root] - E_ref;
             if (i + 1 == props.size() || props[i + 1].cassette != ps.cassette) {
@@ -6785,9 +6790,10 @@ std::vector<double> REKS::state_mo_occupations(int K, int root, int nmo,
     return occ;
 }
 
-reks::ekt::EktState REKS::publish_ekt(const SharedMatrix& W_mo, const SharedMatrix& D_mo,
-                                      int sector, const std::string& state_label,
-                                      const std::function<std::string(const std::string&)>& name_of) {
+reks::ekt::EktState REKS::publish_ekt(
+    const SharedMatrix& W_mo, const SharedMatrix& D_mo, int sector, const std::string& state_label,
+    const std::function<std::string(const std::string&, const std::string&)>& name_of, const std::string& q,
+    bool alias) {
     ScopedTimer _st_ekt("REKS: ekt");
     // Occupied space = core + active window (contiguous, active_mo_indices_[i] = Ncore_ + i).
     const int n_occ = active_mo_indices_.empty() ? Ncore_ : active_mo_indices_.back() + 1;
@@ -6798,16 +6804,17 @@ reks::ekt::EktState REKS::publish_ekt(const SharedMatrix& W_mo, const SharedMatr
     const reks::ekt::EktResult& res = st.res;
 
     auto row = [&](const std::string& what, const std::vector<double>& v) {
-        const std::string name = name_of(what);
-        set_array_variable(name, flat_matrix(name, v.data(), 1, static_cast<int>(v.size())));
+        auto name = [&](const std::string& x) { return name_of(what, x); };
+        reks::report::set_qualified_array(*this, name, q, alias,
+                                          flat_matrix(name(q), v.data(), 1, static_cast<int>(v.size())));
     };
     row("EKT IONIZATION ENERGIES", res.ip);
     row("EKT POLE STRENGTHS", res.pole);
     row("EKT NATURAL OCCUPATIONS", res.nat_occ);
-    set_array_variable(name_of("DYSON ORBITALS MO"), res.dyson_mo);
+    set_array_variable(name_of("MO DYSON ORBITALS", q), res.dyson_mo);
     auto dyson_ao = linalg::doublet(reel_.Ca_fock_transform, res.dyson_mo);
     dyson_ao->set_name("EKT Dyson orbitals (AO)");
-    set_array_variable(name_of("DYSON ORBITALS AO"), dyson_ao);
+    set_array_variable(name_of("DYSON ORBITALS", q), dyson_ao);
     return st;
 }
 
@@ -6822,7 +6829,7 @@ void REKS::publish_ensemble_ekt() {
     const double asym = reks::ekt::max_asymmetry(*W);
     W->hermitivitize();
     if (asym > 1e-8 && reports(2))
-        outfile->Printf("\n  REKS EKT: generalized Fock symmetrized, max |F - F^T| = %.3e "
+        outfile->Printf("\n  SA-REKS EKT: generalized Fock symmetrized, max |F - F^T| = %.3e "
                         "(SA orbital gradient)\n", asym);
 
     // D = 2 f^SA, the FON density of the ensemble.
@@ -6833,9 +6840,11 @@ void REKS::publish_ensemble_ekt() {
 
     if (reports(2))
         outfile->Printf("\n  ==> Ionization energies (EKT) and Dyson orbitals [REKS_EKT], SA-REKS ensemble <==\n\n");
-    reks::ekt::EktState st = publish_ekt(W, D, sa_sector(), "SA-REKS", [&](const std::string& what) {
-        return sector_psivar_name(sa_sector(), "REKS " + what);
-    });
+    reks::ekt::EktState st = publish_ekt(
+        W, D, sa_sector(), "SA-REKS",
+        [](const std::string& what, const std::string& x) { return "SA-REKS " + what + x; },
+        reks::report::psivar_qualifier(reks::report::PsivarBlock::SpinSector, spin2_of_sector(sa_sector())),
+        sa_sector() == 0);
     // Unrelaxed MO occupations of the ensemble: the diagonal of D.
     st.mo_occ.resize(nmo);
     for (int p = 0; p < nmo; ++p) st.mo_occ[p] = 2.0 * f_sa[p];

@@ -139,11 +139,11 @@ mu_ref = {                                                                      
 grad =reks({"si_reks_dh": True, "reks_cpreks_conv": 1.0e-10, "si_reks_grad": [[0, 1], [0], []],
              "si_reks_nac": [[[0, 1]], [], []], "si_reks_property_for": [[0, 1], [0], []]}, fn=gradient)
 for label, (k, root) in {"S0": (0, 0), "S1": (0, 1), "T1": (1, 0)}.items():
-    g = arr(grad, f"SSR ROOT {root} GRADIENT CASSETTE {k}").ravel()
+    g = arr(grad, f"SSR ROOT {root} (IN CASSETTE {k}) TOTAL GRADIENT").ravel()
     compare_values(g_ref[label], g, 1.0e-9, f"dressed {label} gradient")  #TEST
-    mu = arr(grad, f"SSR ROOT {root} RELAXED DIPOLE CASSETTE {k}").ravel()
+    mu = arr(grad, f"SSR ROOT {root} (IN CASSETTE {k}) RELAXED DIPOLE").ravel()
     compare_values(mu_ref[label], mu, 1.0e-9, f"dressed {label} relaxed dipole")  #TEST
-d01 = arr(grad, "SSR NAC 0 1 CASSETTE 0").ravel()
+d01 = arr(grad, "SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) NONADIABATIC COUPLING").ravel()
 d01 = d01 * np.sign(d01 @ np.array(nac_ref))
 compare_values(nac_ref, d01, 1.0e-8, "dressed S0-S1 NAC")  #TEST
 
@@ -257,10 +257,10 @@ grad_dft = gradient("bhhlyp", restart_file=seed("c2h4_reks44_grad_dfsg1_R2.320")
 compare_values(E_c2h4_ref, arr(grad_dft, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel()[:2], 1.0e-8,  #TEST
                "BHHLYP/DF dressed S0, S1 energies")  #TEST
 for label, root in {"S0": 0, "S1": 1}.items():
-    g = arr(grad_dft, f"SSR ROOT {root} GRADIENT CASSETTE 0").ravel()
+    g = arr(grad_dft, f"SSR ROOT {root} (IN CASSETTE 0) TOTAL GRADIENT").ravel()
     compare_values(g_c2h4_ref[label], g, 1.0e-7, f"BHHLYP/DF dressed {label} gradient")  #TEST
-    mu = arr(grad_dft, f"SSR ROOT {root} RELAXED DIPOLE CASSETTE 0").ravel()
+    mu = arr(grad_dft, f"SSR ROOT {root} (IN CASSETTE 0) RELAXED DIPOLE").ravel()
     compare_values(mu_c2h4_ref[label], mu, 1.0e-7, f"BHHLYP/DF dressed {label} relaxed dipole")  #TEST
-d01 = arr(grad_dft, "SSR NAC 0 1 CASSETTE 0").ravel()
+d01 = arr(grad_dft, "SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) NONADIABATIC COUPLING").ravel()
 d01 = d01 * np.sign(d01 @ np.array(nac_c2h4_ref))
 compare_values(nac_c2h4_ref, d01, 1.0e-6, "BHHLYP/DF dressed S0-S1 NAC")  #TEST

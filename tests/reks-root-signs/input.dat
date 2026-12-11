@@ -34,7 +34,7 @@ uh3 = {"reference": "reks", "reks": [4, 3], "reks_geminal_widths": ["h3"], "gues
 u4 = {"reference": "reks", "reks": [2, 4], "reks_geminal_widths": [4], "guess": "read"}
 gvb = {"reks_gvb_diis": True}
 trah = {"reks_use_trah": True, "reks_gvb_diis": False}
-# Cassettes: K=0 2S=0 [PPS1, OSS*], K=1 2S=0 full.
+# Cassettes: 0 2S=0 [PPS1, OSS*], 1 2S=0 full.
 si = {"si_reks_configs": [[["PPS1", "OSS*"], ["full"]]]}
 grad = {"si_reks_grad": [[0, 1], [0, 1]], "si_reks_nac": [[[0, 1]], []]}
 
@@ -101,7 +101,7 @@ compare_values(ref["uh3 S PPS1+OSS"], arr(wfn, "SSR TOTAL ENERGIES (IN CASSETTE 
 compare_values(ref["uh3 S full"], arr(wfn, "SSR TOTAL ENERGIES (IN CASSETTE 1)").ravel(), 6, "h3 GVB-DIIS: SI 2S=0 roots, full pool")  #TEST
 # FD-confirmed (5-point FD along v, h = 2.5e-4 bohr, hot guess from h4_uh3 at every displaced point, pattern (+-+)
 # at every displaced point: S0, S1 <= 4e-9).
-gv = [float(np.sum(arr(wfn, f"SSR ROOT {k} GRADIENT CASSETTE 0") * v)) for k in (0, 1)]
+gv = [float(np.sum(arr(wfn, f"SSR ROOT {k} (IN CASSETTE 0) TOTAL GRADIENT") * v)) for k in (0, 1)]
 compare_values(ref["uh3 g.v"], gv, 7, "h3 GVB-DIIS: S0, S1 gradient . v")  #TEST
 # for k in (0, 1):
 #     g_fd = directional_fd(lambda: arr(run({**uh3, **gvb, **si}, "h4_uh3.npy")[1], "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel()[k])
@@ -119,7 +119,7 @@ _, wfn = run({**uh3, **gvb, "reks_fon_interp_delta": 1e12, "si_reks_configs": [[
               "si_reks_nac": [[[0, 1]]]}, "h4_rhf.npy", gradient)
 compare_values(ref["uh3 sqrt E_SA"], wfn.variable("SCF TOTAL ENERGY"), 9, "h3 delta 1e12: E_SA")  #TEST
 compare_values([-1.0, 1.0, 1.0], signs(wfn), 12, "h3 delta 1e12: root signs (-++)")  #TEST
-compare_values(ref["uh3 sqrt d01.v"], float(np.sum(arr(wfn, "SSR NAC 0 1 CASSETTE 0") * v)), 6,  #TEST
+compare_values(ref["uh3 sqrt d01.v"], float(np.sum(arr(wfn, "SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) NONADIABATIC COUPLING") * v)), 6,  #TEST
                "h3 delta 1e12: NAC d_01 . v")  #TEST
 
 # h3, SA = PPS1 only, sqrt limit (delta 1e9): E_SA(n, s) = sum_pq a_p a_q H_pq over the closed-shell hole block

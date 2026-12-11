@@ -56,10 +56,10 @@ grad, wfn = psi4.gradient('hf', molecule=mol, environment=environment(mol, SITES
                           return_wfn=True)
 
 E = np.asarray(wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np).ravel()
-G = {r: (np.asarray(wfn.array_variable(f"SSR ROOT {r} GRADIENT CASSETTE 0").np),
-         np.asarray(wfn.array_variable(f"SSR ROOT {r} SITE GRADIENT SITES CASSETTE 0").np)) for r in (0, 1)}
-D01 = (np.asarray(wfn.array_variable("SSR NAC 0 1 CASSETTE 0").np),
-       np.asarray(wfn.array_variable("SSR NAC 0 1 SITE GRADIENT SITES CASSETTE 0").np))
+G = {r: (np.asarray(wfn.array_variable(f"SSR ROOT {r} (IN CASSETTE 0) TOTAL GRADIENT").np),
+         np.asarray(wfn.array_variable(f"SSR ROOT {r} (IN CASSETTE 0) SITE GRADIENT SITES").np)) for r in (0, 1)}
+D01 = (np.asarray(wfn.array_variable("SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) NONADIABATIC COUPLING").np),
+       np.asarray(wfn.array_variable("SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) SITE GRADIENT SITES").np))
 
 # References agree with Richardson FD from one hot seed (atoms h 5e-3, sites h 1e-2; energies for the
 # gradients, SI-state overlaps for the coupling): max |analytic - FD| on atoms / sites g S0 2.9e-11 / 2.2e-11,
@@ -183,8 +183,8 @@ G_RD_REF = {  #TEST
 
 def check_site_gradients(w, refs, label, translational=True):
     for r in (0, 1):
-        g_at = np.asarray(w.array_variable(f"SSR ROOT {r} GRADIENT CASSETTE 0").np)
-        g_st = np.asarray(w.array_variable(f"SSR ROOT {r} SITE GRADIENT SITES CASSETTE 0").np)
+        g_at = np.asarray(w.array_variable(f"SSR ROOT {r} (IN CASSETTE 0) TOTAL GRADIENT").np)
+        g_st = np.asarray(w.array_variable(f"SSR ROOT {r} (IN CASSETTE 0) SITE GRADIENT SITES").np)
         compare_arrays(np.asarray(refs[r][0]), g_at, 1.0e-8, f"{label}: S{r} gradient, QM atoms")  #TEST
         compare_arrays(np.asarray(refs[r][1]), g_st, 1.0e-8, f"{label}: S{r} gradient, sites")  #TEST
         if translational:

@@ -47,7 +47,7 @@ set {
 grad, wfn = gradient('hf', dertype=1, return_wfn=True)
 
 ce = 0
-dfull = np.asarray(wfn.array_variable(f"SSR NAC 0 1 CASSETTE {ce}"))
+dfull = np.asarray(wfn.array_variable(f"SSR ROOT 0 (IN CASSETTE {ce}) -> ROOT 1 (IN CASSETTE {ce}) NONADIABATIC COUPLING"))
 
 # z-components; x, y vanish on the chain axis.  #TEST
 REF_DFULL = [-0.1267545347, +0.3532955042, -0.4520393719, +0.2254984024]  #TEST
@@ -98,7 +98,7 @@ psi4.set_options(
 
 g, wfn = psi4.gradient("bhhlyp", dertype=1, return_wfn=True)
 
-d = np.asarray(wfn.array_variable("SSR NAC 0 1 CASSETTE 0"))
+d = np.asarray(wfn.array_variable("SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) NONADIABATIC COUPLING"))
 p01 = np.asarray(wfn.array_variable("SSR ELECTRIC TRANSITION DIPOLE MOMENTS (VEL) (IN CASSETTE 0)"))[0]
 sum_d = d.sum(axis=0)
 
@@ -178,13 +178,13 @@ def topography(GA, GB, d, EA, EB):
     return row, gt, ht
 
 
-G0 = np.asarray(wfn.array_variable("SSR ROOT 0 GRADIENT CASSETTE 0")).ravel()
-G1 = np.asarray(wfn.array_variable("SSR ROOT 1 GRADIENT CASSETTE 0")).ravel()
-d01 = np.asarray(wfn.array_variable("SSR NAC 0 1 CASSETTE 0")).ravel()
+G0 = np.asarray(wfn.array_variable("SSR ROOT 0 (IN CASSETTE 0) TOTAL GRADIENT")).ravel()
+G1 = np.asarray(wfn.array_variable("SSR ROOT 1 (IN CASSETTE 0) TOTAL GRADIENT")).ravel()
+d01 = np.asarray(wfn.array_variable("SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) NONADIABATIC COUPLING")).ravel()
 E = np.asarray(wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)")).ravel()
-topo = np.asarray(wfn.array_variable("SSR CI TOPOGRAPHY 0 1 CASSETTE 0")).ravel()
-g_rot = np.asarray(wfn.array_variable("SSR CI G 0 1 CASSETTE 0")).ravel()
-h_rot = np.asarray(wfn.array_variable("SSR CI H 0 1 CASSETTE 0")).ravel()
+topo = np.asarray(wfn.array_variable("SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) CONICAL INTERSECTION TOPOGRAPHY")).ravel()
+g_rot = np.asarray(wfn.array_variable("SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) BRANCHING PLANE G")).ravel()
+h_rot = np.asarray(wfn.array_variable("SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) BRANCHING PLANE H")).ravel()
 
 ref, gt, ht = topography(G0, G1, d01, E[0], E[1])
 names = ["|g~|", "|h~|", "phi", "s_x", "s_y", "delta_gh", "Delta_gh", "sigma", "theta_s", "P", "B", "dE"]
@@ -212,8 +212,9 @@ for nac in ([0, 1], [1, 0]):
                       "e_convergence": 1e-10, "d_convergence": 1e-8, "si_reks_grad": [[0, 1]],
                       "si_reks_nac": [[nac]]})
     _, w = psi4.gradient("hf", molecule=h2o, dertype=1, return_wfn=True)
-    tag = f"{nac[0]} {nac[1]} CASSETTE 0"
-    pair[nac[0]] = [np.asarray(w.array_variable(f"SSR {k} {tag}")).ravel() for k in ("NAC", "CI TOPOGRAPHY", "CI G", "CI H")]
+    pair[nac[0]] = [np.asarray(w.array_variable(f"SSR ROOT {nac[0]} (IN CASSETTE 0) -> ROOT {nac[1]} (IN CASSETTE 0) {k}")).ravel()
+                    for k in ("NONADIABATIC COUPLING", "CONICAL INTERSECTION TOPOGRAPHY", "BRANCHING PLANE G",
+                              "BRANCHING PLANE H")]
     p_run[nac[0]] = np.asarray(w.array_variable("SSR ELECTRIC TRANSITION DIPOLE MOMENTS (VEL)"))[0]
 s = np.sign(p_run[0] @ p_run[1])
 compare_arrays(-s * pair[0][0], pair[1][0], 9, "reversed pair: d_10 = -s d_01")  #TEST
@@ -257,10 +258,12 @@ _, wfn = psi4.gradient("bhhlyp", dertype=1, return_wfn=True, restart_file="reks_
 
 # (C2 z, H3 x, H3 z)  #TEST
 REF_CS = {  #TEST
-    "0 1": [-0.1375955753, -0.0026713730, +0.0066680619],  #TEST
-    "1 2": [+0.9335791527, +0.0761309857, -0.2855586224],  #TEST
+    (0, 1): [-0.1375955753, -0.0026713730, +0.0066680619],  #TEST
+    (1, 2): [+0.9335791527, +0.0761309857, -0.2855586224],  #TEST
 }  #TEST
-for p, ref in REF_CS.items():  #TEST
-    pick = np.asarray(wfn.array_variable(f"SSR NAC {p} CASSETTE 0"))[[1, 2, 2], [2, 0, 2]]  #TEST
+for (I, J), ref in REF_CS.items():  #TEST
+    p = f"{I} {J}"  #TEST
+    pick = np.asarray(wfn.array_variable(  #TEST
+        f"SSR ROOT {I} (IN CASSETTE 0) -> ROOT {J} (IN CASSETTE 0) NONADIABATIC COUPLING"))[[1, 2, 2], [2, 0, 2]]  #TEST
     sgn = np.sign(pick @ np.asarray(ref))  #TEST
     compare_arrays(np.asarray(ref), sgn * pick, 1.0e-5, f"C2H4 Cs BHHLYP NAC {p}")  #TEST

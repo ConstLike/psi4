@@ -1,4 +1,4 @@
-#! SI_REKS_DH with the Spectral H_eff source (SI_REKS_DH_SOURCE SPECTRAL): dressed SI energies of the window of the k lowest SI roots and the export invariant on the kept pencil in every sector (also for the Scalar source on the H4 chain) -- REKS(4,4)/6-31G HF asymmetric H4 chain (2S = 0, 2, 4; k = 2, 3, 1), the same with three external point charges, and the asymmetric stretched C2H4 REKS(4,4)/6-31G(d) DF BHHLYP/SG1 and HF (k = 2, direct path); the response on the direct SI path (SI gradients, relaxed dipoles, SSR NAC), and the same response on the Davidson SI path (asymmetric H6 chain REKS(6,6)/6-31G HF, k = 2).
+#! SI_REKS_DH with the Spectral H_eff source (SI_REKS_DH_SOURCE SPECTRAL): dressed SI energies of the window of the k lowest SI roots and the export invariant on the kept pencil in every sector (also for the Scalar source on the H4 chain) -- REKS(4,4)/6-31G HF asymmetric H4 chain (2S = 0, 2, 4; k = 2, 3, 1), the same with three external point charges, and the asymmetric stretched C2H4 REKS(4,4)/6-31G(d) DF BHHLYP/SG1 and HF (k = 2, direct path); the response on the direct SI path (SI gradients, relaxed dipoles, SI NAC), and the same response on the Davidson SI path (asymmetric H6 chain REKS(6,6)/6-31G HF, k = 2).
 
 import json
 import re
@@ -193,14 +193,14 @@ check_invariant(hf, 0, "C2H4 HF/DF")
 
 # Response of the Spectral source on the direct SI path: composite targets over the window roots (multipliers
 # outside the window, in-window rotations, the rank-deficient overlap term), the channel's data folds; SI gradients,
-# relaxed dipoles and SSR NAC = <Psi_I|d/dR Psi_J> of the dressed states. References: the analytic values of
+# relaxed dipoles and SI NAC = <Psi_I|d/dR Psi_J> of the dressed states. References: the analytic values of
 # these inputs, each confirmed once against finite differences on the same input (seed chain included):
 #   H4 2S = 2, window 2: T1, T2 gradients vs 5-point FD (h 0.005 a0): 5.1e-10 / 5.2e-10;
 #   H4 + point charges: S0, S1 gradients vs 5-point FD <= 8.2e-10 (h 0.005 a0; h 0.0025 a0 on the three components
 #   whose h^4 FD error at 0.005 is 4.7e-9 / 1.8e-8);
 #   C2H4 HF/DF (e 13 / d 12): S0, S1 gradients vs 5-point FD (h 0.0025 a0) 2.3e-8 / 2.5e-8, the FD floor of the
 #   undressed run (2.3e-8 / 2.4e-8); relaxed dipoles vs 5-point FD of the SI energies under H' = +F.mu (F = 2.5e-4
-#   a.u.) 1.1e-9 / 3.0e-8; SSR NAC 0 1 vs the wavefunction-overlap FD of the dressed SI states
+#   a.u.) 1.1e-9 / 3.0e-8; NAC d_01 vs the wavefunction-overlap FD of the dressed SI states
 #   (_LAB/calc/nac_full_fd, 5-point + Richardson, h 0.005 .. 0.00125 a0, every point from c2h4_hf_spectral.npy at
 #   e 13 / d 12 / CP-REKS 1e-12) <= 5.7e-9 (h^4 decay 8.2e-7, 5.3e-8, 5.7e-9); the reference at the test convergence
 #   differs from the tight one by 2.7e-12;
@@ -226,12 +226,12 @@ g_q_ref = {                                                                     
 }                                                                                               #TEST
 grad_t = reks_chain(XYZ, "h4_asym", SEED, {**SPECTRAL_RESPONSE, "si_reks_grad": [[], [0, 1], []]}, fn=gradient)
 for root, label in enumerate(("T1", "T2")):
-    g = arr(grad_t, f"SSR ROOT {root} GRADIENT CASSETTE 1").ravel()
+    g = arr(grad_t, f"SSR ROOT {root} (IN CASSETTE 1) TOTAL GRADIENT").ravel()
     compare_values(g_t_ref[label], g, 1.0e-9, f"Spectral H4 {label} gradient")  #TEST
 grad_q = reks_chain(XYZ, "h4_asym", SEED, {**SPECTRAL_RESPONSE, "si_reks_grad": [[0, 1], [], []]}, fn=gradient,
                     external_potentials=CHARGES)
 for root, label in enumerate(("S0", "S1")):
-    g = arr(grad_q, f"SSR ROOT {root} GRADIENT CASSETTE 0").ravel()
+    g = arr(grad_q, f"SSR ROOT {root} (IN CASSETTE 0) TOTAL GRADIENT").ravel()
     compare_values(g_q_ref[label], g, 1.0e-9, f"Spectral H4 + point charges {label} gradient")  #TEST
 
 g_hf_ref = {                                                                                    #TEST
@@ -257,11 +257,11 @@ grad_hf = reks_c2h4("hf", "c2h4_hf_spectral.npy", {"e_convergence": 13, "d_conve
                                                    "si_reks_grad": [[0, 1]], "si_reks_nac": [[[0, 1]]],
                                                    "si_reks_property_for": [[0, 1]]}, fn=gradient)
 for root, label in enumerate(("S0", "S1")):
-    g = arr(grad_hf, f"SSR ROOT {root} GRADIENT CASSETTE 0").ravel()
+    g = arr(grad_hf, f"SSR ROOT {root} (IN CASSETTE 0) TOTAL GRADIENT").ravel()
     compare_values(g_hf_ref[label], g, 1.0e-9, f"Spectral C2H4 HF {label} gradient")  #TEST
-    mu = arr(grad_hf, f"SSR ROOT {root} RELAXED DIPOLE CASSETTE 0").ravel()
+    mu = arr(grad_hf, f"SSR ROOT {root} (IN CASSETTE 0) RELAXED DIPOLE").ravel()
     compare_values(mu_hf_ref[label], mu, 1.0e-9, f"Spectral C2H4 HF {label} relaxed dipole")  #TEST
-d01 = arr(grad_hf, "SSR NAC 0 1 CASSETTE 0").ravel()
+d01 = arr(grad_hf, "SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) NONADIABATIC COUPLING").ravel()
 d01 = d01 * np.sign(d01 @ np.array(nac_hf_ref))
 compare_values(nac_hf_ref, d01, 1.0e-8, "Spectral C2H4 HF S0-S1 NAC")  #TEST
 
@@ -312,9 +312,9 @@ mu_bh_ref = {                                                  #TEST
 grad_bh = reks_c2h4("bhhlyp", "c2h4_bhhlyp_spectral.npy", {"reks_cpreks_conv": 1.0e-10, "si_reks_grad": [[0, 1]],
                                                           "si_reks_property_for": [[0, 1]]}, fn=gradient)
 for root, label in enumerate(("S0", "S1")):
-    g = arr(grad_bh, f"SSR ROOT {root} GRADIENT CASSETTE 0").ravel()
+    g = arr(grad_bh, f"SSR ROOT {root} (IN CASSETTE 0) TOTAL GRADIENT").ravel()
     compare_values(g_bh_ref[label], g, 1.0e-7, f"Spectral C2H4 BHHLYP {label} gradient")  #TEST
-    mu = arr(grad_bh, f"SSR ROOT {root} RELAXED DIPOLE CASSETTE 0").ravel()
+    mu = arr(grad_bh, f"SSR ROOT {root} (IN CASSETTE 0) RELAXED DIPOLE").ravel()
     compare_values(mu_bh_ref[label], mu, 1.0e-7, f"Spectral C2H4 BHHLYP {label} relaxed dipole")  #TEST
 
 # FD check of the H4 T1, T2 gradients (5-point stencil, h = 0.005 a0, every point from the test seed; displaced and
@@ -333,7 +333,7 @@ for root, label in enumerate(("S0", "S1")):
 #   S0, S1 gradients vs 5-point FD, h 0.00125 a0: 2.4e-9 / 3.7e-9;
 #   relaxed dipole S0 vs 5-point FD of the SI energies under H' = +F.mu (F 1e-3 a.u. on x, y, 5e-4 on z) <= 4.1e-10
 #   (F 2.5e-4 / 1.25e-4: 6.0e-9, the FD at its noise);
-#   SSR NAC 0 1 vs the wavefunction-overlap FD of the dressed SI states (_LAB/calc/nac_onecol_v42, 5-point +
+#   NAC d_01 vs the wavefunction-overlap FD of the dressed SI states (_LAB/calc/nac_onecol_v42, 5-point +
 #   Richardson, every point from the reference orbitals at e 13 / d 12 / CP-REKS 1e-12) <= 6.9e-9 (h 0.0025 a0;
 #   h^4 decay 1.1e-7 at h 0.005); Davidson - direct 3.0e-15; the reference at the test convergence differs from
 #   the tight one by 3.4e-12.
@@ -364,11 +364,11 @@ dav = reks_chain(H6, "h6_asym", SEED6, H6_OPTS, fn=gradient, dh=SPECTRAL_K2, spi
 print_out(f"\n    Spectral Davidson block: {time.time() - t0:.1f} s\n")
 compare_values(E_h6_ref, arr(dav, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel()[:2], 1.0e-9, "Spectral H6 Davidson: S0, S1 energies")  #TEST
 for root, label in enumerate(("S0", "S1")):
-    g = arr(dav, f"SSR ROOT {root} GRADIENT CASSETTE 0").ravel()
+    g = arr(dav, f"SSR ROOT {root} (IN CASSETTE 0) TOTAL GRADIENT").ravel()
     compare_values(g_h6_ref[label], g, 1.0e-9, f"Spectral H6 Davidson {label} gradient")  #TEST
-mu = arr(dav, "SSR ROOT 0 RELAXED DIPOLE CASSETTE 0").ravel()
+mu = arr(dav, "SSR ROOT 0 (IN CASSETTE 0) RELAXED DIPOLE").ravel()
 compare_values(mu_h6_ref, mu, 1.0e-9, "Spectral H6 Davidson S0 relaxed dipole")  #TEST
-d01 = arr(dav, "SSR NAC 0 1 CASSETTE 0").ravel()
+d01 = arr(dav, "SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) NONADIABATIC COUPLING").ravel()
 d01 = d01 * np.sign(d01 @ np.array(nac_h6_ref))
 compare_values(nac_h6_ref, d01, 1.0e-8, "Spectral H6 Davidson S0-S1 NAC")  #TEST
 check_invariant(dav, 0, "H6 Davidson", 1.0e-10)

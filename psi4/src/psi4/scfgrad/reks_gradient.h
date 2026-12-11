@@ -50,9 +50,10 @@ namespace scfgrad {
 ///   grad E^SA = tr(P_SA h^l) - tr(W_SA S^l)
 ///             + Sum_L C_L (J^l - g_HF K^l + V_xc^l)(D_L) + grad E_nuc.
 /// Returns the followed target's gradient and publishes every SI state as
-/// "SSR ROOT <root> GRADIENT CASSETTE <cassette>" with its relaxed density
-/// "SSR ROOT <root> RELAXED DENSITY CASSETTE <cassette>", each NAC pair as
-/// "SSR NAC <I> <J> CASSETTE <c>" (couplings are not symmetrized).
+/// "SSR ROOT <root> (IN CASSETTE <c>) TOTAL GRADIENT" with its relaxed density
+/// "SSR ROOT <root> (IN CASSETTE <c>) RELAXED DENSITY", each NAC pair as
+/// "SSR ROOT <I> (IN CASSETTE <c>) -> ROOT <J> (IN CASSETTE <c>) NONADIABATIC COUPLING"
+/// (couplings are not symmetrized); cassette 0 also without the qualifier, the density excepted.
 SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options);
 
 }  // namespace scfgrad

@@ -482,30 +482,32 @@ def _write_molden(
 
 def _write_dyson_molden(self: core.Wavefunction, prefix: Optional[str] = None) -> List[str]:
     """Writes one Molden file per EKT state held on *wfn* (REKS_EKT): the Dyson
-    orbitals "<P> DYSON ORBITALS AO<S>" as the orbital set, ``Ene`` = -IP
-    (Hartree) from "<P> EKT IONIZATION ENERGIES<S>", ``Occup`` = pole strength
-    from "<P> EKT POLE STRENGTHS<S>". File names ``<prefix>.dyson.<state>.molden``
-    with state ``<label>_cassette<e>`` for SI root r (label S<r> for a singlet cassette,
-    T<r+1>, Q<r+1>, ... otherwise), ``sa`` for the SA ensemble
-    (``sector<s>_sa`` beyond sector 0); *prefix* defaults to
-    ``molden_file_prefix`` of the molecule. Returns the file names written (none without EKT data).
+    orbitals "<P> DYSON ORBITALS" as the orbital set, ``Ene`` = -IP (Hartree) from
+    "<P> EKT IONIZATION ENERGIES", ``Occup`` = pole strength from "<P> EKT POLE STRENGTHS",
+    with <P> = "SSR ROOT r (IN CASSETTE e)" for SI root r of every SI cassette e and
+    "SA-REKS" + suffix " (IN SPIN SECTOR 2S)" for the SA ensemble. File names
+    ``<prefix>.dyson.<state>.molden`` with state ``<label>_cassette<e>`` for SI root r (label
+    S<r> for a singlet cassette, T<r+1>, Q<r+1>, ... otherwise), ``sa`` for the SA ensemble of
+    the lowest spin sector of the run (its EKT arrays also set without the qualifier) and
+    ``sa_2s<2S>`` otherwise; *prefix* defaults to ``molden_file_prefix`` of the molecule.
+    Returns the file names written (none without EKT data).
     """
     if prefix is None:
         prefix = molden_file_prefix(self.molecule().name())
-    key = "DYSON ORBITALS AO"
+    states = [(f"{_reks_state_label(self, e, r)}_cassette{e}", lambda prop, e=e, r=r: _ssr_root_name(e, r, prop))
+              for e in self.si_list() for r in range(self.si("SSR TOTAL ENERGIES", e).np.size)]
+    for key in self.array_variables():
+        m = re.fullmatch(r"SA-REKS DYSON ORBITALS( \(IN SPIN SECTOR (\d+)\))", key)
+        if m:
+            state = "sa" if self.has_array_variable("SA-REKS EKT IONIZATION ENERGIES") else f"sa_2s{m.group(2)}"
+            states.append((state, lambda prop, q=m.group(1): f"SA-REKS {prop}{q}"))
     written = []
-    for name in sorted(n for n in self.array_variables() if key in n):
-        head, tail = name.split(key)
-        root = re.search(r" ROOT (\d+) CASSETTE (\d+)", tail)
-        if root:
-            e = int(root.group(2))
-            state = f"{_reks_state_label(self, e, int(root.group(1)))}_cassette{e}"
-        else:
-            sector = re.search(r"SECTOR (\d+)", head)
-            state = f"sector{sector.group(1)}_sa" if sector else "sa"
-        orbitals = self.array_variable(name)
-        ip = self.array_variable(head + "EKT IONIZATION ENERGIES" + tail).np.ravel()
-        pole = self.array_variable(head + "EKT POLE STRENGTHS" + tail).np.ravel()
+    for state, name in states:
+        if not self.has_array_variable(name("DYSON ORBITALS")):
+            continue
+        orbitals = self.array_variable(name("DYSON ORBITALS"))
+        ip = self.array_variable(name("EKT IONIZATION ENERGIES")).np.ravel()
+        pole = self.array_variable(name("EKT POLE STRENGTHS")).np.ravel()
         energies = core.Vector.from_array(-ip)
         occupations = core.Vector.from_array(pole)
         filename = f"{prefix}.dyson.{state}.molden"

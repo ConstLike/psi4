@@ -94,7 +94,7 @@ def per_root(wfn, K, prop):
 
 # (4,4) triplets: T1-T2 NAC with the singlet S1-S2 NAC in the same response, relaxed properties
 # of T1..T2, 2S = 2 analysis.
-# Cassettes: K=0 2S=0 full, K=1 2S=2 [T_PPS1], K=2 2S=2 full, K=3 2S=4 (TT_SPS_0).
+# Cassettes: 0 2S=0 full, 1 2S=2 [T_PPS1], 2 2S=2 full, 3 2S=4 (TT_SPS_0).
 g, wfn = reks("h4", X_H4, {**SA44, **SI44, "si_reks_grad": [[], [], [0], []],
                            "si_reks_nac": [[[1, 2]], [], [[0, 1]], []],
                            "si_reks_property_for": [[], [], ["T1..T2"], []]}, grad=True)
@@ -108,7 +108,7 @@ compare_values(E_T[0], variable("CURRENT ENERGY"), 1.0e-10, "CURRENT ENERGY = T1
 compare_values([0.0, 2.0, 2.0, 4.0], wfn.array_variable("SSR CASSETTE 2S").np.ravel(), 1.0e-12,  #TEST
                "cassette spins 2S = 0, 2, 2, 4")  #TEST
 
-d = arr(wfn, "SSR NAC 0 1 CASSETTE 2")
+d = arr(wfn, "SSR ROOT 0 (IN CASSETTE 2) -> ROOT 1 (IN CASSETTE 2) NONADIABATIC COUPLING")
 p01 = arr(wfn, "SSR ELECTRIC TRANSITION DIPOLE MOMENTS (VEL) (IN CASSETTE 2)")[0]
 compare_values(-p01, d.sum(axis=0), 1.0e-9, "T1-T2 NAC: translational sum rule sum_A d_A = -p_01")  #TEST
 compare_values(1, int(float(np.abs(d).max()) > 1.0e-2), "T1-T2 NAC is not zero")  #TEST
@@ -120,7 +120,7 @@ def pair_row(tdm, I, J):
     return tdm[I * n_rep - I * (I + 1) // 2 + J - I - 1]
 
 
-d_s = arr(wfn, "SSR NAC 1 2 CASSETTE 0")
+d_s = arr(wfn, "SSR ROOT 1 (IN CASSETTE 0) -> ROOT 2 (IN CASSETTE 0) NONADIABATIC COUPLING")
 p12 = pair_row(arr(wfn, "SSR ELECTRIC TRANSITION DIPOLE MOMENTS (VEL) (IN CASSETTE 0)"), 1, 2)
 compare_values(-p12, d_s.sum(axis=0), 1.0e-9, "S1-S2 NAC: translational sum rule sum_A d_A = -p_12")  #TEST
 compare_values(1, int(float(np.abs(d_s).max()) > 1.0e-2), "S1-S2 NAC is not zero")  #TEST
@@ -137,12 +137,14 @@ nac12_ref = [[-0.000150176620, -0.001930230913, -0.058070235016],  #TEST
 d12 = d_s * np.sign(np.vdot(d_s, np.array(nac12_ref)))
 compare_values(np.array(nac12_ref), d12, 1.0e-8, "S1-S2 NAC of the rank-deficient cassette 0")  #TEST
 fwd = {"E": arr(wfn, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel(), "mu": per_root(wfn, 0, "DIPOLE"),
-       "g T1": arr(wfn, "SSR ROOT 0 GRADIENT CASSETTE 2")}
+       "g T1": arr(wfn, "SSR ROOT 0 (IN CASSETTE 2) TOTAL GRADIENT")}
 
 for k in (0, 1):
-    q = arr(wfn, f"SSR ROOT {k} RELAXED MULLIKEN CHARGES CASSETTE 2")
+    q = arr(wfn, f"SSR ROOT {k} (IN CASSETTE 2) RELAXED MULLIKEN CHARGES")
     compare_values(0.0, float(q.sum()), 1.0e-9, f"T{k + 1} relaxed Mulliken charges sum to 0")  #TEST
-compare_values(0, int(wfn.has_array_variable("SSR ROOT 2 RELAXED DIPOLE CASSETTE 2")),  #TEST
+compare_values(1, int(wfn.has_array_variable("SSR ROOT 1 (IN CASSETTE 2) RELAXED DIPOLE")),  #TEST
+               "SI_REKS_PROPERTY_FOR T1..T2 reaches T2")  #TEST
+compare_values(0, int(wfn.has_array_variable("SSR ROOT 2 (IN CASSETTE 2) RELAXED DIPOLE")),  #TEST
                "SI_REKS_PROPERTY_FOR T1..T2 stops at T2")  #TEST
 
 n_T = E_T.size
@@ -222,12 +224,12 @@ _, wfn = reks("h4", X_H4, {**SA44, **SI44, **QUIET, "si_reks_analysis": ["E_TDM_
                            "si_reks_grad": [[], [], [0], []], "si_reks_nac": [[[2, 1]], [], [[1, 0]], []]},
               grad=True)
 s = np.sign(p01 @ arr(wfn, "SSR ELECTRIC TRANSITION DIPOLE MOMENTS (VEL) (IN CASSETTE 2)")[0])
-compare_values(-s * d, arr(wfn, "SSR NAC 1 0 CASSETTE 2"), 1.0e-10, "T2-T1 NAC = -s (T1-T2 NAC)")  #TEST
+compare_values(-s * d, arr(wfn, "SSR ROOT 1 (IN CASSETTE 2) -> ROOT 0 (IN CASSETTE 2) NONADIABATIC COUPLING"), 1.0e-10, "T2-T1 NAC = -s (T1-T2 NAC)")  #TEST
 s = np.sign(p12 @ pair_row(arr(wfn, "SSR ELECTRIC TRANSITION DIPOLE MOMENTS (VEL) (IN CASSETTE 0)"), 1, 2))
-compare_values(-s * d_s, arr(wfn, "SSR NAC 2 1 CASSETTE 0"), 1.0e-10, "S2-S1 NAC = -s (S1-S2 NAC), reversed cassette 0")  #TEST
+compare_values(-s * d_s, arr(wfn, "SSR ROOT 2 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) NONADIABATIC COUPLING"), 1.0e-10, "S2-S1 NAC = -s (S1-S2 NAC), reversed cassette 0")  #TEST
 compare_values(fwd["E"], arr(wfn, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel(), 1.0e-10, "reversed cassette 0: SI energies")  #TEST
 compare_values(fwd["mu"], per_root(wfn, 0, "DIPOLE"), 1.0e-9, "reversed cassette 0: state dipoles")  #TEST
-compare_values(fwd["g T1"], arr(wfn, "SSR ROOT 0 GRADIENT CASSETTE 2"), 1.0e-10,  #TEST
+compare_values(fwd["g T1"], arr(wfn, "SSR ROOT 0 (IN CASSETTE 2) TOTAL GRADIENT"), 1.0e-10,  #TEST
                "reversed cassette 0: T1 gradient of cassette 2")  #TEST
 
 # SI_REKS_OVERLAP_CUTOFF relative to s_max: the full 2S = 0 cassette has S eigenvalues {0 (x2), 1/2 (x14), 1 (x2)}
@@ -251,10 +253,10 @@ compare_values(np.diag(E_c), X_c @ H_c @ X_c.T, 1.0e-10, "overlap cutoff 0.6: X 
 # FONs relaxed in sector 1) and Q1 (cassette 3), T_PPS1 relaxed dipole; vs FD.
 g, wfn = reks("h4", X_H4, {**SA44, **SI44, "si_reks_grad": [[], [0], [0, 1], [0]],
                            "si_reks_property_for": [[], ["T1"], [], []]}, grad=True)
-g_T = arr(wfn, "SSR ROOT 0 GRADIENT CASSETTE 1")
-g_T12 = [arr(wfn, f"SSR ROOT {r} GRADIENT CASSETTE 2") for r in (0, 1)]
-g_Q = arr(wfn, "SSR ROOT 0 GRADIENT CASSETTE 3")
-mu_T = arr(wfn, "SSR ROOT 0 RELAXED DIPOLE CASSETTE 1").ravel()
+g_T = arr(wfn, "SSR ROOT 0 (IN CASSETTE 1) TOTAL GRADIENT")
+g_T12 = [arr(wfn, f"SSR ROOT {r} (IN CASSETTE 2) TOTAL GRADIENT") for r in (0, 1)]
+g_Q = arr(wfn, "SSR ROOT 0 (IN CASSETTE 3) TOTAL GRADIENT")
+mu_T = arr(wfn, "SSR ROOT 0 (IN CASSETTE 1) RELAXED DIPOLE").ravel()
 compare_values(g_T, g.np, 1.0e-12, "gradient() returns the T_PPS1 state gradient")  #TEST
 for label, gr in (("T_PPS1", g_T), ("T1", g_T12[0]), ("T2", g_T12[1]), ("Q1", g_Q)):  #TEST
     compare_values(np.zeros(3), gr.sum(axis=0), 1.0e-10, f"{label} gradient: translational sum")  #TEST

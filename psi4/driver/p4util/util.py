@@ -51,7 +51,7 @@ from .exceptions import ValidationError
 from .optproc import OptionsStateCM
 from .prop_util import *
 from .python_helpers import (_reks_ssr_array, _reks_ssr_cassettes, _reks_ssr_core_active, _reks_state_label,
-                             _ssr_cassette_name, _ssr_pair_name)
+                             _ssr_cassette_name, _ssr_pair_name, _ssr_root_name)
 
 
 def oeprop(wfn: core.Wavefunction, *args: List[str], **kwargs):
@@ -165,7 +165,8 @@ def _cubeprop_ssr(wfn: core.Wavefunction, cp: core.CubeProperties, tasks: List[s
 
     - SSR_DENSITIES: D_k = 2 C_core C_core^T + C_act rho^(kk) C_act^T,
       ``SSR_D_<k>_cassette<e>``, and the relaxed density P^r of every
-      "SSR ROOT k RELAXED DENSITY CASSETTE e", ``SSR_D_<k>_relaxed_cassette<e>``;
+      "SSR ROOT k (IN CASSETTE e) RELAXED DENSITY" of every SI cassette e,
+      ``SSR_D_<k>_relaxed_cassette<e>``;
     - SSR_DIFFERENCE_DENSITIES: D_k - D_0 = C_act (rho^(kk) - rho^(00)) C_act^T,
       ``SSR_DD_<k>-<0>_cassette<e>``;
     - SSR_TRANSITION_DENSITIES: symmetric part of C_act rho^(IJ) C_act^T for every pair
@@ -248,12 +249,12 @@ def _cubeprop_ssr(wfn: core.Wavefunction, cp: core.CubeProperties, tasks: List[s
                                     list(range(len(labels))), labels, f"SSR_NDO_{lab(I)}-{lab(J)}_cassette{e}")
 
     if "SSR_DENSITIES" in tasks:
-        for key in sorted(wfn.array_variables()):
-            m = re.fullmatch(r"SSR ROOT (\d+) RELAXED DENSITY CASSETTE (\d+)", key)
-            if m:
-                k, e = int(m.group(1)), int(m.group(2))
-                density(wfn.array_variable(key).np,
-                        f"SSR_D_{_reks_state_label(wfn, e, k)}_relaxed_cassette{e}")
+        for e in wfn.si_list():
+            for k in range(wfn.si("SSR TOTAL ENERGIES", e).np.size):
+                key = _ssr_root_name(e, k, "RELAXED DENSITY")
+                if wfn.has_array_variable(key):
+                    density(wfn.array_variable(key).np,
+                            f"SSR_D_{_reks_state_label(wfn, e, k)}_relaxed_cassette{e}")
 
 
 def set_memory(inputval: Union[str, int, float], execute: bool = True, quiet: bool = False) -> int:

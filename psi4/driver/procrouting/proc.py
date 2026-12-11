@@ -55,6 +55,7 @@ from ..p4util.exceptions import (
     ValidationError,
     docs_table_link,
 )
+from ..p4util.python_helpers import _ssr_root_name
 
 #from psi4.driver.molutil import *
 from ..qcdb.basislist import corresponding_basis
@@ -2141,7 +2142,6 @@ def scf_helper(name, post_scf=True, **kwargs):
             e_state = float(ssr_energies[k])
             for obj in [core, scf_wfn]:
                 obj.set_variable("CURRENT ENERGY", e_state)
-            scf_wfn.set_variable("REKS TARGET STATE ENERGY", e_state)
             reks_followed = (cassette, k, e_state)
 
     # We always would like to print a little property information. A REKS run skips it:
@@ -2181,7 +2181,7 @@ def scf_helper(name, post_scf=True, **kwargs):
         mu = None
         if reks_followed is not None:
             cassette, k, _ = reks_followed
-            key = f"SSR ROOT {k} RELAXED DIPOLE CASSETTE {cassette}"
+            key = _ssr_root_name(cassette, k, "RELAXED DIPOLE")
             if scf_wfn.has_array_variable(key):
                 mu = scf_wfn.array_variable(key).np.ravel()
         for obj in [core, scf_wfn]:

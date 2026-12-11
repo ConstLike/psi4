@@ -99,7 +99,7 @@ H5_SI = {"si_reks_2spin": [1, 3], "si_reks_configs": [[["full"]], [["full"]]], "
          "e_convergence": 12, "d_convergence": 10, "reks_cpreks_conv": 1e-12}
 _, wfn = run("hf", h5, (5, 5), restart="odd_seed.npy", si_reks_property_for=[["D1"]], **H5_SI)
 wfn.to_file("h5_ref")
-mu_D1 = np.asarray(wfn.array_variable("SSR ROOT 1 RELAXED DIPOLE CASSETTE 0").np).ravel()
+mu_D1 = np.asarray(wfn.array_variable("SSR ROOT 1 (IN CASSETTE 0) RELAXED DIPOLE").np).ravel()
 S_ao = np.asarray(wfn.S())
 ao2atom = [wfn.basisset().function_to_center(mu) for mu in range(wfn.basisset().nbf())]
 clean()

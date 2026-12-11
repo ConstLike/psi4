@@ -365,7 +365,7 @@ def case_c2h4_44_veltdm_cassettes():
 # SI-REKS(4,4), system and cassettes of case_c2h4_44_veltdm_cassettes, relaxed roots S0, S1
 # of cassette 0. Oracle densities, one OEProp each (Da = D/2):
 #   D_I = 2 C_core C_core^T + C_act rho^(II) C_act^T,  D_0J = sym(C_act rho^(0J) C_act^T),
-#   P^r = SSR ROOT k RELAXED DENSITY CASSETTE 0.
+#   P^r = SSR ROOT k (IN CASSETTE 0) RELAXED DENSITY.
 # (a) state and relaxed quadrupoles (traceless: Q_ab - delta_ab tr(Q)/3), Mulliken/Lowdin
 #     charges, Mayer/Wiberg indices = OEProp;
 # (b) transition quadrupoles and charges = OEProp on D_0J (charges minus Z_A); sum_A q_A(I,J) = 0;
@@ -520,7 +520,7 @@ def case_c2h4_44_state_props():
 
     # (a) relaxed roots of cassette 0
     for k in RELAXED:
-        name = lambda what: f"SSR ROOT {k} RELAXED {what} CASSETTE 0"
+        name = lambda what: f"SSR ROOT {k} (IN CASSETTE 0) RELAXED {what}"
         o = oracle(arr(name("DENSITY")), f"SSR RELAXED S{k}", STATE_TASKS)
         track("relaxed quadrupole", o["Q"], arr(name("QUADRUPOLES")).ravel())
         track("relaxed Mulliken", o["qM"], arr(name("MULLIKEN CHARGES")).ravel())
@@ -803,7 +803,7 @@ def case_c2h4_44_state_props():
                      len(glob.glob("SSR_ATT_S*-S*_cassette*.cube")) + len(glob.glob("SSR_DET_S*-S*_cassette*.cube")),  #TEST
                      "SSR_ATTACHMENT_DETACHMENT: two cubes per pair")  #TEST
     for k in RELAXED:
-        P = arr(f"SSR ROOT {k} RELAXED DENSITY CASSETTE 0")
+        P = arr(f"SSR ROOT {k} (IN CASSETTE 0) RELAXED DENSITY")
         check_cube(f"SSR_D_S{k}_relaxed_cassette0.cube", lambda phi: phi @ P @ phi, "relaxed density")
 
     for kind, rel in cube_dev.items():  #TEST

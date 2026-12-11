@@ -60,15 +60,15 @@ for ekt in (False, True):
     g, wfn = gradient("hf", dertype=1, return_wfn=True)
     results[ekt] = {
         root: (
-            arr(wfn, f"SSR ROOT {root} GRADIENT CASSETTE 0"),
-            arr(wfn, f"SSR ROOT {root} RELAXED DENSITY CASSETTE 0"),
-            arr(wfn, f"SSR ROOT {root} RELAXED DIPOLE CASSETTE 0"),
-            arr(wfn, f"SSR EKT IONIZATION ENERGIES ROOT {root} CASSETTE 0") if ekt else None,
+            arr(wfn, f"SSR ROOT {root} (IN CASSETTE 0) TOTAL GRADIENT"),
+            arr(wfn, f"SSR ROOT {root} (IN CASSETTE 0) RELAXED DENSITY"),
+            arr(wfn, f"SSR ROOT {root} (IN CASSETTE 0) RELAXED DIPOLE"),
+            arr(wfn, f"SSR ROOT {root} (IN CASSETTE 0) EKT IONIZATION ENERGIES") if ekt else None,
         )
         for root in (0, 1)
     }
     has_ekt = all(
-        wfn.has_array_variable(f"SSR EKT IONIZATION ENERGIES ROOT {root} CASSETTE 0")
+        wfn.has_array_variable(f"SSR ROOT {root} (IN CASSETTE 0) EKT IONIZATION ENERGIES")
         for root in (0, 1)
     )
     compare_integers(int(ekt), int(has_ekt), f"reks_ekt {ekt}: EKT arrays published iff ordered")  #TEST
@@ -83,12 +83,12 @@ for root in (0, 1):
 psi4.core.clean_options()
 psi4.set_options(dict(base, reks_ekt=True))
 e, wfn = energy("hf", return_wfn=True)
-compare_integers(0, int(wfn.has_array_variable("SSR ROOT 0 GRADIENT CASSETTE 0")), "energy(): no gradient")  #TEST
+compare_integers(0, int(wfn.has_array_variable("SSR ROOT 0 (IN CASSETTE 0) TOTAL GRADIENT")), "energy(): no gradient")  #TEST
 for root in (0, 1):
     _, p_g, mu_g, ip_g = results[True][root]
-    p_e = arr(wfn, f"SSR ROOT {root} RELAXED DENSITY CASSETTE 0")
-    mu_e = arr(wfn, f"SSR ROOT {root} RELAXED DIPOLE CASSETTE 0")
-    ip_e = arr(wfn, f"SSR EKT IONIZATION ENERGIES ROOT {root} CASSETTE 0")
+    p_e = arr(wfn, f"SSR ROOT {root} (IN CASSETTE 0) RELAXED DENSITY")
+    mu_e = arr(wfn, f"SSR ROOT {root} (IN CASSETTE 0) RELAXED DIPOLE")
+    ip_e = arr(wfn, f"SSR ROOT {root} (IN CASSETTE 0) EKT IONIZATION ENERGIES")
     compare_values(0.0, float(np.max(np.abs(p_e - p_g))), 1.0e-8, f"root {root}: energy() P^r = gradient() P^r")  #TEST
     compare_values(0.0, float(np.max(np.abs(mu_e - mu_g))), 1.0e-8, f"root {root}: energy() dipole = gradient() dipole")  #TEST
     compare_values(0.0, float(np.max(np.abs(ip_e - ip_g))), 1.0e-8, f"root {root}: energy() EKT = gradient() EKT")  #TEST
@@ -131,11 +131,11 @@ for functional in ["blyp", "b3lyp"]:
     e_reks, wfn = energy(functional, return_wfn=True)
     compare_values(e_rks, e_reks, 1.0e-7, f"{functional}: REKS(2,2) at FON=2 is RKS")  #TEST
 
-    ip = np.asarray(wfn.array_variable("REKS EKT IONIZATION ENERGIES")).flatten()
-    pole = np.asarray(wfn.array_variable("REKS EKT POLE STRENGTHS")).flatten()
-    occ = np.asarray(wfn.array_variable("REKS EKT NATURAL OCCUPATIONS")).flatten()
-    dyson_ao = np.asarray(wfn.array_variable("REKS DYSON ORBITALS AO"))
-    dyson_mo = np.asarray(wfn.array_variable("REKS DYSON ORBITALS MO"))
+    ip = np.asarray(wfn.array_variable("SA-REKS EKT IONIZATION ENERGIES")).flatten()
+    pole = np.asarray(wfn.array_variable("SA-REKS EKT POLE STRENGTHS")).flatten()
+    occ = np.asarray(wfn.array_variable("SA-REKS EKT NATURAL OCCUPATIONS")).flatten()
+    dyson_ao = np.asarray(wfn.array_variable("SA-REKS DYSON ORBITALS (IN SPIN SECTOR 0)"))
+    dyson_mo = np.asarray(wfn.array_variable("SA-REKS MO DYSON ORBITALS (IN SPIN SECTOR 0)"))
 
     compare_integers(5, ip.size, f"{functional}: five poles (N/2 kept natural orbitals)")  #TEST
     # IP_k = -eps_{HOMO-k}
@@ -184,13 +184,13 @@ psi4.set_options({
 
 
 def check_state(wfn, root, n_elec, label):
-    tag = f"ROOT {root} CASSETTE 0"
-    ip = np.asarray(wfn.array_variable(f"SSR EKT IONIZATION ENERGIES {tag}")).flatten()
-    pole = np.asarray(wfn.array_variable(f"SSR EKT POLE STRENGTHS {tag}")).flatten()
-    occ = np.asarray(wfn.array_variable(f"SSR EKT NATURAL OCCUPATIONS {tag}")).flatten()
-    d_ao = np.asarray(wfn.array_variable(f"SSR DYSON ORBITALS AO {tag}"))
-    d_mo = np.asarray(wfn.array_variable(f"SSR DYSON ORBITALS MO {tag}"))
-    P = np.asarray(wfn.array_variable(f"SSR ROOT {root} RELAXED DENSITY CASSETTE 0"))
+    name = lambda prop: f"SSR ROOT {root} (IN CASSETTE 0) {prop}"
+    ip = np.asarray(wfn.array_variable(name("EKT IONIZATION ENERGIES"))).flatten()
+    pole = np.asarray(wfn.array_variable(name("EKT POLE STRENGTHS"))).flatten()
+    occ = np.asarray(wfn.array_variable(name("EKT NATURAL OCCUPATIONS"))).flatten()
+    d_ao = np.asarray(wfn.array_variable(name("DYSON ORBITALS")))
+    d_mo = np.asarray(wfn.array_variable(name("MO DYSON ORBITALS")))
+    P = np.asarray(wfn.array_variable(f"SSR ROOT {root} (IN CASSETTE 0) RELAXED DENSITY"))
     S = np.asarray(wfn.S())
     # MO basis of the EKT exports
     C = np.asarray(wfn.array_variable("SA-REKS ORBITALS"))
@@ -305,17 +305,17 @@ base = {
 # SI root 0
 psi4.set_options(dict(base, si_reks_configs=[["PPS1"]], si_reks_property_for=[["S0"]]))
 e, wfn_si = energy("hf", return_wfn=True)
-ip_si = np.asarray(wfn_si.array_variable("SSR EKT IONIZATION ENERGIES ROOT 0 CASSETTE 0")).flatten()
-pole_si = np.asarray(wfn_si.array_variable("SSR EKT POLE STRENGTHS ROOT 0 CASSETTE 0")).flatten()
-occ_si = np.asarray(wfn_si.array_variable("SSR EKT NATURAL OCCUPATIONS ROOT 0 CASSETTE 0")).flatten()
+ip_si = np.asarray(wfn_si.array_variable("SSR ROOT 0 (IN CASSETTE 0) EKT IONIZATION ENERGIES")).flatten()
+pole_si = np.asarray(wfn_si.array_variable("SSR ROOT 0 (IN CASSETTE 0) EKT POLE STRENGTHS")).flatten()
+occ_si = np.asarray(wfn_si.array_variable("SSR ROOT 0 (IN CASSETTE 0) EKT NATURAL OCCUPATIONS")).flatten()
 
 # ensemble, no SI cassette
 psi4.core.clean_options()
 psi4.set_options(dict(base, si_reks_configs=[[]]))
 e, wfn_sa = energy("hf", return_wfn=True)
-ip_sa = np.asarray(wfn_sa.array_variable("REKS EKT IONIZATION ENERGIES")).flatten()
-pole_sa = np.asarray(wfn_sa.array_variable("REKS EKT POLE STRENGTHS")).flatten()
-occ_sa = np.asarray(wfn_sa.array_variable("REKS EKT NATURAL OCCUPATIONS")).flatten()
+ip_sa = np.asarray(wfn_sa.array_variable("SA-REKS EKT IONIZATION ENERGIES")).flatten()
+pole_sa = np.asarray(wfn_sa.array_variable("SA-REKS EKT POLE STRENGTHS")).flatten()
+occ_sa = np.asarray(wfn_sa.array_variable("SA-REKS EKT NATURAL OCCUPATIONS")).flatten()
 
 compare_integers(ip_sa.size, ip_si.size, "same number of poles")  #TEST
 compare_values(0.0, float(np.max(np.abs(ip_si - ip_sa))), 1.0e-8, "SI-root EKT IPs = ensemble EKT IPs")  #TEST
@@ -407,13 +407,13 @@ e, wfn = psi4.energy("bhhlyp", restart_file=reks_npy, return_wfn=True)
 
 
 def check_cassette_state(wfn, root, cassette, n_elec, label):
-    tag = f"ROOT {root} CASSETTE {cassette}"
-    ip = np.asarray(wfn.array_variable(f"SSR EKT IONIZATION ENERGIES {tag}")).flatten()
-    pole = np.asarray(wfn.array_variable(f"SSR EKT POLE STRENGTHS {tag}")).flatten()
-    occ = np.asarray(wfn.array_variable(f"SSR EKT NATURAL OCCUPATIONS {tag}")).flatten()
-    d_ao = np.asarray(wfn.array_variable(f"SSR DYSON ORBITALS AO {tag}"))
-    d_mo = np.asarray(wfn.array_variable(f"SSR DYSON ORBITALS MO {tag}"))
-    P = np.asarray(wfn.array_variable(f"SSR ROOT {root} RELAXED DENSITY CASSETTE {cassette}"))
+    name = lambda prop: f"SSR ROOT {root} (IN CASSETTE {cassette}) {prop}"
+    ip = np.asarray(wfn.array_variable(name("EKT IONIZATION ENERGIES"))).flatten()
+    pole = np.asarray(wfn.array_variable(name("EKT POLE STRENGTHS"))).flatten()
+    occ = np.asarray(wfn.array_variable(name("EKT NATURAL OCCUPATIONS"))).flatten()
+    d_ao = np.asarray(wfn.array_variable(name("DYSON ORBITALS")))
+    d_mo = np.asarray(wfn.array_variable(name("MO DYSON ORBITALS")))
+    P = np.asarray(wfn.array_variable(f"SSR ROOT {root} (IN CASSETTE {cassette}) RELAXED DENSITY"))
     S = np.asarray(wfn.S())
     # MO basis of the EKT exports
     C = np.asarray(wfn.array_variable("SA-REKS ORBITALS"))

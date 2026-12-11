@@ -36,7 +36,7 @@ base = {"basis": "6-31g", "scf_type": "pk", "e_convergence": 1e-11, "d_convergen
         "dft_radial_points": 99, "dft_spherical_points": 590}
 hole = {"reference": "reks", "reks": [4, 3], "reks_geminal_widths": ["h3"], "reks_gvb_diis": True,
         "reks_cpreks_conv": 1e-10, "guess": "read"}
-# Cassettes: K=0 2S=0 [PPS1, OSS*], K=1 2S=0 full (7 configs, Lowdin rank 6), K=2 2S=2 full.
+# Cassettes: 0 2S=0 [PPS1, OSS*], 1 2S=0 full (7 configs, Lowdin rank 6), 2 2S=2 full.
 si = {"si_reks_2spin": [0, 2], "si_reks_configs": [[["PPS1", "OSS*"], ["full"]], [["full"]]]}
 grad = {"si_reks_grad": [[0, 1], [0, 1], []], "si_reks_nac": [[[0, 1]], [], []]}
 
@@ -136,10 +136,10 @@ for func in ("hf", "bhhlyp"):
     Q = sum(arr(wfn, f"SSR ROOT {k} (IN CASSETTE 2) ACTIVE SPIN 1-RDM") for k in range(t_full.size))
     compare_values(t_full.size * 4.0 / 3.0 * np.eye(3), P, 10, f"{tag} 2S=2: sum of the state 1-RDMs")  #TEST
     compare_values(t_full.size * 2.0 / 3.0 * np.eye(3), Q, 10, f"{tag} 2S=2: sum of the spin 1-RDMs")  #TEST
-    d = arr(wfn, "SSR NAC 0 1 CASSETTE 0")
+    d = arr(wfn, "SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) NONADIABATIC COUPLING")
     p01 = arr(wfn, "SSR ELECTRIC TRANSITION DIPOLE MOMENTS (VEL) (IN CASSETTE 0)")[0]
     compare_values(-p01, d.sum(axis=0), 8, f"{tag} NAC sum rule sum_A d_A = -p_01")  #TEST
-    compare_values(0.0, max(np.abs(arr(wfn, f"SSR ROOT {k} GRADIENT CASSETTE {c}").sum(axis=0)).max()  #TEST
+    compare_values(0.0, max(np.abs(arr(wfn, f"SSR ROOT {k} (IN CASSETTE {c}) TOTAL GRADIENT").sum(axis=0)).max()  #TEST
                             for c in (0, 1) for k in (0, 1)), 9, f"{tag} SI gradients: translational sum")  #TEST
     if func != "hf":
         continue
@@ -151,7 +151,7 @@ for func in ("hf", "bhhlyp"):
     ms1 = [bits([0, 1, 2], [p]) for p in range(3)]
     compare_values(sum(Hm[s, s] for s in ms1), t_full.sum(), 9,  #TEST
                    f"{tag} sum of 2S=2 roots = trace over the M_S=1 determinants")  #TEST
-    gv = [float(np.sum(arr(wfn, f"SSR ROOT {k} GRADIENT CASSETTE {c}") * v)) for c in (0, 1) for k in (0, 1)]
+    gv = [float(np.sum(arr(wfn, f"SSR ROOT {k} (IN CASSETTE {c}) TOTAL GRADIENT") * v)) for c in (0, 1) for k in (0, 1)]
     compare_values(ref["hf g.v"], gv, 7, f"{tag} S0, S1 gradient . v, cassettes PPS1 + OSS and full")  #TEST
     compare_values(ref["hf d01.v"], float(np.sum(d * v)), 7, f"{tag} NAC d_01 . v")  #TEST
 

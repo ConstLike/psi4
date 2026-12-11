@@ -60,6 +60,8 @@ namespace reks {
 namespace properties {
 
 using report::reports;
+using report::ssr_pair;
+using report::ssr_root;
 
 namespace {
 
@@ -127,14 +129,6 @@ SharedMatrix ao_columns(const std::string& name, const SharedMatrix& C_act, cons
 std::string coupling_name(const char* kind, const reks::pop::FragmentCouplings& c) {
     return std::string("SSR ") + kind + " COUPLINGS (FRAGMENTS " + std::to_string(c.F + 1) + " " +
            std::to_string(c.G + 1) + ")";
-}
-
-// "SSR ROOT I<x>" with x the cassette qualifier or "".
-std::string ssr_root(int I, const std::string& x) { return "SSR ROOT " + std::to_string(I) + x; }
-
-// "SSR ROOT I<x> -> ROOT J<x>".
-std::string ssr_pair(int I, int J, const std::string& x) {
-    return ssr_root(I, x) + " -> ROOT " + std::to_string(J) + x;
 }
 
 // "SSR ROOT k<q> <prop>" (and the unqualified name when alias) = block k, nrow x ncol, of the

@@ -557,10 +557,10 @@ def test_reks_response_sites_gradients(tmp_path):
                   environment=environment)
     targets = [(K, n) for K, roots in enumerate(orders) for n in roots]
     name = "SITE GRADIENT RESPONSE SITES"
-    on_atoms = [np.sum(g_sa.np * _h4_v)] + [np.sum(_array(wfn, f"SSR ROOT {n} GRADIENT CASSETTE {K}") * _h4_v)
+    on_atoms = [np.sum(g_sa.np * _h4_v)] + [np.sum(_array(wfn, f"SSR ROOT {n} (IN CASSETTE {K}) TOTAL GRADIENT") * _h4_v)
                                              for K, n in targets]
-    on_sites = [np.sum(_array(w_sa, f"SSR SA {name}") * _h4_w)] + [
-        np.sum(_array(wfn, f"SSR ROOT {n} {name} CASSETTE {K}") * _h4_w) for K, n in targets]
+    on_sites = [np.sum(_array(w_sa, f"SA-REKS {name}") * _h4_w)] + [
+        np.sum(_array(wfn, f"SSR ROOT {n} (IN CASSETTE {K}) {name}") * _h4_w) for K, n in targets]
 
     # References: analytic values, confirmed by the commented check below.
     ref_atoms = [0.00874009199, 0.014963104956, -0.036359858203, -0.031693595038, -0.012076123593, 0.011871561657,
@@ -581,14 +581,14 @@ def test_reks_response_sites_gradients(tmp_path):
 
     # sum_atoms d_IJ + sum_sites d_IJ = -p_IJ; the atoms alone miss it by the part on the sites.
     for K, key in ((0, "SSR ELECTRIC TRANSITION DIPOLE MOMENTS (VEL) (IN CASSETTE 0)"), (2, "SSR ELECTRIC TRANSITION DIPOLE MOMENTS (VEL) (IN CASSETTE 2)")):
-        d = _array(wfn, f"SSR NAC 0 1 CASSETTE {K}")
-        d_sites = _array(wfn, f"SSR NAC 0 1 {name} CASSETTE {K}")
+        d = _array(wfn, f"SSR ROOT 0 (IN CASSETTE {K}) -> ROOT 1 (IN CASSETTE {K}) NONADIABATIC COUPLING")
+        d_sites = _array(wfn, f"SSR ROOT 0 (IN CASSETTE {K}) -> ROOT 1 (IN CASSETTE {K}) {name}")
         p = _array(wfn, key)[0]
         assert compare_values(-p, d.sum(axis=0) + d_sites.sum(axis=0), 1.0e-9, f"NAC 0 1 of cassette {K}: sum rule")
         assert np.linalg.norm(d.sum(axis=0) + p) > 1.0e-3
     # A run without an SA target keeps the arrays of the SA density under the SA names.
     for key in ("SITE POTENTIAL", "SITE GRADIENT"):
-        assert compare_values(_array(w_sa, f"SSR SA {key} RESPONSE SITES"), _array(wfn, f"SSR SA {key} RESPONSE SITES"),
+        assert compare_values(_array(w_sa, f"SA-REKS {key} RESPONSE SITES"), _array(wfn, f"SA-REKS {key} RESPONSE SITES"),
                               1.0e-9, f"{key} of the SA density in the SI run")
 
 
@@ -606,7 +606,7 @@ def test_reks_relaxed_dipole_environment(backend, tmp_path):
         kwargs = {}
     _, wfn = _run(options, geometry, pcm=backend == "pcm", restart_file=seed, **kwargs)
     u = np.array([1.0, 2.0, -2.0]) / 3.0
-    mu = [_array(wfn, f"SSR ROOT {n} RELAXED DIPOLE CASSETTE 0").ravel() @ u for n in range(3)]
+    mu = [_array(wfn, f"SSR ROOT {n} (IN CASSETTE 0) RELAXED DIPOLE").ravel() @ u for n in range(3)]
 
     # References: analytic values, confirmed by the commented finite-field check, H' = +F.mu.
     ref = {"sites": [0.041083042882, 1.712197951065, 0.080034066839],
@@ -660,10 +660,10 @@ def test_reks_constant_potential_gradient(tmp_path):
     # density, which closes the batch of a run without an SA target.
     assert len(returned) == 4
     for n in (0, 1):
-        key = f"SSR ROOT {n} GRADIENT CASSETTE 0"
+        key = f"SSR ROOT {n} (IN CASSETTE 0) TOTAL GRADIENT"
         assert compare_values(_array(w_matrix, key) + returned[n], _array(w_term, key), 1.0e-9, f"S{n} gradient")
     E = _array(w_term, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel()
-    d_matrix, d_term = _array(w_matrix, "SSR NAC 0 1 CASSETTE 0"), _array(w_term, "SSR NAC 0 1 CASSETTE 0")
+    d_matrix, d_term = _array(w_matrix, "SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) NONADIABATIC COUPLING"), _array(w_term, "SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) NONADIABATIC COUPLING")
     sign = np.sign(np.sum(d_matrix * d_term))
     assert compare_values(sign * d_matrix + returned[2] / (E[1] - E[0]), d_term, 1.0e-8,
                           "coupling d01")
@@ -698,9 +698,9 @@ def test_reks_response_sites_hybrid_44(tmp_path):
     _, wfn = _run({**options, "si_reks_grad": [[], [0, 4]]}, geometry, driver=psi4.gradient, method="bhhlyp",
                   dertype=1, restart_file=seed, environment=environment)
     name = "SITE GRADIENT RESPONSE SITES"
-    on_atoms = [np.sum(g_sa.np * v)] + [np.sum(_array(wfn, f"SSR ROOT {n} GRADIENT CASSETTE 1") * v) for n in (0, 4)]
-    on_sites = [np.sum(_array(w_sa, f"SSR SA {name}") * _h4_w)] + [
-        np.sum(_array(wfn, f"SSR ROOT {n} {name} CASSETTE 1") * _h4_w) for n in (0, 4)]
+    on_atoms = [np.sum(g_sa.np * v)] + [np.sum(_array(wfn, f"SSR ROOT {n} (IN CASSETTE 1) TOTAL GRADIENT") * v) for n in (0, 4)]
+    on_sites = [np.sum(_array(w_sa, f"SA-REKS {name}") * _h4_w)] + [
+        np.sum(_array(wfn, f"SSR ROOT {n} (IN CASSETTE 1) {name}") * _h4_w) for n in (0, 4)]
 
     # References: analytic values, confirmed by the commented check below.
     assert compare_values([0.015255782472, 0.031610427238, 0.003223838325], on_atoms, 1.0e-8,
@@ -744,8 +744,8 @@ def test_reks_response_sites_fon_bound(fon, tmp_path):
     seed = str(tmp_path / "reks.npy")
     _, wfn = _run({**options, "si_reks_grad": [[0, 1, 2]]}, geometry, driver=psi4.gradient, dertype=1,
                   restart_file=seed, environment=environment)
-    on_atoms = [np.sum(_array(wfn, f"SSR ROOT {n} GRADIENT CASSETTE 0") * v) for n in range(3)]
-    on_sites = [np.sum(_array(wfn, f"SSR ROOT {n} SITE GRADIENT RESPONSE SITES CASSETTE 0") * _h4_w) for n in range(3)]
+    on_atoms = [np.sum(_array(wfn, f"SSR ROOT {n} (IN CASSETTE 0) TOTAL GRADIENT") * v) for n in range(3)]
+    on_sites = [np.sum(_array(wfn, f"SSR ROOT {n} (IN CASSETTE 0) SITE GRADIENT RESPONSE SITES") * _h4_w) for n in range(3)]
 
     # References: analytic values, confirmed by the commented check below.
     assert compare_values(ref_fon, _array(w_seed, "SA-REKS FON").ravel()[0], 1.0e-8, "SA FON of the outer pair")
@@ -786,7 +786,7 @@ def test_reks_response_sites_nac_44(tmp_path):
                     [0.012904969865, 0.116057419421, -0.016854923814],
                     [0.010438514262, 0.064778420671, 0.043764208566]]}
     for (I, J), d_ref in ref.items():
-        d = _array(wfn, f"SSR NAC {I} {J} CASSETTE 0")
+        d = _array(wfn, f"SSR ROOT {I} (IN CASSETTE 0) -> ROOT {J} (IN CASSETTE 0) NONADIABATIC COUPLING")
         d = d * np.sign(d.ravel()[np.argmax(np.abs(d))])
         assert compare_values(d_ref, d, 1.0e-8, f"d{I}{J} with response sites")
 
@@ -810,7 +810,7 @@ def test_reks_response_sites_nac_44(tmp_path):
     #                  ((1, 2), (2, 0), (3, 1), (0, 1)))
     # for (atom, k), G in fd.items():
     #     for I, J in ref:
-    #         d = _array(wfn, f"SSR NAC {I} {J} CASSETTE 0")[atom, k]
+    #         d = _array(wfn, f"SSR ROOT {I} (IN CASSETTE 0) -> ROOT {J} (IN CASSETTE 0) NONADIABATIC COUPLING")[atom, k]
     #         assert compare_values(abs(G[I, J]), abs(d), 1.0e-7, f"d{I}{J}, atom {atom}, xyz[{k}]: analytic = FD")
 
 
@@ -837,17 +837,17 @@ def test_reks_environment_functions_response(tmp_path):
                "si_reks_nac": [[[0, 1]]]}
     _, w_sites = _run(options, _h4, driver=psi4.gradient, dertype=1, restart_file=seed, environment=[element])
     _, w_functions = _run(options, _h4, driver=psi4.gradient, dertype=1, restart_file=seed, environment=[functions])
-    names = [f"SSR ROOT {n} {what} CASSETTE 0" for n in (0, 1)
-             for what in ("GRADIENT", "SITE GRADIENT RESPONSE SITES", "SITE POTENTIAL RESPONSE SITES")]
-    names += ["SSR SA SITE GRADIENT RESPONSE SITES", "SSR SA SITE POTENTIAL RESPONSE SITES"]
+    names = [f"SSR ROOT {n} (IN CASSETTE 0) {what}" for n in (0, 1)
+             for what in ("TOTAL GRADIENT", "SITE GRADIENT RESPONSE SITES", "SITE POTENTIAL RESPONSE SITES")]
+    names += ["SA-REKS SITE GRADIENT RESPONSE SITES", "SA-REKS SITE POTENTIAL RESPONSE SITES"]
     for key in names:
         assert compare_values(_array(w_sites, key), _array(w_functions, key), 1.0e-10, key)
     # A coupling and its site arrays carry the sign of the SI vectors of the run.
-    sign = np.sign(np.sum(_array(w_sites, "SSR NAC 0 1 CASSETTE 0") * _array(w_functions, "SSR NAC 0 1 CASSETTE 0")))
-    for what in ("", " SITE GRADIENT RESPONSE SITES", " SITE POTENTIAL RESPONSE SITES"):
-        key = f"SSR NAC 0 1{what} CASSETTE 0"
+    sign = np.sign(np.sum(_array(w_sites, "SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) NONADIABATIC COUPLING") * _array(w_functions, "SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) NONADIABATIC COUPLING")))
+    for what in ("NONADIABATIC COUPLING", "SITE GRADIENT RESPONSE SITES", "SITE POTENTIAL RESPONSE SITES"):
+        key = f"SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) {what}"
         assert compare_values(_array(w_sites, key), sign * _array(w_functions, key), 1.0e-10, key)
-    assert np.max(np.abs(_array(w_sites, "SSR NAC 0 1 SITE POTENTIAL RESPONSE SITES CASSETTE 0"))) > 1.0e-4
+    assert np.max(np.abs(_array(w_sites, "SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) SITE POTENTIAL RESPONSE SITES"))) > 1.0e-4
 
 
 @pytest.mark.quick
@@ -902,7 +902,7 @@ def _site_potential(wfn, x, coords, P):
 def test_reks_state_potential_on_sites(tmp_path):
     """The potential of an SI state at points outside the molecule from its relaxed density by the stock call:
     phi_s[P_I] = sum_A Z_A / |r_s - R_A| + electrostatic_potential_value(1, r_s, P_I),
-    P_I = SSR ROOT I RELAXED DENSITY CASSETTE 0. At a point charge q_s it is dE_I/dq_s; on the response sites it
+    P_I = SSR ROOT I (IN CASSETTE 0) RELAXED DENSITY. At a point charge q_s it is dE_I/dq_s; on the response sites it
     is the site potential of the state that the gradient publishes, less phi0. Bent H4 REKS(4,4) HF with three
     point charges and six response sites."""
     charges = [[q, list(r)] for q, r in zip(_h4_points[:, 0], _h4_points[:, 1:])]
@@ -914,7 +914,7 @@ def test_reks_state_potential_on_sites(tmp_path):
     seed = str(tmp_path / "reks.npy")
     _, wfn = _run({**options, "si_reks_grad": [[0, 1, 2]], "si_reks_property_for": [["S0", "S1", "S2"]]}, geometry,
                   driver=psi4.gradient, dertype=1, restart_file=seed, **kwargs)
-    P = [_array(wfn, f"SSR ROOT {n} RELAXED DENSITY CASSETTE 0") for n in range(3)]
+    P = [_array(wfn, f"SSR ROOT {n} (IN CASSETTE 0) RELAXED DENSITY") for n in range(3)]
     phi = np.array([_site_potential(wfn, _h4_bohr, _h4_points[:, 1:], P_n) for P_n in P])
 
     # References: analytic values, confirmed by the commented check below (dE_I/dq_s by 5-point differences at
@@ -925,7 +925,7 @@ def test_reks_state_potential_on_sites(tmp_path):
     assert compare_values(ref, phi, 1.0e-8, "phi_s[P_I] of S0, S1, S2 at the point charges")
     for n in range(3):
         assert compare_values(_phi0 + _site_potential(wfn, _h4_bohr, _h4_sites, P[n]),
-                              _array(wfn, f"SSR ROOT {n} SITE POTENTIAL RESPONSE SITES CASSETTE 0").ravel(), 1.0e-10,
+                              _array(wfn, f"SSR ROOT {n} (IN CASSETTE 0) SITE POTENTIAL RESPONSE SITES").ravel(), 1.0e-10,
                               f"site potential of S{n} = phi0 + potential of its relaxed density")
 
     # def energies(s, dq):
@@ -959,7 +959,7 @@ def test_reks_couplings_on_sites(tmp_path):
 
     # References: analytic values in the sign that makes the largest element of d01 on the atoms positive (a
     # coupling follows the signs of the SI vectors), confirmed by the commented check below.
-    d01 = _array(wfn, "SSR NAC 0 1 CASSETTE 0")
+    d01 = _array(wfn, "SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) NONADIABATIC COUPLING")
     sign = np.sign(d01.ravel()[np.argmax(np.abs(d01))])
     ref = {"CHARGE GRADIENT": [[0.060007478910, 0.005832787284, -0.041661358816]],
            "DIFFUSE GRADIENT 0": [[0.007011159100, -0.002340806364, 0.015948216780],
@@ -971,7 +971,7 @@ def test_reks_couplings_on_sites(tmp_path):
                                             [7.433287230059e-04, 2.985499661997e-04, -2.756017416354e-03],
                                             [6.588509072584e-04, 9.646144402207e-04, -2.499848455456e-03]]}
     for name, d_ref in ref.items():
-        assert compare_values(d_ref, sign * _array(wfn, f"SSR NAC 0 1 {name} CASSETTE 0"), 1.0e-8, f"d01, {name}")
+        assert compare_values(d_ref, sign * _array(wfn, f"SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) {name}"), 1.0e-8, f"d01, {name}")
 
     # A coordinate of a fixed charge or of a response site displaced by -h and +h, every point from the seed: d01
     # on it is [<S0(-h)|S1(+h)> - <S1(-h)|S0(+h)>] / 4h from the overlap of the SI states in determinants, with
@@ -992,18 +992,18 @@ def test_reks_couplings_on_sites(tmp_path):
     #                  ((0, 0), (0, 1), (0, 2), (1, 0), (1, 2), (2, 1), (2, 2)))
     # for (row, k), G in fd.items():
     #     name, i = ("CHARGE GRADIENT", 0) if row == 0 else ("DIFFUSE GRADIENT 0", row - 1)
-    #     d = _array(wfn, f"SSR NAC 0 1 {name} CASSETTE 0")[i, k]
+    #     d = _array(wfn, f"SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) {name}")[i, k]
     #     assert compare_values(abs(G[0, 1]), abs(d), 1.0e-9, f"d01, {name} {i}, xyz[{k}]: analytic = FD")
     # fd = _overlap_fd(on_sites, configurations, parity, _h4_sites, ((0, 0), (1, 1), (3, 2), (4, 0), (5, 1)))
     # for (site, k), G in fd.items():
-    #     d = _array(wfn, "SSR NAC 0 1 SITE GRADIENT RESPONSE SITES CASSETTE 0")[site, k]
+    #     d = _array(wfn, "SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) SITE GRADIENT RESPONSE SITES")[site, k]
     #     assert compare_values(abs(G[0, 1]), abs(d), 1.0e-9, f"d01, response site {site}, xyz[{k}]: analytic = FD")
 
     _run(options, geometry, restart_file=_h4_seed(tmp_path), **kwargs)[1].to_file(str(tmp_path / "sa"))
     _, w_sa = _run(options, geometry, driver=psi4.gradient, dertype=1, restart_file=str(tmp_path / "sa.npy"), **kwargs)
     # References: analytic values, confirmed by 5-point differences of E_SA in every coordinate of the charges.
     assert compare_values([[-6.376302911812e-03, -2.039167811990e-05, 3.273090542360e-03]],
-                          _array(w_sa, "SSR SA CHARGE GRADIENT"), 1.0e-8, "SA force on the point charge")
+                          _array(w_sa, "SA-REKS CHARGE GRADIENT"), 1.0e-8, "SA force on the point charge")
     assert compare_values([[-1.088225695667e-03, 6.317063004953e-04, -1.490391110780e-03],
                            [-1.035837230058e-03, -4.449244178500e-05, -1.706091691012e-03]],
-                          _array(w_sa, "SSR SA DIFFUSE GRADIENT 0"), 1.0e-8, "SA forces on the diffuse charges")
+                          _array(w_sa, "SA-REKS DIFFUSE GRADIENT 0"), 1.0e-8, "SA forces on the diffuse charges")

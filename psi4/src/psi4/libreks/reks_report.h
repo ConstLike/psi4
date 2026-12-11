@@ -101,9 +101,11 @@ void set_qualified_array(Wavefunction& wfn, const std::string& stem, const std::
 /// set_qualified_scalar with name(x) = stem + x.
 void set_qualified_scalar(Wavefunction& wfn, const std::string& stem, const std::string& q, bool alias, double v);
 
-/// Variable name of run sector s: s = 0 keeps `name`, s > 0 gives
-/// "REKS SECTOR s <name without a leading 'REKS '>" ("REKS EKT POLE STRENGTHS" -> "REKS SECTOR 1 EKT POLE STRENGTHS").
-std::string sector_psivar_name(int s, const std::string& name);
+/// "SSR ROOT I<x>" with x a cassette qualifier or "".
+std::string ssr_root(int I, const std::string& x);
+
+/// "SSR ROOT I<x> -> ROOT J<x>" with x a cassette qualifier or "".
+std::string ssr_pair(int I, int J, const std::string& x);
 
 /// rank[mo] = position of mo when all nmo MOs of irrep 0 are sorted by (epsilon, mo) ascending.
 std::vector<int> mo_energy_rank(const SharedVector& epsilon, int nmo);
@@ -412,7 +414,7 @@ struct CITopography {
     std::vector<double> g_rot;  ///< g~, 3N
     std::vector<double> h_rot;  ///< h~, 3N
 
-    /// The 12 scalars in the order of the "SSR CI TOPOGRAPHY" psivar.
+    /// The 12 scalars in the order of the "SSR ROOT i -> ROOT j CONICAL INTERSECTION TOPOGRAPHY" psivar.
     std::vector<double> row() const;
 };
 

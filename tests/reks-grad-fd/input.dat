@@ -74,7 +74,7 @@ compare_values(np.array([[0.0, 0.011424429966, -0.039401134256],
 
 g_s0, wfn = analytic("OHH", R_h2o, {**h2o_pk, "si_reks_grad": [[-1]], "si_reks_nac": ["all"],
                                     "reks_report_level": 5, "print": 2}, "hf")
-g_roots = [wfn.array_variable(f"SSR ROOT {m} GRADIENT CASSETTE 0").np for m in range(3)]
+g_roots = [wfn.array_variable(f"SSR ROOT {m} (IN CASSETTE 0) TOTAL GRADIENT").np for m in range(3)]
 # compare_values(fd[1:], np.array([along(g, v_h2o) for g in g_roots]), fd_tol, "HF SI S0, S1, S2 gradients: analytic = FD")
 ref_roots = [np.array([[0.0, 0.036134430575, 0.033916512324],
                        [0.0, -0.024836523472, -0.002733543235],
@@ -94,7 +94,7 @@ compare_values(0.0, max(float(np.abs(g.sum(axis=0)).max()) for g in g_roots), 9,
 p_vel = wfn.array_variable("SSR ELECTRIC TRANSITION DIPOLE MOMENTS (VEL) (IN CASSETTE 0)").np
 nac = {}
 for row, (I, J) in enumerate([(0, 1), (0, 2), (1, 2)]):
-    nac[I, J] = wfn.array_variable(f"SSR NAC {I} {J} CASSETTE 0").np
+    nac[I, J] = wfn.array_variable(f"SSR ROOT {I} (IN CASSETTE 0) -> ROOT {J} (IN CASSETTE 0) NONADIABATIC COUPLING").np
     compare_values(-p_vel[row], nac[I, J].sum(axis=0), 7, f"NAC {I} {J}: sum_A d_A = -p_{I}{J}")  #TEST
 compare_values(0.1297, float(np.linalg.norm(nac[0, 1].sum(axis=0))), 4, "NAC 0 1: |sum_A d_A| nonzero")  #TEST
 
@@ -103,8 +103,8 @@ compare_values(0.1297, float(np.linalg.norm(nac[0, 1].sum(axis=0))), 4, "NAC 0 1
 g_pair, wfn = analytic("OHH", R_h2o, {**h2o_pk, "si_reks_nac": [[[1, 0]]]}, "hf")
 compare_values(ssr(wfn, 0), variable("CURRENT ENERGY"), 12, "NAC only: CURRENT ENERGY = E(S0)")  #TEST
 compare_values(g_s0.np, g_pair.np, 9, "NAC only: gradient() returns the S0 gradient")  #TEST
-compare_values(1, int(wfn.has_array_variable("SSR ROOT 1 GRADIENT CASSETTE 0")), "NAC only: S1 gradient ordered")  #TEST
-d10 = wfn.array_variable("SSR NAC 1 0 CASSETTE 0").np
+compare_values(1, int(wfn.has_array_variable("SSR ROOT 1 (IN CASSETTE 0) TOTAL GRADIENT")), "NAC only: S1 gradient ordered")  #TEST
+d10 = wfn.array_variable("SSR ROOT 1 (IN CASSETTE 0) -> ROOT 0 (IN CASSETTE 0) NONADIABATIC COUPLING").np
 s = np.sign(p_vel[0] @ wfn.array_variable("SSR ELECTRIC TRANSITION DIPOLE MOMENTS (VEL) (IN CASSETTE 0)").np[0])
 compare_values(-s * nac[0, 1], d10, 9, "NAC [[1, 0]]: d_10 = -s d_01")  #TEST
 
@@ -142,7 +142,7 @@ compare_values(ref, g.np, 9, "TPSS C1 NH3 SI S0 gradient")  #TEST
 # TPSS relaxed SI dipoles mu_z(S0, S1, S2) of H2O.
 setup({**h2o_pk, "si_reks_property_for": [["S0..2"]]})
 _, wfn = energy("tpss", molecule=molecule_at("OHH", R_h2o), return_wfn=True)
-mu = np.array([wfn.array_variable(f"SSR ROOT {I} RELAXED DIPOLE CASSETTE 0").np.ravel()[2] for I in range(3)])
+mu = np.array([wfn.array_variable(f"SSR ROOT {I} (IN CASSETTE 0) RELAXED DIPOLE").np.ravel()[2] for I in range(3)])
 compare_values(np.array([-0.951964134175, 0.117232600950, 1.306435083780]), mu, 9, "TPSS relaxed mu_z(S0, S1, S2)")  #TEST
 
 # FD confirmation of the TPSS references (not run). Displacements along v_free keep the DFT grid frame
@@ -214,7 +214,7 @@ compare_values(np.array([[0.008882206035, 0.012319779142, -0.113345374354],
 #     return ssr(energy("hf", molecule=molecule_at("OHH", R_h2o), return_wfn=True, external_potentials=moved(q, k, step))[1], 1)
 # fd = np.array([[(8.0 * (e_s1(q, k, h) - e_s1(q, k, -h)) - (e_s1(q, k, 2 * h) - e_s1(q, k, -2 * h))) / (12.0 * h)
 #                 for k in range(3)] for q in range(3)])
-g_q = wfn.array_variable("SSR ROOT 1 CHARGE GRADIENT CASSETTE 0").np
+g_q = wfn.array_variable("SSR ROOT 1 (IN CASSETTE 0) CHARGE GRADIENT").np
 # compare_values(fd, g_q, fd_tol, "HF S1 gradient on the point charges: analytic = FD")
 compare_values(np.array([[0.018334711609, 0.001884724543, 0.013856420974],
                          [-0.001928032961, 0.000809238387, -0.001912454933],
@@ -262,7 +262,7 @@ energy("hf", molecule=molecule_at(["He", "H", "H"], R_heh2), return_wfn=True,
        external_potentials=point_charges)[1].to_file("heh2_rohf")
 _, wfn = analytic(["He", "H", "H"], R_heh2, {**h2o_pk, "si_reks_nac": [[[0, 1]]], "reks_cpreks_conv": 1e-10}, "hf",
                   external_potentials=point_charges, restart_file="heh2_rohf.npy")
-d01 = wfn.array_variable("SSR NAC 0 1 CASSETTE 0").np
+d01 = wfn.array_variable("SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) NONADIABATIC COUPLING").np
 # for atom, k in ((1, 2), (2, 0), (2, 2), (0, 1)):
 #     compare_values(nac_fd(atom, k, point_charges)[0], (d01 * np.sign(d01[1, 2]))[atom, k], 1.0e-5, f"NAC with point charges, atom {atom} xyz[{k}]: analytic = FD")
 compare_values(np.array([[-0.000792143291, 0.001093886064, 0.021417893825],
@@ -294,8 +294,8 @@ def mixed(s):
 #                 for k in range(3)] for q in range(3)])
 _, wfn = analytic(["He", "H", "H"], R_heh2, {**h2o_pk, "si_reks_grad": [[1, 0, 2]], "reks_cpreks_conv": 1e-10}, "hf",
                   external_potentials=mixed(sites), restart_file="heh2_rohf.npy")
-g_sites = [np.vstack([wfn.array_variable(f"SSR ROOT {m} CHARGE GRADIENT CASSETTE 0").np,
-                      wfn.array_variable(f"SSR ROOT {m} DIFFUSE GRADIENT 0 CASSETTE 0").np]) for m in range(3)]
+g_sites = [np.vstack([wfn.array_variable(f"SSR ROOT {m} (IN CASSETTE 0) CHARGE GRADIENT").np,
+                      wfn.array_variable(f"SSR ROOT {m} (IN CASSETTE 0) DIFFUSE GRADIENT 0").np]) for m in range(3)]
 ref_sites = [np.array([[0.004252784972, 0.000211124797, -0.000158211723],
                        [-0.000940775838, 0.000186131826, -0.000630001968],
                        [-0.000776612694, -0.000247468377, 0.000233818317]]),
@@ -315,7 +315,7 @@ compare_values(g_sites[1], np.vstack([ext.gradient_on_charges().np, ext.gradient
 # S0/S1 NAC with the point charge and the two diffuse charges; overlap FD as above: |analytic - FD| < 7e-6.
 _, wfn = analytic(["He", "H", "H"], R_heh2, {**h2o_pk, "si_reks_nac": [[[0, 1]]], "reks_cpreks_conv": 1e-10}, "hf",
                   external_potentials=mixed(sites), restart_file="heh2_rohf.npy")
-d01 = wfn.array_variable("SSR NAC 0 1 CASSETTE 0").np
+d01 = wfn.array_variable("SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) NONADIABATIC COUPLING").np
 # for atom, k in ((1, 2), (2, 0), (2, 2), (0, 1)):
 #     compare_values(nac_fd(atom, k, mixed(sites))[0], (d01 * np.sign(d01[1, 2]))[atom, k], 1.0e-5, f"NAC with diffuse charges, atom {atom} xyz[{k}]: analytic = FD")
 compare_values(np.array([[-0.000800658533, 0.001094354231, 0.021412465064],
@@ -328,7 +328,7 @@ h4 = {"basis": "6-31g", "reference": "reks", "reks": [4, 4], "scf_type": "pk", "
       "e_convergence": 1e-11, "d_convergence": 1e-10}
 # fd = directional_fd("HHHH", R_h4, v_h4, h4, "hf", lambda w: ssr(w, [0, 2]))
 _, wfn = analytic("HHHH", R_h4, {**h4, "si_reks_grad": [[0, 2]]}, "hf")
-# compare_values(fd, np.array([along(wfn.array_variable(f"SSR ROOT {m} GRADIENT CASSETTE 0").np, v_h4) for m in (0, 2)]),
+# compare_values(fd, np.array([along(wfn.array_variable(f"SSR ROOT {m} (IN CASSETTE 0) TOTAL GRADIENT").np, v_h4) for m in (0, 2)]),
 #                fd_tol, "H4 (4,4) SI S0, S2 gradients: analytic = FD")
 ref_h4 = {0: np.array([[-0.005496624053, 0.019155413529, -0.036241772093],
                        [0.000071029373, 0.057197270556, 0.113557649227],
@@ -339,7 +339,7 @@ ref_h4 = {0: np.array([[-0.005496624053, 0.019155413529, -0.036241772093],
                        [-0.011686664444, 0.009449042774, -0.009936349734],
                        [0.012417076190, -0.025635343746, -0.057049511741]])}
 for m in (0, 2):
-    compare_values(ref_h4[m], wfn.array_variable(f"SSR ROOT {m} GRADIENT CASSETTE 0").np, 9,  #TEST
+    compare_values(ref_h4[m], wfn.array_variable(f"SSR ROOT {m} (IN CASSETTE 0) TOTAL GRADIENT").np, 9,  #TEST
                    f"H4 (4,4) SI S{m} gradient")  #TEST
 
 # STO-3G SI S0: dertype=0 vs dertype=1, RHF guess from restart_file.

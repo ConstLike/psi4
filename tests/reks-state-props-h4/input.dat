@@ -58,7 +58,7 @@ def case_hf_h4_44_ff_dipole():
     make_mol()
     psi4.set_options(dict(OPTS, si_reks_property_for=[["S0..1"]]))
     _, wfn = psi4.energy("hf", return_wfn=True)
-    mu_relax = {I: np.asarray(wfn.array_variable(f"SSR ROOT {I} RELAXED DIPOLE CASSETTE 0")).ravel()
+    mu_relax = {I: np.asarray(wfn.array_variable(f"SSR ROOT {I} (IN CASSETTE 0) RELAXED DIPOLE")).ravel()
                 for I in ROOTS}
     mu_unrelaxed = np.array([wfn.variable(f"SSR ROOT {I} (IN CASSETTE 0) DIPOLE") for I in ROOTS])
     E_zero = np.asarray(wfn.array_variable("SSR TOTAL ENERGIES")).ravel()[:2]
@@ -101,7 +101,7 @@ def case_hf_h4_44_ff_dipole():
         compare_values(1.0, relaxed_differs, 12, f"S{I} relaxed dipole differs from the unrelaxed one ({relaxation:.2e})")  #TEST
 
     FOLLOWED = 1
-    followed_dipole = f"SSR ROOT {FOLLOWED} RELAXED DIPOLE CASSETTE 0"
+    followed_dipole = f"SSR ROOT {FOLLOWED} (IN CASSETTE 0) RELAXED DIPOLE"
 
     def fresh_run(**extra):
         psi4.core.clean()
@@ -185,8 +185,8 @@ def case_h4_44_heisenberg():
     E_S = np.asarray(wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)")).ravel()
     E_T = np.asarray(wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 1)")).ravel()
     E_Q = np.asarray(wfn.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 2)")).ravel()
-    J = np.asarray(wfn.array_variable("REKS HEISENBERG J")).ravel()
-    spins = np.asarray(wfn.array_variable("REKS HEISENBERG J SPINS"))
+    J = np.asarray(wfn.array_variable("SSR HEISENBERG J")).ravel()
+    spins = np.asarray(wfn.array_variable("SSR HEISENBERG J SPIN SECTORS"))
 
     J_ST = (E_S[0] - E_T[0]) / 2.0
     J_TQ = (E_T[0] - E_Q[0]) / 4.0
@@ -197,7 +197,7 @@ def case_h4_44_heisenberg():
     compare_values(J_ST, J[0], 1.0e-12, "J_ST = (E_S0 - E_T1) / 2")  #TEST
     compare_values(J_TQ, J[1], 1.0e-12, "J_TQ = (E_T1 - E_Q1) / 4")  #TEST
     compare_values(0.0, float(np.abs(spins - np.array([[0.0, 2.0], [2.0, 4.0]])).max()), 1.0e-15,  #TEST
-                   "REKS HEISENBERG J SPINS = [[0, 2], [2, 4]]")  #TEST
+                   "SSR HEISENBERG J SPIN SECTORS = [[0, 2], [2, 4]]")  #TEST
     compare_values(1.0, float(J_ST < 0.0 and J_TQ < 0.0), 12, "antiferromagnetic chain: J < 0")  #TEST
 
 

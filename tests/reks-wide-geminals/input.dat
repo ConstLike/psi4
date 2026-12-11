@@ -102,7 +102,7 @@ def high_spin_trace(wfn, n_act_el, n_act_orb):
 
 
 def check_full_manifold_rdms(wfn, label, n_act_el, n_act_orb, spin2):
-    # The roots of the high-spin cassette K=1 (sector 1) span a whole spin manifold (dimension n), an orthonormal basis
+    # The roots of the high-spin cassette 1 (sector 1) span a whole spin manifold (dimension n), an orthonormal basis
     # of a U(M)-invariant space at M_S = S: sum_k P_k = n N/M 1 and sum_k Q_k = n 2S/M 1 in any active basis
     # (P state 1-RDM, Q spin 1-RDM).
     n = roots(wfn, "SSR TOTAL ENERGIES (IN CASSETTE 1)").size
@@ -205,7 +205,7 @@ for name, pool in facet_pools.items():
     compare_values(1e-8, 2.0 - n_free.sum(), 10, f"u4 C1 {name}: dependent occupation on its bound")  #TEST
     reks(2, 4, [4], {**u4_facet, "si_reks_grad": [[0, 1, 2, 3]]})
     _, wfn = gradient("hf", return_wfn=True, restart_file=f"u4_facet_{name}.npy")
-    g4 = [wfn.array_variable(f"SSR ROOT {k} GRADIENT CASSETTE 0").np for k in range(4)]
+    g4 = [wfn.array_variable(f"SSR ROOT {k} (IN CASSETTE 0) TOTAL GRADIENT").np for k in range(4)]
 
     def u4_roots():
         reks(2, 4, [4], u4_facet)

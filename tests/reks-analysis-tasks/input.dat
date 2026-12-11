@@ -229,20 +229,19 @@ compare_integers(1, int("SSR EXCITON DESCRIPTORS (IN CASSETTE 0)" in got), "ghos
 occ_sa = None
 for tol in (1.0e-6, 0.6):
     w = reks({"reks_ekt": True, "reks_ekt_occ_tol": tol})
-    occ = arr(w, "REKS EKT NATURAL OCCUPATIONS").ravel()
-    pole = arr(w, "REKS EKT POLE STRENGTHS").ravel()
+    occ = arr(w, "SA-REKS EKT NATURAL OCCUPATIONS").ravel()
+    pole = arr(w, "SA-REKS EKT POLE STRENGTHS").ravel()
     occ_sa = occ if occ_sa is None else occ_sa
     compare_integers(int(np.sum(occ_sa > tol)), occ.size, f"EKT SA tol {tol}: kept occupations")  #TEST
-    compare_integers(occ.size, arr(w, "REKS EKT IONIZATION ENERGIES").size, f"EKT SA tol {tol}: one IE per kept occupation")  #TEST
+    compare_integers(occ.size, arr(w, "SA-REKS EKT IONIZATION ENERGIES").size, f"EKT SA tol {tol}: one IE per kept occupation")  #TEST
     compare_values(0.5 * occ.sum(), pole.sum(), TOL, f"EKT SA tol {tol}: sum rule")      #TEST
 w = reks({"reks_ekt": True, "reks_ekt_occ_tol": 0.05, "si_reks_property_for": [[0, 1]]})
 for k in (0, 1):
-    tag = f"ROOT {k} CASSETTE 0"
-    occ = arr(w, f"SSR EKT NATURAL OCCUPATIONS {tag}").ravel()
-    pole = arr(w, f"SSR EKT POLE STRENGTHS {tag}").ravel()
+    occ = arr(w, f"SSR ROOT {k} (IN CASSETTE 0) EKT NATURAL OCCUPATIONS").ravel()
+    pole = arr(w, f"SSR ROOT {k} (IN CASSETTE 0) EKT POLE STRENGTHS").ravel()
     compare_values(1.0, float(occ.min() > 0.05), 12, f"EKT S{k} tol 0.05: kept occupations above tol")  #TEST
     compare_values(0.5 * occ.sum(), pole.sum(), TOL, f"EKT S{k} tol 0.05: sum rule")      #TEST
-compare_integers(1, arr(w, "SSR EKT NATURAL OCCUPATIONS ROOT 0 CASSETTE 0").size,  #TEST
+compare_integers(1, arr(w, "SSR ROOT 0 (IN CASSETTE 0) EKT NATURAL OCCUPATIONS").size,  #TEST
                  "EKT S0 tol 0.05: the 0.013 occupation dropped")                          #TEST
 
 # REKS_CI_TOPOGRAPHY_GAP: topography unchanged; last entry = E(S1) - E(S0).
@@ -250,7 +249,7 @@ topo = []
 for gap in (None, 1.0):
     w = reks({"si_reks_grad": [[1, 0]], "si_reks_nac": [[[0, 1]]],
               **({} if gap is None else {"reks_ci_topography_gap": gap})}, driver=gradient)
-    topo.append(arr(w, "SSR CI TOPOGRAPHY 0 1 CASSETTE 0").ravel())
+    topo.append(arr(w, "SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) CONICAL INTERSECTION TOPOGRAPHY").ravel())
     e = arr(w, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel()
     compare_values(e[1] - e[0], topo[-1][-1], TOL, f"CI topography gap {gap}: dE = E(S1) - E(S0)")  #TEST
 compare_values(topo[0], topo[1], TOL, "REKS_CI_TOPOGRAPHY_GAP: same topography")         #TEST
