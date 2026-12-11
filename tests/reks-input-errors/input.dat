@@ -519,6 +519,13 @@ x = n_a * n_b
 f_ab = x**(1.0 - 0.5 * (x + delta) / (1.0 + delta))
 compare_values(f_ab, wfn.get_f_value(0), 12, "get_f_value(0) = f(n_a n_b)")  #TEST
 
+# Spin sectors by 2S (two_s): 0 = the lowest sector of this run; guess_fon seeds nothing for a 2S the run lacks
+compare_values(n_a, wfn.get_fon_p(0, two_s=0), 14, "get_fon_p(0, two_s=0) = get_fon_p(0)")  #TEST
+fon_0 = wfn.array_variable("SA-REKS FON (IN SPIN SECTOR 0)")
+compare_values(n_a, fon_0.np[0, 0], 14, "SA-REKS FON (IN SPIN SECTOR 0) = get_fon_p(0)")  #TEST
+compare_integers(1, int(wfn.guess_fon(fon_0, two_s=0)), "guess_fon(two_s=0) seeds the 2S=0 sector")  #TEST
+compare_integers(0, int(wfn.guess_fon(fon_0, two_s=4)), "guess_fon(two_s=4): no 2S=4 sector")  #TEST
+
 # Energies: E_PPS = n_a/2 E(a a_) + n_b/2 E(b b_) + f (E(a b) - E(a b_)); E_T1 = E(a b);
 # E_SA = (E_PPS + E_OSS) / 2 (default SA pool); SI Hamiltonian diagonal = configuration energies
 E_L = [wfn.get_microstate_energy(L) for L in range(4)]

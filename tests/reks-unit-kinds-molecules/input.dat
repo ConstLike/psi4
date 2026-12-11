@@ -187,7 +187,7 @@ def check(lab, key, wfn, e_sa, fon, sectors, method):
     de, dr = digits(method)
     compare_values(ref[f"{key} E_SA"], e_sa, de, f"{lab}: E_SA")  #TEST
     # One FON cell per family: the doublet catalogs hold the geminal FON of PPS1 and of PPS_Da1 / PPS_Db1.
-    compare_values(ref[f"{key} {fon}"], arr(wfn, "REKS FON"), 7, f"{lab}: FON")  #TEST
+    compare_values(ref[f"{key} {fon}"], arr(wfn, "SA-REKS FON"), 7, f"{lab}: FON")  #TEST
     roots = []
     for k, (s, name) in enumerate(sectors):
         roots.append(arr(wfn, "SSR ENERGIES K=0" if k == 0 else f"REKS SECTOR {k} SSR ENERGIES K={k}"))

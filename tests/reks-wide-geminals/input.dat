@@ -149,7 +149,7 @@ reks(2, 3, [3], {**u3, "si_reks_grad": [[0]]})
 g, wfn = gradient("hf", return_wfn=True, **seed)
 t_roots = roots(wfn, "REKS SECTOR 1 SSR ENERGIES K=1")
 compare_values(ref["u3 E_SA"], e_sa_of(wfn), 8, "u3 C1: E_SA")  #TEST
-compare_values(ref["u3 FON"], wfn.array_variable("REKS FON").np.ravel(), 6, "u3 C1: FON n_a, n_b")  #TEST
+compare_values(ref["u3 FON"], wfn.array_variable("SA-REKS FON").np.ravel(), 6, "u3 C1: FON n_a, n_b")  #TEST
 compare_values(ref["u3 S"], roots(wfn), 6, "u3 C1: SI 2S=0 roots")  #TEST
 compare_values(ref["u3 T"], t_roots, 6, "u3 C1: SI 2S=2 roots")  #TEST
 compare_values(high_spin_trace(wfn, 2, 3), t_roots.sum(), 9, "u3 C1: sum of 2S=2 roots = triplet trace")  #TEST
@@ -200,7 +200,7 @@ for name, pool in facet_pools.items():
     reks(2, 4, [4], u4_facet)
     _, wfn = energy("hf", return_wfn=True, restart_file="h3p_c1_rhf.npy")
     wfn.to_file(f"u4_facet_{name}")
-    n_free = wfn.array_variable("REKS FON K=0").np.ravel()
+    n_free = wfn.array_variable("SSR FON").np.ravel()
     # TRAH holds the sum facet once budget - sum <= kFacetWindow = 1e-10 and steps along it.
     compare_values(1e-8, 2.0 - n_free.sum(), 10, f"u4 C1 {name}: dependent occupation on its bound")  #TEST
     reks(2, 4, [4], {**u4_facet, "si_reks_grad": [[0, 1, 2, 3]]})
@@ -227,7 +227,7 @@ for name, opts, start in (("TRAH", {"reks_use_trah": True, "reks_gvb_diis": Fals
     e_box[name], wfn = energy("hf", return_wfn=True, restart_file=start)
     if name == "TRAH":
         wfn.to_file("u3_c1_trah")
-    n_free = wfn.array_variable("REKS FON").np.ravel()
+    n_free = wfn.array_variable("SA-REKS FON").np.ravel()
     compare_values(0.02, min(n_free.min(), 2.0 - n_free.sum()), 10,  #TEST
                    f"u3 C1 {name}, margin 2e-2: smallest occupation on the bound")  #TEST
 compare_values(e_box["TRAH"], e_box["GVB-DIIS CFM"], 9, "u3 C1, margin 2e-2: E_SA GVB-DIIS = TRAH")  #TEST
@@ -238,7 +238,7 @@ for s in (1, 2):
     reks(2, 3, [3], {"reks_diis_formulation": "cfm", "si_reks_configs": [[]]})
     e_sa, wfn = energy("hf", return_wfn=True)
     compare_values(ref[f"u3 s={s} E_SA"], e_sa, 8, f"u3 D3h x{s}: E_SA")  #TEST
-    compare_values(ref[f"u3 s={s} FON"], wfn.array_variable("REKS FON").np.ravel(), 6, f"u3 D3h x{s}: FON")  #TEST
+    compare_values(ref[f"u3 s={s} FON"], wfn.array_variable("SA-REKS FON").np.ravel(), 6, f"u3 D3h x{s}: FON")  #TEST
 reks(2, 3, [3], {"reks_diis_formulation": "orbital", "si_reks_configs": [[]]})
 compare_values(e_sa, energy("hf"), 8, "u3 D3h x2: E_SA ORB = CFM")  #TEST
 
@@ -247,7 +247,7 @@ compare_values(e_sa, energy("hf"), 8, "u3 D3h x2: E_SA ORB = CFM")  #TEST
 build_mol("h3p_relax", h3p(2.0), "1 1")
 reks(2, 3, [3], {"sa_reks_configs": ["OSSa1", "OSSb1"], "si_reks_configs": [["PPS1", "OSS*"]]})
 e_sa, wfn = energy("hf", return_wfn=True)
-n_relax = wfn.array_variable("REKS FON K=0").np.ravel()
+n_relax = wfn.array_variable("SSR FON").np.ravel()
 compare_values(ref["u3 relax E_SA"], e_sa, 8, "u3 SI-only geminal: E_SA")  #TEST
 compare_values(ref["u3 relax FON"], n_relax, 6, "u3 SI-only geminal: relaxed n_a, n_b")  #TEST
 compare_values(n_relax[1], 2.0 - n_relax.sum(), 6, "u3 SI-only geminal: n_b = n_c (D3h)")  #TEST
@@ -259,7 +259,7 @@ build_mol("be", "Be 0.0 0.0 0.0\n", "0 1")
 reks(2, 4, [4], {"reks_diis_formulation": "orbital", "si_reks_2spin": [0, 2],
                  "si_reks_configs": [[["PPS1", "OSS*"]], [["full"]]]})
 e_sa, wfn = energy("hf", return_wfn=True)
-fon = wfn.array_variable("REKS FON").np.ravel()
+fon = wfn.array_variable("SA-REKS FON").np.ravel()
 s_roots, t_roots = roots(wfn), roots(wfn, "REKS SECTOR 1 SSR ENERGIES K=1")
 compare_values(ref["u4 E_SA"], e_sa, 8, "u4 Be: E_SA")  #TEST
 compare_values(ref["u4 FON"], fon, 6, "u4 Be: FON n_a, n_b, n_c")  #TEST
@@ -280,7 +280,7 @@ reks(4, 5, [2, 3], {**u23, "si_reks_grad": [[0]]})
 g, wfn = gradient("hf", return_wfn=True)
 q_roots = roots(wfn, "REKS SECTOR 1 SSR ENERGIES K=1")
 compare_values(ref["u23 E_SA"], e_sa_of(wfn), 8, "u23 C1: E_SA")  #TEST
-compare_values(ref["u23 FON"], wfn.array_variable("REKS FON").np, 6, "u23 C1: FON per geminal")  #TEST
+compare_values(ref["u23 FON"], wfn.array_variable("SA-REKS FON").np, 6, "u23 C1: FON per geminal")  #TEST
 compare_values(ref["u23 S"], roots(wfn), 5, "u23 C1: SI 2S=0 roots")  #TEST
 compare_values(ref["u23 Q"], q_roots, 5, "u23 C1: SI 2S=4 roots")  #TEST
 compare_values(high_spin_trace(wfn, 4, 5), q_roots.sum(), 9, "u23 C1: sum of 2S=4 roots = quintet trace")  #TEST
@@ -305,8 +305,8 @@ reks(4, 5, [2, 3], {"sa_reks_configs": ["OSS1", "OSS2", "OSS3"], "reks_diis_form
                     "si_reks_configs": [["PPS1", "OSS1", "OSS2", "OSS3", "OSS4"]]})
 e_sa, wfn = energy("hf", return_wfn=True)
 compare_values(ref["u23 relax E_SA"], e_sa, 8, "u23 SI-only geminal: E_SA")  #TEST
-compare_values(ref["u23 relax n"], wfn.array_variable("REKS FON K=0").np[:, :2], 6, "u23 SI-only geminal: n set")  #TEST
-compare_values(ref["u23 relax m"], wfn.array_variable("REKS M_FON K=0").np[:, :4], 6, "u23 SI-only geminal: m set")  #TEST
+compare_values(ref["u23 relax n"], wfn.array_variable("SSR FON").np[:, :2], 6, "u23 SI-only geminal: n set")  #TEST
+compare_values(ref["u23 relax m"], wfn.array_variable("SSR M FON").np[:, :4], 6, "u23 SI-only geminal: m set")  #TEST
 compare_values(ref["u23 relax S"], roots(wfn), 5, "u23 SI-only geminal: SI roots")  #TEST
 
 # reks46_u33, two D3h H3+ x3 at 3 A, geminals (a,d,f), (b,c,e) width 3, default SA pool,
@@ -317,7 +317,7 @@ reks(4, 6, [3, 3], {"reks_diis_formulation": "orbital", "si_reks_2spin": [0, 4],
 e_sa, wfn = energy("hf", return_wfn=True)
 q_roots = roots(wfn, "REKS SECTOR 1 SSR ENERGIES K=1")
 compare_values(ref["u33 E_SA"], e_sa, 8, "u33: E_SA")  #TEST
-compare_values(ref["u33 FON"], wfn.array_variable("REKS FON").np.ravel(), 6, "u33: FON")  #TEST
+compare_values(ref["u33 FON"], wfn.array_variable("SA-REKS FON").np.ravel(), 6, "u33: FON")  #TEST
 compare_values(ref["u33 S"], roots(wfn), 5, "u33: SI 2S=0 roots")  #TEST
 compare_values(ref["u33 Q"], q_roots, 5, "u33: SI 2S=4 roots")  #TEST
 compare_values(high_spin_trace(wfn, 4, 6), q_roots.sum(), 9, "u33: sum of 2S=4 roots = quintet trace")  #TEST

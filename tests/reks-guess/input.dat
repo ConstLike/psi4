@@ -125,9 +125,10 @@ compare_values(e_cold, e_proj, 8, "LiH READ REKS 6-31G into cc-pVDZ E_SA = SAD E
 h2_read = geometry("0 1\nH 0.0 0.0 0.0\nH 0.0 0.0 1.3\nsymmetry c1\nno_com\nno_reorient", name="h2_read")
 e_det, wfn = reks22_hf(h2_read, "6-31g", {"sa_reks_configs": [], "si_reks_configs": [],
                                           "sa_reks_extra": [[1, 0, 1, 0]], "sa_reks_weights": [1.0]})
-compare_integers(0, int(wfn.has_array_variable("REKS FON")), "extras-only REKS publishes no FON")  #TEST
+compare_integers(0, int(wfn.has_array_variable("SA-REKS FON")), "extras-only REKS publishes no FON")  #TEST
 wfn.to_file("h2_extras_only")
-e_cold, _ = reks22_hf(h2_read, "6-31g")
+e_cold, wfn = reks22_hf(h2_read, "6-31g")
+compare_integers(1, int(wfn.has_array_variable("SA-REKS FON")), "REKS(2,2) publishes its FON")  #TEST
 e_sa, _ = reks22_hf(h2_read, "6-31g", {"guess": "read"}, restart_file="h2_extras_only.npy")
 compare_values(e_cold, e_sa, 8, "READ extras-only REKS into REKS(2,2) E_SA = SAD E_SA")  #TEST
 

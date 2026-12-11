@@ -84,7 +84,7 @@ setup({"reks": [2, 2], "reks_use_trah": True, "reks_gvb_diis": False,
        "si_reks_configs": [[[0, 1]], [[0]]]})
 e, wfn = energy("bhhlyp", molecule=h2, return_wfn=True)
 compare_values(ref["h2_sa"], e, 8, "H2 (2,2) BHHLYP: SA energy")  #TEST
-compare_values(ref["h2_fon"], wfn.array_variable("REKS FON").np[0, 0], 6, "H2 (2,2) BHHLYP: FON")  #TEST
+compare_values(ref["h2_fon"], wfn.array_variable("SA-REKS FON").np[0, 0], 6, "H2 (2,2) BHHLYP: FON")  #TEST
 compare_values(ref["h2_ssr"], wfn.array_variable("SSR ENERGIES K=0").np.ravel(), 8, "H2 (2,2) BHHLYP: singlet SI energies")  #TEST
 compare_values(ref["h2_t1"], wfn.array_variable("REKS SECTOR 1 SSR ENERGIES K=1").np.ravel()[0], 8, "H2 (2,2) BHHLYP: triplet SI energy T1")  #TEST
 compare_values(2.0, wfn.variable("SSR CASSETTE 2S K=1"), 12, "H2 (2,2) BHHLYP: cassette 1 is a triplet")  #TEST
@@ -94,5 +94,5 @@ for method in ("hf", "bhhlyp"):
     setup({"reks": [4, 4], "reks_m_fon": 1.99999999})
     e, wfn = energy(method, molecule=h4, return_wfn=True)
     compare_values(ref[f"h4_{method}_sa"], e, 8, f"H4 (4,4) {method.upper()}: SA energy")  #TEST
-    compare_values(ref[f"h4_{method}_fon"], wfn.array_variable("REKS FON").np.ravel(), 6, f"H4 (4,4) {method.upper()}: FONs")  #TEST
+    compare_values(ref[f"h4_{method}_fon"], wfn.array_variable("SA-REKS FON").np.ravel(), 6, f"H4 (4,4) {method.upper()}: FONs")  #TEST
     compare_values(ref[f"h4_{method}_ssr"], wfn.array_variable("SSR ENERGIES K=0").np.ravel()[:4], 8, f"H4 (4,4) {method.upper()}: lowest four SI energies")  #TEST

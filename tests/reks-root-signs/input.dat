@@ -1,4 +1,4 @@
-#! REKS root sign pattern of a wide geminal chosen variationally inside the FON step: H4 rhombus a = 2.0 A, 90 deg, cc-pVDZ, HF, from RHF orbitals. Hole geminal h3 (reks43_uh3) and electron geminal u4 (reks24_u4), GVB-DIIS and TRAH: E_SA, FONs, the chosen pattern ("REKS ROOT SIGNS", default (--+) / (+---) loses), anchor slot +1, the pattern re-chosen from converged orbitals on restart, SI-relaxed patterns, SI roots, h3 SI gradients S0/S1 (delta 0.4) and NAC S0/S1 (delta 1e12) against FD-confirmed references (the FD checks are kept commented), PPS-only sqrt limit: pattern = signs of the lowest eigenvector of the closed-shell hole block.
+#! REKS root sign pattern of a wide geminal chosen variationally inside the FON step: H4 rhombus a = 2.0 A, 90 deg, cc-pVDZ, HF, from RHF orbitals. Hole geminal h3 (reks43_uh3) and electron geminal u4 (reks24_u4), GVB-DIIS and TRAH: E_SA, FONs, the chosen pattern ("SA-REKS FON ROOT SIGNS", default (--+) / (+---) loses), anchor slot +1, the pattern re-chosen from converged orbitals on restart, SI-relaxed patterns, SI roots, h3 SI gradients S0/S1 (delta 0.4) and NAC S0/S1 (delta 1e12) against FD-confirmed references (the FD checks are kept commented), PPS-only sqrt limit: pattern = signs of the lowest eigenvector of the closed-shell hole block.
 
 import numpy as np
 
@@ -50,7 +50,7 @@ def arr(wfn, name):
     return np.asarray(wfn.array_variable(name).np)
 
 
-def signs(wfn, name="REKS ROOT SIGNS"):
+def signs(wfn, name="SA-REKS FON ROOT SIGNS"):
     return arr(wfn, name).ravel()
 
 
@@ -94,10 +94,9 @@ _, wfn = run({**uh3, **gvb, **si, **grad}, "h4_rhf.npy", gradient)
 wfn.to_file("h4_uh3")
 s = signs(wfn)
 compare_values(ref["uh3 E_SA"], wfn.variable("SCF TOTAL ENERGY"), 9, "h3 GVB-DIIS: E_SA")  #TEST
-compare_values(ref["uh3 h"], arr(wfn, "REKS FON").ravel(), 7, "h3 GVB-DIIS: hole FONs h_a, h_b")  #TEST
+compare_values(ref["uh3 h"], arr(wfn, "SA-REKS FON").ravel(), 7, "h3 GVB-DIIS: hole FONs h_a, h_b")  #TEST
 compare_values([1.0, -1.0, 1.0], s, 12, "h3 GVB-DIIS: root signs (+-+)")  #TEST
-for k in (0, 1):
-    compare_values(s, signs(wfn, f"REKS ROOT SIGNS K={k}"), 12, f"h3 GVB-DIIS: SI-relaxed root signs K={k} = SCF")  #TEST
+compare_values(s, signs(wfn, "SSR FON ROOT SIGNS (IN SPIN SECTOR 0)"), 12, "h3 GVB-DIIS: SI-relaxed root signs = SCF")  #TEST
 compare_values(ref["uh3 S PPS1+OSS"], arr(wfn, "SSR ENERGIES K=0").ravel(), 6, "h3 GVB-DIIS: SI 2S=0 roots, PPS1 + OSS")  #TEST
 compare_values(ref["uh3 S full"], arr(wfn, "SSR ENERGIES K=1").ravel(), 6, "h3 GVB-DIIS: SI 2S=0 roots, full pool")  #TEST
 # FD-confirmed (5-point FD along v, h = 2.5e-4 bohr, hot guess from h4_uh3 at every displaced point, pattern (+-+)
@@ -152,12 +151,12 @@ w, V = np.linalg.eigh(H)
 c = V[:, 0] * np.sign(V[2, 0])
 compare_values(w[0], e_pps, 9, "h3 PPS1, sqrt limit: E_SA = lowest root of the closed-shell hole block")  #TEST
 compare_values(np.sign(c), signs(wfn), 12, "h3 PPS1, sqrt limit: root signs = signs of the lowest eigenvector")  #TEST
-compare_values(2 * c[:2] ** 2, arr(wfn, "REKS FON").ravel(), 7, "h3 PPS1, sqrt limit: h_a, h_b = 2 c^2")  #TEST
+compare_values(2 * c[:2] ** 2, arr(wfn, "SA-REKS FON").ravel(), 7, "h3 PPS1, sqrt limit: h_a, h_b = 2 c^2")  #TEST
 
 # u4, GVB-DIIS: (+-+-) replaces the default (+---); slot 3 sits on its bound (n_d = 2 - sum = 5e-8), where both
 # signs give E_SA within 1e-8, so its sign and E_SA beyond 7 digits are not asserted.
 _, wfn = run({**u4, **gvb, **si}, "h4_rhf.npy")
-n = arr(wfn, "REKS FON").ravel()
+n = arr(wfn, "SA-REKS FON").ravel()
 s = signs(wfn)
 compare_values(ref["u4 E_SA"], wfn.variable("SCF TOTAL ENERGY"), 7, "u4 GVB-DIIS: E_SA")  #TEST
 compare_values(ref["u4 n"], n, 6, "u4 GVB-DIIS: FONs n_a, n_b, n_c")  #TEST

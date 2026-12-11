@@ -1013,43 +1013,14 @@ void REKS::finalize() {
     for (const auto& pr : sa_cassette_.lagrangian_pairs())
         reel_.lagrangians.push_back(F_gen->get(active_mo_indices_[pr.orb_from], active_mo_indices_[pr.orb_to]));
 
-    // Persists each active FON generation + active-space metadata, and the sector
-    // count as "REKS N SECTORS": sector 0 keeps unqualified names (byte-stable
-    // single-sector output), s > 0 prefixes "SECTOR s ".
-    set_scalar_variable("REKS N SECTORS", static_cast<double>(sa_cassette_.n_sectors()));
-    for (int s = 0; s < sa_cassette_.n_sectors(); ++s) {
-        const reks::studio::FonFamilies& fam = sa_cassette_.fon_families(s);
-        for (int gen = 0; gen < sa_cassette_.n_generations(); ++gen) {
-            const std::vector<int> act = fam.column_order(gen, sa_cassette_.geminals_active(s, gen));
-            const int n = static_cast<int>(act.size());
-            if (n == 0) continue;
-            const std::string base =
-                sector_psivar_name(s, reks::studio::fon_array_name(gen));
-            const std::string sign_name =
-                sector_psivar_name(s, reks::studio::root_sign_array_name(gen));
-            // One column per SA FON cell, ascending slot then family root. Rows sized to
-            // the widest geminal: the width-1 free occupations n[0..w-2] per cell
-            // (dependent n[w-1] = 2 - sum), meta [scheme, orb_0..orb_{w-1}, family root];
-            // unused cells pad -1. Root signs s[0..w-1] per cell; unused cells pad 0.
-            int max_free = 1, max_orb = 2;
-            for (int k = 0; k < n; ++k) {
-                const int w = fam.width(gen, act[k]);
-                max_free = std::max(max_free, w - 1);
-                max_orb  = std::max(max_orb, w);
-            }
-            auto fon_mat  = std::make_shared<Matrix>(base, max_free, n);
-            auto fon_meta = std::make_shared<Matrix>(base + " META", 2 + max_orb, n);
-            auto sign_mat = std::make_shared<Matrix>(sign_name, max_orb, n);
-            reks::report::fill_fon_columns(sa_cassette_, fam, reel_.fon_state[s].layers[gen], gen, act, *fon_mat,
-                                           *fon_meta, *sign_mat);
-            set_array_variable(base, fon_mat);
-            set_array_variable(base + " META", fon_meta);
-            set_array_variable(sign_name, sign_mat);
-        }
-    }
-    set_scalar_variable("REKS N ACTIVE ELECTRONS",
+    // SA-REKS FONs per run spin sector and generation, active-space metadata.
+    set_scalar_variable("REKS SPIN SECTORS", static_cast<double>(sa_cassette_.n_sectors()));
+    for (int s = 0; s < sa_cassette_.n_sectors(); ++s)
+        reks::properties::register_sa_fon_wfn_variables(*this, sa_cassette_, reel_.fon_state[s], s,
+                                                        spin2_of_sector(s));
+    set_scalar_variable("REKS ACTIVE ELECTRONS",
                         static_cast<double>(sa_cassette_.n_electrons()));
-    set_scalar_variable("REKS N ACTIVE ORBITALS",
+    set_scalar_variable("REKS ACTIVE ORBITALS",
                         static_cast<double>(sa_cassette_.n_active_orbitals()));
     set_scalar_variable("REKS G",
                         static_cast<double>(sa_cassette_.n_orbitals_per_geminal()));
@@ -1059,12 +1030,12 @@ void REKS::finalize() {
         set_scalar_variable("REKS W_PPS", sa_cassette_.w_configs[k_pps]);
     if (!sa_cassette_.K_weights.empty()) {
         const auto& saw = sa_cassette_.K_weights;
-        auto saw_mat = std::make_shared<Matrix>("REKS SA_WEIGHTS", 1,
+        auto saw_mat = std::make_shared<Matrix>("SA-REKS WEIGHTS", 1,
                                                 static_cast<int>(saw.size()));
         for (size_t i = 0; i < saw.size(); ++i) {
             saw_mat->set(0, static_cast<int>(i), saw[i]);
         }
-        set_array_variable("REKS SA_WEIGHTS", saw_mat);
+        set_array_variable("SA-REKS WEIGHTS", saw_mat);
     }
     if (reports(4)) {
         outfile->Printf("  REKS SAVE: persisted FON vectors and active-space metadata (");
@@ -1153,6 +1124,8 @@ void REKS::finalize() {
         si_velocity_moments_.assign(si_cassettes_.size(), VelocityMoments{});
         std::vector<StateSummaryRow> state_summary;
         std::vector<std::vector<std::pair<int, int>>> summary_twins(si_cassettes_.size());
+        // SI-relaxed FONs are set once per run sector, at its first cassette.
+        std::vector<char> si_fon_published(sa_cassette_.n_sectors(), 0);
         // Cassettes in typed order.
         for (const int ic : si_print_order_) {
             const size_t i = static_cast<size_t>(ic);
@@ -1313,6 +1286,10 @@ void REKS::finalize() {
             const bool alias = i == 0;
             rp::register_si_wfn_variables(*this, pctx, si_cassette_pos, s, sir, heff_of(i), props, alias,
                                           rho_diab);
+            if (!si_fon_published[s]) {
+                rp::register_si_fon_wfn_variables(*this, sa_cassette_, reel_.fon_state[s], s, spin2_of_sector(s));
+                si_fon_published[s] = true;
+            }
             if (tasks.wants(an::kDensities))
                 rp::register_density_wfn_variables(*this, si_cassette_pos, s, rho_adiab, q_adiab,
                                                    sir.n_prop, sir.n_store,
@@ -2244,8 +2221,7 @@ void REKS::reks_common_init() {
         reks::report::input_error("SI_REKS_FON_BOUND_MARGIN must lie in [0, 1).", false);
     const double fon_floor_max = 2.0 - fon_bound_margin;
     for (int gen = 0; gen < reks::studio::kMaxGen; ++gen) {
-        char up = static_cast<char>(reks::studio::generation_letter(gen) - 'a' + 'A');
-        std::string opt = std::string("REKS_") + up + "_FON";
+        std::string opt = std::string("REKS_") + reks::studio::generation_upper_letter(gen) + "_FON";
         double floor = options_.get_double(opt);
         if (floor > fon_floor_max) {
             if (reports(2))
@@ -2902,7 +2878,7 @@ bool REKS::si_response_requested() const {
 
 bool REKS::si_grad_catalog_available() const {
     return reks::studio::grad::grad_catalog_available(catalog_.n_electrons(), catalog_.n_active_orbitals(),
-                                                      catalog_.sector_entry(run_to_blob_[sa_sector()]).spin2,
+                                                      spin2_of_sector(sa_sector()),
                                                       reks_units_, si_dress_);
 }
 
@@ -6845,7 +6821,7 @@ reks::ekt::EktState REKS::publish_ekt(const SharedMatrix& W_mo, const SharedMatr
     reks::ekt::EktState st;
     st.label = state_label;
     st.res = reks::ekt::solve(W_mo, D_mo, n_occ, options_.get_double("REKS_EKT_OCC_TOL"));
-    st.spin_averaged = catalog_.sector_entry(run_to_blob_[sector]).spin2 != 0;
+    st.spin_averaged = spin2_of_sector(sector) != 0;
     const reks::ekt::EktResult& res = st.res;
 
     auto row = [&](const std::string& what, const std::vector<double>& v) {
@@ -6879,7 +6855,7 @@ void REKS::publish_ensemble_ekt() {
     // D = 2 f^SA, the FON density of the ensemble.
     const std::vector<double> f_sa = reks::response::sa_active_occupations(
         sa_cassette_, reel_, active_mo_indices_, Ncore_, nmo);
-    auto D = std::make_shared<Matrix>("REKS FON density", nmo, nmo);
+    auto D = std::make_shared<Matrix>("SA-REKS FON density", nmo, nmo);
     for (int p = 0; p < nmo; ++p) D->set(0, p, p, 2.0 * f_sa[p]);
 
     if (reports(2))

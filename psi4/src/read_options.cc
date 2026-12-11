@@ -2176,7 +2176,7 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
         options.add("SA_REKS_EXTRA", new ArrayType());
         /*- Alias for SA_REKS_EXTRA. Specify only one of the two. -*/
         options.add("REKS_SA_EXTRA", new ArrayType());
-        /*- Interpolation parameter delta of the REKS FON interpolant
+        /*- Interpolation parameter delta of the FON interpolant
             f(x) = x^(1 - (x+delta)/(2(1+delta))), x = n_p*n_q in [0,1], bridging the closed-shell
             and open-shell limits of each geminal; must be >= 0. Default 0.4. -*/
         options.add_double("REKS_FON_INTERP_DELTA", 0.4);

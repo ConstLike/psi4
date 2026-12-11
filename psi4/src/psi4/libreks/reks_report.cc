@@ -37,6 +37,7 @@
 #include "psi4/libfock/jk.h"
 #include "psi4/libmints/matrix.h"
 #include "psi4/libmints/vector.h"
+#include "psi4/libmints/wavefunction.h"
 #include "psi4/psi4-dec.h"
 #include "psi4/physconst.h"
 #include "psi4/libpsi4util/PsiOutStream.h"
@@ -1907,6 +1908,21 @@ void print_si_matrix(const studio::Cassette&   cassette,
 }
 
 }  // namespace
+
+std::string psivar_qualifier(PsivarBlock block, int index) {
+    const char* kind = block == PsivarBlock::Cassette ? "CASSETTE" : "SPIN SECTOR";
+    return std::string(" (IN ") + kind + " " + std::to_string(index) + ")";
+}
+
+std::string fon_psivar_name(const std::string& label, int gen, int spin2) {
+    return label + " " + studio::fon_array_name(gen) + psivar_qualifier(PsivarBlock::SpinSector, spin2);
+}
+
+void set_qualified_array(Wavefunction& wfn, const std::function<std::string(const std::string&)>& name,
+                         const std::string& q, bool alias, SharedMatrix M) {
+    wfn.set_array_variable(name(q), M);
+    if (alias) wfn.set_array_variable(name(std::string()), M);
+}
 
 std::string sector_psivar_name(int s, const std::string& name) {
     if (s == 0) return name;

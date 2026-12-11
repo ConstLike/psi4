@@ -1467,16 +1467,11 @@ char generation_letter(int gen) {
     return letters[gen];
 }
 
-std::string fon_array_name(int gen) {
-    if (gen == 0) return "REKS FON";
-    const char up = static_cast<char>(generation_letter(gen) - 'a' + 'A');
-    return std::string("REKS ") + up + "_FON";
-}
+char generation_upper_letter(int gen) { return static_cast<char>(generation_letter(gen) - 'a' + 'A'); }
 
-// fon_array_name with the trailing "FON" replaced by "ROOT SIGNS".
-std::string root_sign_array_name(int gen) {
-    std::string name = fon_array_name(gen);
-    return name.replace(name.size() - 3, 3, "ROOT SIGNS");
+std::string fon_array_name(int gen) {
+    if (gen == 0) return "FON";
+    return std::string(1, generation_upper_letter(gen)) + " FON";
 }
 
 std::string fon_channel_name(int gen, int run_sector, int scheme, bool hole) {

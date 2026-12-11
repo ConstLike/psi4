@@ -87,7 +87,7 @@ for regime in ("closed", "opening", "open"):
         e_sa, wfn = reks(regime, solver)
         tag = f"{regime} {solver}"
         compare_values(e_ref, e_sa, 8, f"{tag}: E_SA")  #TEST
-        compare_values(fon_ref, wfn.array_variable("REKS FON").np[0, 0], 6, f"{tag}: n_a")  #TEST
+        compare_values(fon_ref, wfn.array_variable("SA-REKS FON").np[0, 0], 6, f"{tag}: n_a")  #TEST
         compare_values(ssr_ref, wfn.array_variable("SSR ENERGIES").np.ravel(), 6, f"{tag}: SSR energies")  #TEST
         niter = int(variable("SCF ITERATIONS"))
         compare_values(True, niter <= 25, f"{tag}: iterations")  #TEST
@@ -99,7 +99,7 @@ margin = 1e-4
 e_bound = {}
 for solver in ("GVB-DIIS ORB", "TRAH"):
     e_bound[solver], wfn = reks("closed", solver, extra={"reks_fon_micro_bound_margin": margin})
-    compare_values(2.0 - margin, wfn.array_variable("REKS FON").np[0, 0], 10,  #TEST
+    compare_values(2.0 - margin, wfn.array_variable("SA-REKS FON").np[0, 0], 10,  #TEST
                    f"closed {solver}, margin 1e-4: n_a on the bound")  #TEST
     clean()
 compare_values(e_bound["GVB-DIIS ORB"], e_bound["TRAH"], 9, "closed, margin 1e-4: E_SA TRAH = GVB-DIIS")  #TEST

@@ -91,7 +91,7 @@ for k, key in enumerate(ref):
 # dH does not enter the SA target; 2S = 4 has no Q coupling (W = 0).
 compare_integers(1, int(on.variable("SCF TOTAL ENERGY") == off.variable("SCF TOTAL ENERGY")),  #TEST
                  "E_SA: dH on == off bit-equal")  #TEST
-compare_integers(1, int(np.array_equal(arr(on, "REKS FON"), arr(off, "REKS FON"))),  #TEST
+compare_integers(1, int(np.array_equal(arr(on, "SA-REKS FON"), arr(off, "SA-REKS FON"))),  #TEST
                  "SA FONs: dH on == off bit-equal")  #TEST
 compare_values(E_off[2], E_on[2], 1.0e-12, "2S=4: dH on == off")  #TEST
 for k in (0, 1):

@@ -39,7 +39,6 @@ import numpy as np
 from psi4 import core
 
 from ...p4util.exceptions import ValidationError
-from ...p4util.python_helpers import _reks_sector_psivar
 from .subclass_methods import _RHF_diis
 
 # REKS inherits from HF (not RHF); its orbital gradient is REKS::compute_orbital_gradient (C++).
@@ -395,63 +394,30 @@ def read_guess(scf_wfn, old_wfn, read_filename, scf_molecule):
     scf_wfn.guess_Ca(pCa)
     scf_wfn.guess_Cb(pCb)
 
-    # REKS -> REKS hot restart: transport FON / m-FON / epsilon.
+    # REKS -> REKS hot restart: transport the FON of every generation and spin sector, matched by 2S
+    # (2S <= M); guess_fon / guess_fon_upper return False for a 2S this run does not hold.
     if old_is_reks:
-        try:
-            old_fon_mat = old_wfn.array_variable("REKS FON")
-        except Exception:
-            old_fon_mat = None
-        if old_fon_mat is not None:
-            try:
-                old_n_e = int(round(old_wfn.scalar_variable("REKS N ACTIVE ELECTRONS")))
-                old_n_o = int(round(old_wfn.scalar_variable("REKS N ACTIVE ORBITALS")))
-                new_reks_spec = core.get_option("SCF", "REKS")
-                new_n_e = int(round(new_reks_spec[0]))
-                new_n_o = int(round(new_reks_spec[1]))
-                if (old_n_e, old_n_o) == (new_n_e, new_n_o):
-                    # FON transport is sector-major. Without a "REKS N SECTORS"
-                    # scalar there is one sector 0 (unqualified names); sector
-                    # s > 0 uses "REKS SECTOR s <tail>" names.
-                    try:
-                        n_sectors = int(round(old_wfn.scalar_variable("REKS N SECTORS")))
-                    except Exception:
-                        n_sectors = 1
-                    if n_sectors < 1:
-                        n_sectors = 1
-
-                    for s in range(n_sectors):
-                        sec_tag = "" if s == 0 else f"sector {s} "
-                        try:
-                            sec_fon = old_wfn.array_variable(_reks_sector_psivar(s, "REKS FON"))
-                        except Exception:
-                            sec_fon = None
-                        if sec_fon is not None:
-                            scf_wfn.guess_fon(sec_fon, s)
-                            if _reports(4):
-                                fon_flat = sec_fon.to_array().flatten().tolist()
-                                core.print_out(
-                                    f"  REKS READ: transporting {sec_tag}FON {fon_flat} "
-                                    f"from saved wavefunction\n")
-                        # Higher FON generations (m, u, v, w), restored if present.
-                        for gen, name in ((1, "REKS M_FON"), (2, "REKS U_FON"),
-                                          (3, "REKS V_FON"), (4, "REKS W_FON")):
-                            try:
-                                upper_mat = old_wfn.array_variable(_reks_sector_psivar(s, name))
-                            except Exception:
-                                upper_mat = None
-                            if upper_mat is not None:
-                                scf_wfn.guess_fon_upper(gen, upper_mat, s)
-                                if _reports(4):
-                                    upper_flat = upper_mat.to_array().flatten().tolist()
-                                    core.print_out(
-                                        f"  REKS READ: transporting {sec_tag}{name} {upper_flat} "
-                                        f"from saved wavefunction\n")
-                else:
-                    _report(f"  REKS READ: active space mismatch "
-                            f"({old_n_e},{old_n_o}) -> ({new_n_e},{new_n_o}); "
-                            f"FON not restored, falling back to default\n")
-            except Exception as _fon_err:
-                _report(f"  REKS READ: FON metadata missing ({_fon_err}); falling back to default\n")
+        new_n_e, new_n_o = (int(round(x)) for x in core.get_option("SCF", "REKS"))
+        saved = [(gen, two_s, core.REKS.sa_fon_psivar_name(gen, two_s))
+                 for two_s in range(new_n_o + 1) for gen in range(core.REKS.max_fon_generations())]
+        saved = [(gen, two_s, name) for gen, two_s, name in saved if old_wfn.has_array_variable(name)]
+        if saved:
+            old_n_e = int(round(old_wfn.scalar_variable("REKS ACTIVE ELECTRONS")))
+            old_n_o = int(round(old_wfn.scalar_variable("REKS ACTIVE ORBITALS")))
+            if (old_n_e, old_n_o) == (new_n_e, new_n_o):
+                for gen, two_s, name in saved:
+                    fon = old_wfn.array_variable(name)
+                    if gen == 0:
+                        taken = scf_wfn.guess_fon(fon, two_s)
+                    else:
+                        taken = scf_wfn.guess_fon_upper(gen, fon, two_s)
+                    if taken and _reports(4):
+                        core.print_out(f"  REKS READ: transporting {name} {fon.to_array().flatten().tolist()} "
+                                       "from saved wavefunction\n")
+            else:
+                _report(f"  REKS READ: active space mismatch "
+                        f"({old_n_e},{old_n_o}) -> ({new_n_e},{new_n_o}); "
+                        f"FON not restored, falling back to default\n")
         else:
             _report(
                 "  REKS READ: saved wavefunction has no FON slot; "
@@ -483,9 +449,9 @@ def _transport_env_state(scf_wfn, old_wfn, Ca_guess, swaps):
     vec = arrays[_ENV_STATE_ARRAYS[1]]
     meta = arrays[_ENV_STATE_ARRAYS[2]]
     act = list(scf_wfn.get_active_mo_indices())
-    n_e = int(round(old_wfn.scalar_variable("REKS N ACTIVE ELECTRONS")))
+    n_e = int(round(old_wfn.scalar_variable("REKS ACTIVE ELECTRONS")))
     old_ncore = (old_wfn.nalpha() + old_wfn.nbeta() - n_e) // 2
-    old_act = list(range(old_ncore, old_ncore + int(round(old_wfn.scalar_variable("REKS N ACTIVE ORBITALS")))))
+    old_act = list(range(old_ncore, old_ncore + int(round(old_wfn.scalar_variable("REKS ACTIVE ORBITALS")))))
     if len(old_act) != len(act) or G.shape != (len(act), len(act)):
         _report("  REKS READ: SI-state polarizer not transported (another active space)\n")
         return

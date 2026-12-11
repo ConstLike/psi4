@@ -272,7 +272,7 @@ compare_values(stencil(e_F) / F_FF, float(mu_T @ U_FF), 1.0e-6, "T_PPS1 relaxed 
 
 # (4,4) SA over two pairing schemes
 e_sa, wfn = reks("h4", X_H4, {"sa_reks_configs": ["PPS1", "OSS1", "OSS2", "PPS2", "OSS3", "OSS4"], "reks_report_level": 3})
-compare_values([0.0, 0.0, 1.0, 1.0], arr(wfn, "REKS FON META")[0], 1.0e-12, "SA pool: geminals of schemes 0 and 1")  #TEST
+compare_values([0.0, 0.0, 1.0, 1.0], arr(wfn, "SA-REKS FON GEMINALS")[0], 1.0e-12, "SA pool: geminals of schemes 0 and 1")  #TEST
 vals["h4 E_SA 2 schemes"] = e_sa
 
 # (6,6) H6: SI energies 2S = 2, 4, 6; 2S = 6 gradient vs FD

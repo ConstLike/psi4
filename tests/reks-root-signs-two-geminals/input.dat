@@ -50,8 +50,8 @@ for deg in (90.0, 85.0):
     m = mol(rhombus(deg, 0.0))
     run(m, {"reference": "rhf"}, "rhombus_89.9_rhf.npy" if deg == 90.0 else None)[1].to_file(f"rhombus_{deg:.0f}_rhf")
     e, wfn = run(m, {**gvb, "reks": [4, 3], "reks_geminal_widths": ["h3"], **pps_sqrt}, f"rhombus_{deg:.0f}_rhf.npy")
-    single[deg] = (e, wfn.Ca().clone().np, arr(wfn, "REKS FON").ravel())
-    compare_values([1.0, -1.0, 1.0], arr(wfn, "REKS ROOT SIGNS").ravel(), 12, f"{deg:.0f} deg rhombus: root signs (+-+)")  #TEST
+    single[deg] = (e, wfn.Ca().clone().np, arr(wfn, "SA-REKS FON").ravel())
+    compare_values([1.0, -1.0, 1.0], arr(wfn, "SA-REKS FON ROOT SIGNS").ravel(), 12, f"{deg:.0f} deg rhombus: root signs (+-+)")  #TEST
 
 # Dimer seed: the catalog interleaves the two geminals over the window (geminal 0 on window orbitals 1, 3, 5,
 # geminal 1 on 0, 2, 4); fragment A (90 deg, atoms 0-3) goes to geminal 0, fragment B to geminal 1.
@@ -69,18 +69,18 @@ wfn.to_file("dimer_seed")
 
 reks86 = {**gvb, "reks": [8, 6], "reks_geminal_widths": ["h3", "h3"]}
 e, wfn = run(dimer, {**reks86, **pps_sqrt}, "dimer_seed.npy")
-compare_values([[0.0, 1.0, 3.0, 5.0, 0.0], [0.0, 0.0, 2.0, 4.0, 0.0]], arr(wfn, "REKS FON META").T, 12,  #TEST
+compare_values([[0.0, 1.0, 3.0, 5.0, 0.0], [0.0, 0.0, 2.0, 4.0, 0.0]], arr(wfn, "SA-REKS FON GEMINALS").T, 12,  #TEST
                "dimer: geminal 0 on window orbitals 1, 3, 5, geminal 1 on 0, 2, 4, family root PPS1")  #TEST
 compare_values(single[90.0][0] + single[85.0][0], e, 7, "dimer PPS1, sqrt limit: E_SA = sum of the rhombi")  #TEST
-compare_values(np.ones((2, 1)) * [1.0, -1.0, 1.0], arr(wfn, "REKS ROOT SIGNS").T, 12,  #TEST
+compare_values(np.ones((2, 1)) * [1.0, -1.0, 1.0], arr(wfn, "SA-REKS FON ROOT SIGNS").T, 12,  #TEST
                "dimer PPS1, sqrt limit: root signs (+-+) of both geminals")  #TEST
-compare_values(np.concatenate([single[90.0][2], single[85.0][2]]), arr(wfn, "REKS FON").T.ravel(), 6,  #TEST
+compare_values(np.concatenate([single[90.0][2], single[85.0][2]]), arr(wfn, "SA-REKS FON").T.ravel(), 6,  #TEST
                "dimer PPS1, sqrt limit: FONs = those of the rhombi")  #TEST
 
 # Default SA pool (PPS1 + OSS of each geminal over the other's m FONs), delta 0.4.
 e, wfn = run(dimer, reks86, "dimer_seed.npy")
 compare_values(ref["SA E_SA"], e, 9, "dimer SA: E_SA")  #TEST
-compare_values(ref["SA h"], arr(wfn, "REKS FON").T.ravel(), 7, "dimer SA: generation 0 FONs")  #TEST
-compare_values(ref["SA m"], arr(wfn, "REKS M_FON").T.ravel(), 7, "dimer SA: generation 1 FONs")  #TEST
-for name, n_cells in (("REKS ROOT SIGNS", 2), ("REKS M_ROOT SIGNS", 6)):
+compare_values(ref["SA h"], arr(wfn, "SA-REKS FON").T.ravel(), 7, "dimer SA: generation 0 FONs")  #TEST
+compare_values(ref["SA m"], arr(wfn, "SA-REKS M FON").T.ravel(), 7, "dimer SA: generation 1 FONs")  #TEST
+for name, n_cells in (("SA-REKS FON ROOT SIGNS", 2), ("SA-REKS M FON ROOT SIGNS", 6)):
     compare_values(np.ones((n_cells, 1)) * [1.0, -1.0, 1.0], arr(wfn, name).T, 12, f"dimer SA: {name} (+-+)")  #TEST

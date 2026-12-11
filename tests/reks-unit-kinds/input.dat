@@ -241,9 +241,9 @@ energy("hf", molecule=h3, return_wfn=True)[1].to_file("h3_rohf")
 
 e_sa, wfn = run(h3, reks34w, "h3_rohf.npy")
 compare_values(ref["h3w E_SA"], e_sa, 9, "reks34_u2d2: E_SA")  #TEST
-compare_values(ref["h3w n"], arr(wfn, "REKS FON")[0], 9, "reks34_u2d2: geminal FON")  #TEST
+compare_values(ref["h3w n"], arr(wfn, "SA-REKS FON")[0], 9, "reks34_u2d2: geminal FON")  #TEST
 
 e_sa, wfn = run(h5, reks54w, "h5_rohf.npy")
 compare_values(ref["h5w E_SA"], e_sa, 9, "reks54_u2hd2: E_SA")  #TEST
-compare_values(ref["h5w n"], arr(wfn, "REKS FON")[0], 9, "reks54_u2hd2: geminal FON")  #TEST
+compare_values(ref["h5w n"], arr(wfn, "SA-REKS FON")[0], 9, "reks54_u2hd2: geminal FON")  #TEST
 compare_values(ref["h5w Qa"], arr(wfn, "REKS SECTOR 1 SSR ENERGIES K=1"), 8, "reks54_u2hd2: SI 2S=3 roots")  #TEST

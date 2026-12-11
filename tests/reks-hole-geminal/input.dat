@@ -117,7 +117,7 @@ for func in ("hf", "bhhlyp"):
     _, wfn = run(func, {**hole, **si, **grad}, "beh2s_rhf.npy", gradient)
     wfn.to_file(f"beh2s_{func}")
     tag = f"{func}:"
-    h = arr(wfn, "REKS FON").ravel()
+    h = arr(wfn, "SA-REKS FON").ravel()
     h = np.append(h, 2.0 - h.sum())
     nc = (wfn.nalpha() + wfn.nbeta() - 4) // 2
     n = 2.0 * wfn.occupation_a().np[nc:nc + 3]

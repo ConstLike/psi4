@@ -103,7 +103,7 @@ compare_arrays(np.asarray(D01_REF[1]), sign * D01[1], 1.0e-8, "d01: environment 
 # X + s h e_i, s in (-2, -1, -1/2, 1/2, 1, 2), every run from the converged reference (one hot seed),
 # D(h) = [E(-2h) - 8 E(-h) + 8 E(h) - E(2h)] / 12h, Richardson FD = (16 D(h/2) - D(h)) / 15; h 5e-3 bohr on the
 # atoms, 1e-2 bohr on the sites. Coupling: d01(h) = [<S0(-h)|S1(+h)> - <S1(-h)|S0(+h)>] / 4h over the determinant
-# expansions of PPS1, OSS1, OSS2 at each point's FONs (signed FON atoms s_p sqrt(n_p), s = REKS ROOT SIGNS K=0),
+# expansions of PPS1, OSS1, OSS2 at each point's FONs (signed FON atoms s_p sqrt(n_p), s = SSR FON ROOT SIGNS),
 # state signs aligned to the reference by <S_I(ref)|S_I(point)> > 0, Richardson (4 d(h/2) - d(h)) / 3; the
 # expansions come from the ssr2 catalog generator.
 #

@@ -748,7 +748,7 @@ def test_reks_response_sites_fon_bound(fon, tmp_path):
     on_sites = [np.sum(_array(wfn, f"SSR ROOT {n} SITE GRADIENT RESPONSE SITES CASSETTE 0") * _h4_w) for n in range(3)]
 
     # References: analytic values, confirmed by the commented check below.
-    assert compare_values(ref_fon, _array(w_seed, "REKS FON").ravel()[0], 1.0e-8, "SA FON of the outer pair")
+    assert compare_values(ref_fon, _array(w_seed, "SA-REKS FON").ravel()[0], 1.0e-8, "SA FON of the outer pair")
     assert compare_values(ref_atoms, on_atoms, 1.0e-8, "g.v on the atoms: S0, S1, S2")
     assert compare_values(ref_sites, on_sites, 1.0e-8, "g.w on the sites: S0, S1, S2")
 
@@ -795,7 +795,7 @@ def test_reks_response_sites_nac_44(tmp_path):
     #     # OSS2 = A[Phi_0(a,d) Phi_1(b,c)] at the FONs m; Phi_0(x,y) = sqrt(n_x/2) x xbar - sqrt(n_y/2) y ybar,
     #     # Phi_1(x,y) = (x ybar + y xbar) / sqrt(2).
     #     ncore = (w.nalpha() + w.nbeta() - 4) // 2
-    #     n, m = _array(w, "REKS FON").ravel(), _array(w, "REKS M_FON").ravel()
+    #     n, m = _array(w, "SA-REKS FON").ravel(), _array(w, "SA-REKS M FON").ravel()
     #     head = [(i, s) for i in range(ncore) for s in (0, 1)]
     #     a, b, c, d = (ncore + i for i in range(4))
     #     closed = lambda x, y, n_x: [(np.sqrt(n_x / 2), [(x, 0), (x, 1)]), (-np.sqrt((2.0 - n_x) / 2), [(y, 0), (y, 1)])]

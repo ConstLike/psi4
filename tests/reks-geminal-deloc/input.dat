@@ -33,17 +33,18 @@ def reks(method, basis, mol, extra=None, restart=None):
                  "si_reks_configs": [[["full"]], [["full"]]], "si_reks_2spin": [0, 2], **(extra or {})})
     kwargs = {"restart_file": restart} if restart else {}
     _, wfn = energy(method, molecule=mol, return_wfn=True, **kwargs)
-    return wfn.get_energies("REKS SA"), wfn.array_variable("REKS FON").np.ravel()[0], wfn
+    return wfn.get_energies("REKS SA"), wfn.array_variable("SA-REKS FON").np.ravel()[0], wfn
 
 
 def localized_seed(wfn, name):
-    # 45 deg rotation of the active pair; saved FON n = 2.
+    # 45 deg rotation of the active pair; saved FON n = 2, carried into the run by the GUESS READ FON transfer
+    # (without it CFM and TRAH end at the delocalized n = 1).
     C = wfn.Ca().np
     a, b = wfn.get_active_mo_indices()
     ca, cb = C[:, a].copy(), C[:, b].copy()
     C[:, a], C[:, b] = (ca + cb) / np.sqrt(2.0), (ca - cb) / np.sqrt(2.0)
     wfn.Cb().np[:, :] = C
-    wfn.set_array_variable("REKS FON", core.Matrix.from_array(np.array([[2.0]])))
+    wfn.set_array_variable("SA-REKS FON (IN SPIN SECTOR 0)", core.Matrix.from_array(np.array([[2.0]])))
     wfn.to_file(name)
     return name + ".npy"
 

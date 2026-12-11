@@ -47,7 +47,7 @@ for functional, solver, guess in runs:
     e_ref, fon_ref, ssr_ref = ref[functional]  #TEST
     tag = f"{functional} {solver} {guess.upper()}"
     compare_values(e_ref, e_sa, 8, f"{tag} E_SA")  #TEST
-    compare_values(fon_ref, wfn.array_variable("REKS FON").np[0, 0], 6, f"{tag} n_a")  #TEST
+    compare_values(fon_ref, wfn.array_variable("SA-REKS FON").np[0, 0], 6, f"{tag} n_a")  #TEST
     compare_values(ssr_ref, wfn.array_variable("SSR ENERGIES").np.ravel(), 6, f"{tag} SSR")  #TEST
     clean()
 
@@ -95,7 +95,7 @@ for functional, r in (("blyp", 0.80), ("blyp", 0.85), ("m06-l", 0.80), ("m06-l",
     e_ref, n_iter_ref, fon_ref, ssr_ref = sad_ref[(functional, r)]  #TEST
     compare_values(e_ref, e_sa, 1.0e-7, f"{tag} E_SA")  #TEST
     compare_values(True, wfn.iteration_ <= n_iter_ref + 10, f"{tag} iterations")  #TEST
-    compare_values(fon_ref, wfn.array_variable("REKS FON").np[0, 0], 1.0e-5, f"{tag} n_a")  #TEST
+    compare_values(fon_ref, wfn.array_variable("SA-REKS FON").np[0, 0], 1.0e-5, f"{tag} n_a")  #TEST
     compare_values(ssr_ref, wfn.array_variable("SSR ENERGIES K=0").np.ravel(), 1.0e-7, f"{tag} SSR")  #TEST
 core.clean()
 
@@ -149,6 +149,6 @@ for functional in ("tpss", "m08-so"):
     g, wfn = gradient(functional, dertype=1, return_wfn=True)
     e_ref, fon_ref, gz_ref = c2_ref[functional]  #TEST
     compare_values(e_ref, wfn.energy(), 1.0e-7, f"C2 {functional} E_SA")  #TEST
-    compare_values(fon_ref, wfn.array_variable("REKS FON").np[0, 0], 1.0e-5, f"C2 {functional} n_a")  #TEST
+    compare_values(fon_ref, wfn.array_variable("SA-REKS FON").np[0, 0], 1.0e-5, f"C2 {functional} n_a")  #TEST
     compare_values(gz_ref, g.np[1, 2], 1.0e-6, f"C2 {functional} SA gradient")  #TEST
 core.clean()

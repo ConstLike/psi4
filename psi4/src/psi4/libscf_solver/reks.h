@@ -58,6 +58,7 @@
 #include <algorithm>
 #include <vector>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <array>
 #include <chrono>
@@ -146,9 +147,7 @@ class REKS : public HF {
     std::vector<int> run_to_blob_;
 
     /// 2S of the spin manifold a cassette lives in.
-    [[nodiscard]] int cassette_spin2(const reks::studio::Cassette& c) const {
-        return catalog_.sector_entry(run_to_blob_[c.sector()]).spin2;
-    }
+    [[nodiscard]] int cassette_spin2(const reks::studio::Cassette& c) const { return spin2_of_sector(c.sector()); }
 
     /// Run sector ordinal owning global config index K; -1 if K is outside the run's sectors.
     [[nodiscard]] int run_sector_of_config(int K) const {
@@ -994,11 +993,20 @@ class REKS : public HF {
 
     std::shared_ptr<VBase> V_potential() const override { return rv_potential_; }
 
-    /// Seed the generation-0 (n) active-space FON from a saved wavefunction
-    /// (READ-guess path). Matrix must have sa_cassette_.geminals_active_gen(0).size()
-    /// entries; values within 1e-8 of {0,2} are clamped inside to avoid boundary
-    /// traps. When unset (e.g. RHF->REKS cross-read or pre-FON .npy), form_C iter=0
-    /// diagonalizes without an active-active freeze.
+    /// 2S of run sector s.
+    [[nodiscard]] int spin2_of_sector(int s) const { return catalog_.sector_entry(run_to_blob_[s]).spin2; }
+
+    /// Run sector of spin 2S = two_s; sector 0 when two_s is empty; -1 when the run has no such sector.
+    [[nodiscard]] int run_sector_of_2s(std::optional<int> two_s) const {
+        if (!two_s) return 0;
+        for (int s = 0; s < static_cast<int>(run_to_blob_.size()); ++s)
+            if (spin2_of_sector(s) == *two_s) return s;
+        return -1;
+    }
+
+    /// Generation-0 (n) active-space FON guess of run sector s. Columns = the sector's active
+    /// generation-0 FON cells, rows = free occupations; values are clamped into the SCF FON box.
+    /// When unset, form_C iter=0 diagonalizes without an active-active freeze.
     void guess_fon(SharedMatrix fon, int s = 0) {
         if (s >= static_cast<int>(guess_fon_.size())) guess_fon_.resize(s + 1);
         guess_fon_[s] = fon;

@@ -2131,8 +2131,7 @@ def scf_helper(name, post_scf=True, **kwargs):
         cassette, k = scf_wfn.followed_state()
         if cassette >= 0:
             # The cassette publishes its energies under the name of its run sector.
-            n_sectors = (int(round(scf_wfn.scalar_variable("REKS N SECTORS")))
-                         if scf_wfn.has_scalar_variable("REKS N SECTORS") else 1)
+            n_sectors = int(round(scf_wfn.scalar_variable("REKS SPIN SECTORS")))
             candidates = (_reks_sector_psivar(s, f"SSR ENERGIES K={cassette}")
                           for s in range(n_sectors))
             key = next((c for c in candidates if scf_wfn.has_array_variable(c)), None)

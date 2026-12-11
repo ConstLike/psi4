@@ -1700,6 +1700,9 @@ CatalogIoTotals catalog_io_totals();
 /// 4->'w', 5->'x', 6->'y', 7->'z'.
 char generation_letter(int gen);
 
+/// Upper-case generation_letter(gen): 0->'N', 1->'M', ..., 7->'Z'.
+char generation_upper_letter(int gen);
+
 /// Display name of a FON channel: generation_letter(gen), then the scheme
 /// digit if scheme >= 0, then "t<run_sector>" if run_sector > 0.
 /// E.g. gen=1 -> "m"; gen=1,run_sector=1 -> "mt1";
@@ -1715,12 +1718,9 @@ std::shared_ptr<const FonFamilies> make_fon_families(const Catalog& cat, int b);
 FONSnapshot reference_snapshot(std::shared_ptr<const FonFamilies> families, const GeminalTemplate* templates,
                                int n_gen);
 
-/// Wavefunction array-variable base name for a FON generation: gen 0 -> "REKS FON",
-/// gen >= 1 -> "REKS <LETTER>_FON" (M_FON, U_FON, V_FON, W_FON).
+/// FON stem of the wavefunction array variables of a FON generation: gen 0 -> "FON",
+/// gen >= 1 -> "<LETTER> FON" ("M FON", "U FON", ..., "Z FON").
 std::string fon_array_name(int gen);
-
-/// fon_array_name(gen) with "FON" -> "ROOT SIGNS": "REKS ROOT SIGNS", "REKS M_ROOT SIGNS", ...
-std::string root_sign_array_name(int gen);
 
 /// True iff a catalog file for (N, M[, units]) is installed, whole or per manifold
 /// (filename probe; the spin manifolds are resolved in make_catalog).

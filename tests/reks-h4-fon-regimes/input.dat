@@ -72,7 +72,7 @@ for regime, regime_solvers in runs.items():
             si_wfn = wfn
         tag = f"{regime} {solver}"
         compare_values(e_ref, e_sa, 8, f"{tag}: E_SA")  #TEST
-        compare_values(fon_ref, wfn.array_variable("REKS FON").np.ravel(), 6, f"{tag}: bonding FONs")  #TEST
+        compare_values(fon_ref, wfn.array_variable("SA-REKS FON").np.ravel(), 6, f"{tag}: bonding FONs")  #TEST
         compare_values(ssr0, variable("SSR ENERGIES").np.ravel(), 5, f"{tag}: SSR energies 2S=0")  #TEST
         compare_values(ssr2, variable("REKS SECTOR 1 SSR ENERGIES K=1").np.ravel(), 5,  #TEST
                        f"{tag}: SSR energies 2S=2")  #TEST

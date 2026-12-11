@@ -88,7 +88,7 @@ def case_c2h4_22_mtdm():
             "E": arr("SSR ENERGIES").ravel()[:3],
             "C": arr("REKS C PATH B"),
             "ncore": int(round(arr("REKS NCORE")[0, 0])),
-            "n_a": float(arr("REKS FON")[0, 0]),
+            "n_a": float(arr("SA-REKS FON")[0, 0]),
             "coef": arr("SSR COEFFICIENTS K=0")[:3, :3],
             "perm": arr("SSR PERMANENT DIPOLES K=0"),
             "mu": arr("SSR TRANSITION DIPOLES K=0"),

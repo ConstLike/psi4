@@ -319,6 +319,19 @@ void print_fragment_couplings(const PropertyContext& ctx,
                               const std::vector<pop::FragmentCouplings>& cpl,
                               const studio::Cassette& cassette, int n_print);
 
+/// SA-REKS FONs of run sector s (2S = spin2) at the snapshot fons, per generation the sector holds:
+/// "SA-REKS [g ]FON", "SA-REKS [g ]FON GEMINALS", "SA-REKS [g ]FON ROOT SIGNS", each qualified
+/// " (IN SPIN SECTOR 2S)" and, for s = 0, also unqualified. One column per active SA FON cell, ascending slot
+/// then family root; rows as report::fill_fon_columns.
+void register_sa_fon_wfn_variables(Wavefunction& wfn, const studio::Cassette& sa_cassette,
+                                   const studio::FONSnapshot& fons, int s, int spin2);
+
+/// SI-relaxed FONs of run sector s (2S = spin2): "SSR [g ]FON", "SSR [g ]FON GEMINALS",
+/// "SSR [g ]FON ROOT SIGNS" as register_sa_fon_wfn_variables, over every FON cell of each generation the
+/// sector populates (every slot's primary cell and the cells of the later families reading it).
+void register_si_fon_wfn_variables(Wavefunction& wfn, const studio::Cassette& sa_cassette,
+                                   const studio::FONSnapshot& fons, int s, int spin2);
+
 /// Register SI-module data as wfn variables under "<BASE> K=<K>" (and bare
 /// base when primary_alias). Run sector s qualifies the names for s > 0
 /// ("REKS SECTOR s ..."); s == 0 keeps the byte-stable single-sector names.

@@ -212,7 +212,7 @@ def sector_name(s, base):
 
 
 def fon_block(val_name, meta_name, prefix):
-    # One column per FON cell; META rows [scheme, orbital, orbital, root config id of the cell's family].
+    # One column per FON cell; GEMINALS rows [scheme, orbital, orbital, root config id of the cell's family].
     if not wfn.has_array_variable(val_name):
         return {}
     vals = wfn.array_variable(val_name).np.ravel()
@@ -220,19 +220,21 @@ def fon_block(val_name, meta_name, prefix):
     return {f"{prefix}{meta[0, g]}_{meta[1, g]}_{meta[2, g]}_r{meta[3, g]}": float(vals[g]) for g in range(len(vals))}
 
 
-n_sec = int(round(wfn.scalar_variable("REKS N SECTORS")))
+n_sec = int(round(wfn.scalar_variable("REKS SPIN SECTORS")))
 si_list = [int(round(x)) for x in wfn.array_variable("SSR SI LIST").np.ravel()]
 sector_of = {K: next(s for s in range(n_sec) if wfn.has_array_variable(sector_name(s, f"SSR ENERGIES K={K}")))
              for K in si_list}
 
+generations = (("FON", "n"), ("M FON", "m"), ("U FON", "u"))
 fon = {}
-for base, gen in (("REKS FON", "n"), ("REKS M_FON", "m"), ("REKS U_FON", "u")):
-    fon.update(fon_block(base, base + " META", gen))
-for K in si_list:
-    s = sector_of[K]
-    for base, gen in (("REKS FON", "n"), ("REKS M_FON", "m"), ("REKS U_FON", "u")):
-        prefix = gen if s == 0 else f"s{s}_{gen}"
-        fon.update(fon_block(sector_name(s, f"{base} K={K}"), sector_name(s, f"{base} META K={K}"), prefix))
+for stem, gen in generations:
+    fon.update(fon_block(f"SA-REKS {stem}", f"SA-REKS {stem} GEMINALS", gen))
+# SI-relaxed FONs once per spin sector; label prefix s<run sector> for s > 0.
+si_two_s = [t for t in range(7) if wfn.has_array_variable(f"SSR FON (IN SPIN SECTOR {t})")]
+for s, two_s in enumerate(si_two_s):
+    q = f" (IN SPIN SECTOR {two_s})"
+    for stem, gen in generations:
+        fon.update(fon_block(f"SSR {stem}{q}", f"SSR {stem} GEMINALS{q}", gen if s == 0 else f"s{s}_{gen}"))
 
 compare_values(ref["E_sa"], E, 7, "N2 REKS(6,6) SA energy")                                    #TEST
 compare(True, wfn.iteration_ <= ref["n_iter"] + 10, "N2 GVB-DIIS iterations <= reference + 10")  #TEST

@@ -45,6 +45,7 @@
 
 namespace psi {
 class JK;
+class Wavefunction;
 namespace reks {
 namespace heff {
 struct HeffResult;
@@ -73,9 +74,24 @@ struct ReportFrame {
     std::string             irrep;       ///< irrep label of irrep 0
 };
 
+/// Block a wavefunction variable is qualified by: an SI cassette or a run spin sector.
+enum class PsivarBlock { Cassette, SpinSector };
+
+/// Qualifier " (IN CASSETTE k)" (index = SI cassette k) or " (IN SPIN SECTOR 2S)" (index = 2S of the sector)
+/// of wavefunction variable names.
+std::string psivar_qualifier(PsivarBlock block, int index);
+
+/// FON array variable name of FON generation gen in the spin sector 2S = spin2:
+/// "<label> <fon_array_name(gen)> (IN SPIN SECTOR 2S)".
+std::string fon_psivar_name(const std::string& label, int gen, int spin2);
+
+/// Sets the array variable name(q) and, when alias, also name("") (the unqualified name belongs to cassette 0 /
+/// the lowest run sector). name maps a qualifier to the full variable name.
+void set_qualified_array(Wavefunction& wfn, const std::function<std::string(const std::string&)>& name,
+                         const std::string& q, bool alias, SharedMatrix M);
+
 /// Variable name of run sector s: s = 0 keeps `name`, s > 0 gives
-/// "REKS SECTOR s <name without a leading 'REKS '>" ("REKS FON" -> "REKS SECTOR 1 FON";
-/// "SSR ENERGIES K=0" -> "REKS SECTOR 1 SSR ENERGIES K=0").
+/// "REKS SECTOR s <name without a leading 'REKS '>" ("SSR ENERGIES K=0" -> "REKS SECTOR 1 SSR ENERGIES K=0").
 std::string sector_psivar_name(int s, const std::string& name);
 
 /// rank[mo] = position of mo when all nmo MOs of irrep 0 are sorted by (epsilon, mo) ascending.

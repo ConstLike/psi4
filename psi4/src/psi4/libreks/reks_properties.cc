@@ -1123,43 +1123,59 @@ void register_si_wfn_variables(Wavefunction& wfn, const PropertyContext& ctx, in
         ncore_mat->set(0, 0, 0, static_cast<double>(ctx.frame.Ncore));
         record("REKS NCORE", ncore_mat);
     }
+}
 
-    // Per generation: a K-suffixed FON array (rows = free occupations n[0..w-2]), a
-    // META array (rows = scheme, then the geminal's orbitals, then the family root) and a
-    // ROOT SIGNS array (rows = signs s[0..w-1]), taken from this run sector's SI-relaxed
-    // FON snapshot; one column per FON cell, ascending slot then family root (every slot's
-    // primary cell, read or not, and the cells of the later families reading it).
-    {
-        const int ng = sa_cassette.n_geminals();
-        const reks::studio::FONSnapshot& si_fons = ctx.frame.reel.fon_state[s];
-        const reks::studio::FonFamilies& fam = *si_fons.families;
-        // Rows sized to the widest geminal: free occupations n[0..w-2], meta
-        // [scheme, orb_0..orb_{w-1}, root]; unused cells pad -1.
-        int max_free = 1, max_orb = 2;
-        for (int g = 0; g < ng; ++g) {
-            const int w = sa_cassette.geminal_width(g);
-            max_free = std::max(max_free, w - 1);
-            max_orb  = std::max(max_orb, w);
-        }
-        for (int gen = 0; ng > 0 && gen < sa_cassette.n_generations(); ++gen) {
-            // Sector s populates only its own generations; skip layers it leaves empty.
-            if (static_cast<int>(si_fons.layers[gen].size()) < ng) continue;
-            std::vector<int> cells(si_fons.layers[gen].size());
-            std::iota(cells.begin(), cells.end(), 0);
-            cells = fam.column_order(gen, std::move(cells));
-            const int nc = static_cast<int>(cells.size());
-            const std::string base = reks::studio::fon_array_name(gen);
-            const std::string sign_base = reks::studio::root_sign_array_name(gen);
-            auto fon_si = std::make_shared<Matrix>(base + suf, max_free, nc);
-            auto fon_si_meta = std::make_shared<Matrix>(base + " META" + suf, 2 + max_orb, nc);
-            // Root signs s[0..w-1] per cell; unused cells pad 0.
-            auto sign_si = std::make_shared<Matrix>(sign_base + suf, max_orb, nc);
-            report::fill_fon_columns(sa_cassette, fam, si_fons.layers[gen], gen, cells, *fon_si, *fon_si_meta,
-                                     *sign_si);
-            wfn.set_array_variable(report::sector_psivar_name(s, base + suf), fon_si);
-            wfn.set_array_variable(report::sector_psivar_name(s, base + " META" + suf), fon_si_meta);
-            wfn.set_array_variable(report::sector_psivar_name(s, sign_base + suf), sign_si);
-        }
+namespace {
+
+// "<label> <g FON>", "... GEMINALS" and "... ROOT SIGNS" of generation gen over the FON cells `cells` of
+// `fons` (fill_fon_columns layout), qualified by the spin sector 2S = spin2, unqualified for run sector 0.
+// Rows sized to the widest cell: free occupations n[0..w-2], geminals [scheme, orb_0..orb_{w-1}, family
+// root], signs s[0..w-1].
+void register_fon_generation(Wavefunction& wfn, const std::string& label, const studio::Cassette& sa_cassette,
+                             const studio::FonFamilies& fam, const studio::FONSnapshot& fons, int gen,
+                             const std::vector<int>& cells, int s, int spin2) {
+    int max_free = 1, max_orb = 2;
+    for (int c : cells) {
+        const int w = fam.width(gen, c);
+        max_free = std::max(max_free, w - 1);
+        max_orb  = std::max(max_orb, w);
+    }
+    const int nc = static_cast<int>(cells.size());
+    const std::string stem = label + " " + studio::fon_array_name(gen);
+    const std::string q = report::psivar_qualifier(report::PsivarBlock::SpinSector, spin2);
+    auto fon  = std::make_shared<Matrix>(stem + q, max_free, nc);
+    auto gems = std::make_shared<Matrix>(stem + " GEMINALS" + q, 2 + max_orb, nc);
+    auto sign = std::make_shared<Matrix>(stem + " ROOT SIGNS" + q, max_orb, nc);
+    report::fill_fon_columns(sa_cassette, fam, fons.layers[gen], gen, cells, *fon, *gems, *sign);
+    const bool alias = s == 0;
+    report::set_qualified_array(wfn, [&](const std::string& x) { return stem + x; }, q, alias, fon);
+    report::set_qualified_array(wfn, [&](const std::string& x) { return stem + " GEMINALS" + x; }, q, alias, gems);
+    report::set_qualified_array(wfn, [&](const std::string& x) { return stem + " ROOT SIGNS" + x; }, q, alias,
+                                sign);
+}
+
+}  // namespace
+
+void register_sa_fon_wfn_variables(Wavefunction& wfn, const studio::Cassette& sa_cassette,
+                                   const studio::FONSnapshot& fons, int s, int spin2) {
+    const studio::FonFamilies& fam = sa_cassette.fon_families(s);
+    for (int gen = 0; gen < sa_cassette.n_generations(); ++gen) {
+        const std::vector<int> cells = fam.column_order(gen, sa_cassette.geminals_active(s, gen));
+        if (!cells.empty()) register_fon_generation(wfn, "SA-REKS", sa_cassette, fam, fons, gen, cells, s, spin2);
+    }
+}
+
+void register_si_fon_wfn_variables(Wavefunction& wfn, const studio::Cassette& sa_cassette,
+                                   const studio::FONSnapshot& fons, int s, int spin2) {
+    const int ng = sa_cassette.n_geminals();
+    const studio::FonFamilies& fam = *fons.families;
+    for (int gen = 0; ng > 0 && gen < sa_cassette.n_generations(); ++gen) {
+        // Sector s populates only its own generations; skip layers it leaves empty.
+        if (static_cast<int>(fons.layers[gen].size()) < ng) continue;
+        std::vector<int> cells(fons.layers[gen].size());
+        std::iota(cells.begin(), cells.end(), 0);
+        register_fon_generation(wfn, "SSR", sa_cassette, fam, fons, gen, fam.column_order(gen, std::move(cells)), s,
+                                spin2);
     }
 }
 
