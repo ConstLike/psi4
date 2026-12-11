@@ -53,7 +53,7 @@ namespace report {
 
 namespace {
 
-// REKS input templates for the Python API and the PSithon (.dat) front-ends.
+// REKS input templates for the Python API and the PSIthon (.dat) front-ends.
 std::string input_usage_examples() {
     return
 "\n"
@@ -70,7 +70,7 @@ std::string input_usage_examples() {
 "      })\n"
 "      psi4.energy('scf')\n"
 "\n"
-"  PSithon (.dat) input:\n"
+"  PSIthon (.dat) input:\n"
 "      set {\n"
 "          reference        reks\n"
 "          reks             [ 4, 4 ]\n"
@@ -94,8 +94,8 @@ std::string input_usage_examples() {
 "  and take several indices ('single-scheme-1-2-3' unions the three) or scheme\n"
 "  classes relative to scheme 0: 'T' (one transposition of antibonding partners),\n"
 "  'D<k>' (k disjoint transpositions), 'C<l>' (an l-cycle), e.g.\n"
-"  si_reks_configs [[['mixed-scheme', 'single-scheme-0-T-D2']]]. Quote them, and\n"
-"  in a PSithon input write the indices behind '-' or '_', since the PSithon array\n"
+"  si_reks_configs [[['mixed-scheme', 'single-scheme-0-T']]]. Quote them, and\n"
+"  in a PSIthon input write the indices behind '-' or '_', since the PSIthon array\n"
 "  parser splits an element on ':'.\n"
 "  'sps' selects the orthogonalized _SPS base and a pattern with '*' or '?' the names\n"
 "  it matches. In an SI cassette, 'exclude:X' subtracts what X names from the rest\n"
@@ -587,7 +587,7 @@ std::vector<int> resolve_config_entry(const reks::studio::Catalog& cat,
     return {K};
 }
 
-// "exclude:X" (also 'exclude-X' / 'exclude_X', since the PSithon array parser
+// "exclude:X" (also 'exclude-X' / 'exclude_X', since the PSIthon array parser
 // splits an element on ':') -> X, else empty.
 std::string exclude_payload(const std::string& tok) {
     const std::string key = "exclude";
