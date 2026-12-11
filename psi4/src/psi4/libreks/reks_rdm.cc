@@ -68,7 +68,7 @@ DiabaticRdm diabatic(const studio::Reel&      reel,
     std::vector<double> fon_cache;
     studio::build_fon_cache(si_cassette.factor(), si_cassette.n_factor(),
                             si_cassette.fon_value(), si_cassette.fon_value_ref(),
-                            fons, &f_interp, fon_cache);
+                            fons, si_cassette.fon_delta(), fon_cache);
 
     // blk_ptr: CSR row pointer of the local-row adjacency. Row i (K_indices[i]) counts
     // the blocks r in [row_begin(K), row_end(K)) whose partner key_j maps to a local

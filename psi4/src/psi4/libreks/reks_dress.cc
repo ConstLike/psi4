@@ -450,7 +450,8 @@ void dress_file_values(const studio::Cassette& si_cassette, const studio::Reel& 
             size_t p = r < nd ? v.B.row_ptr[r] : 0;
             while (cur.next()) {
                 const double x = studio::coupling::eval_pair_H(cur.values(), cp, packs, fons, E_file.data(),
-                                                               x3.data(), eri);
+                                                               x3.data(), eri,
+                                                               studio::EvalCtx{si_cassette.fon_delta(), nullptr});
                 if (r < nd) {
                     v.B.col[p] = cur.key_j();
                     v.B.val[p++] = x;
@@ -488,16 +489,18 @@ void dress_sector_c(const studio::Cassette& si_cassette, const studio::Reel& ree
     const int64_t n_win = h.n_dress_factor_window;
     std::vector<uint8_t> used(static_cast<size_t>(n_win), 0);
     for (int64_t e = crp[k0]; e < crp[k1]; ++e) used[ce.at(e, 2)] = 1;
+    const double fon_delta = si_cassette.fon_delta();
     std::vector<double> fac;
     studio::build_fon_cache(cp.factor, static_cast<int>(h.n_dress_factor), cp.fon_value, cp.fon_value_ref, fons,
-                            &f_interp, fac);
+                            fon_delta, fac);
     studio::UninitVector<double> win(static_cast<size_t>(n_win));
 #pragma omp parallel for schedule(dynamic, 64)
     for (int64_t w = 0; w < n_win; ++w) {
         if (!used[w]) continue;
         const int64_t lo = cp.factor_window[w];
         win[w] = studio::fon_product(cp.factor, cp.fon_value, cp.factor_ref, cp.fon_value_ref, lo,
-                                     static_cast<int>(cp.factor_window[w + 1] - lo), fons, &f_interp, fac.data());
+                                     static_cast<int>(cp.factor_window[w + 1] - lo), fons,
+                                     studio::EvalCtx{fon_delta, fac.data()});
     }
     // C[k, d] = coeff * win[w] per stored entry of the sector's rows k; a row of a non-primary family reads its
     // window at the family's FONs.
@@ -513,7 +516,7 @@ void dress_sector_c(const studio::Cassette& si_cassette, const studio::Reel& ree
             const int64_t lo = cp.factor_window[w];
             const double x = own ? studio::fon_product(cp.factor, cp.fon_value, cp.factor_ref, cp.fon_value_ref, lo,
                                                        static_cast<int>(cp.factor_window[w + 1] - lo),
-                                                       view, &f_interp, nullptr)
+                                                       view, studio::EvalCtx{fon_delta, nullptr})
                                  : win[w];
             v.C.val[p] = cp.coeff_palette[ce.at(e, 1)].coeff * x;
         }

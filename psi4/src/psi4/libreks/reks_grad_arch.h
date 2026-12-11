@@ -163,12 +163,10 @@ struct FonDerivCache {
 template <typename FonsT>
 inline void build_fon_deriv_cache(const OccupationFactor* fp, int n_factor, const FonValue* fv,
                                   const int* value_ref, const FonVarIndex& index,
-                                  const FonsT& fons,
-                                  double (*f_interp)(double),
-                                  FJet (*f_jet)(double),
+                                  const FonsT& fons, double delta,
                                   FonDerivCache& out) {
     const int nf = n_factor < 0 ? 0 : n_factor;
-    DerivCtx ctx{f_interp, f_jet, {}};
+    DerivCtx ctx{delta, {}};
     for (int gen = 0; gen < kMaxGen; ++gen) ctx.width[gen] = index.width[gen].data();
     out.row_ptr.assign(static_cast<size_t>(nf) + 1, 0);
     out.var.clear();

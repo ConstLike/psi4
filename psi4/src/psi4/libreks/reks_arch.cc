@@ -2377,10 +2377,10 @@ double eval_pair_H(const PairValues& win,
                    const double* E_L,
                    const double* x3,
                    const reks::ActiveEriTiles& active_eri,
-                   const double* fon_cache) {
+                   const EvalCtx& ctx) {
     double v = 0.0;
     for_each_pair_H_term(
-        win, cp, packs, fons, fon_cache, [&](double w, int64_t L, const ValTerm&) { v += w * E_L[L]; },
+        win, cp, packs, fons, ctx, [&](double w, int64_t L, const ValTerm&) { v += w * E_L[L]; },
         [&](double w, const ThreeOrbTerm& f) { v += w * x3[f.index]; },
         [&](double w, const FourOrbTerm& g) { v += w * active_eri.at(g.p, g.q, g.r, g.s); });
     return v;
@@ -2389,25 +2389,24 @@ double eval_pair_H(const PairValues& win,
 // S_{KL} for one SI overlap pair: sum over pure-FON terms, each term c_t * prod(FONs_t).
 template <typename FonsT>
 double eval_pair_S(const I64Span& overlap_ref, const CouplingPools& cp,
-                   const FonsT& fons, const double* fon_cache) {
+                   const FonsT& fons, const EvalCtx& ctx) {
     double v = 0.0;
     for (int t = 0; t < overlap_ref.n; ++t) {
         const ValTerm s = cp.val(cp.overlap_value, overlap_ref[t]);
         v += s.coeff * studio::fon_product(cp.factor, cp.fon_value, cp.factor_ref,
-                                           cp.fon_value_ref, s.fon_off, s.fon_n, fons,
-                                           &f_interp, fon_cache);
+                                           cp.fon_value_ref, s.fon_off, s.fon_n, fons, ctx);
     }
     return v;
 }
 
 template double eval_pair_H<FONSnapshot>(const PairValues&, const CouplingPools&, const SelectorPacks&,
                                          const FONSnapshot&, const double*, const double*,
-                                         const reks::ActiveEriTiles&, const double*);
+                                         const reks::ActiveEriTiles&, const EvalCtx&);
 template double eval_pair_H<FamilyFons>(const PairValues&, const CouplingPools&, const SelectorPacks&,
                                         const FamilyFons&, const double*, const double*,
-                                        const reks::ActiveEriTiles&, const double*);
-template double eval_pair_S<FONSnapshot>(const I64Span&, const CouplingPools&, const FONSnapshot&, const double*);
-template double eval_pair_S<FamilyFons>(const I64Span&, const CouplingPools&, const FamilyFons&, const double*);
+                                        const reks::ActiveEriTiles&, const EvalCtx&);
+template double eval_pair_S<FONSnapshot>(const I64Span&, const CouplingPools&, const FONSnapshot&, const EvalCtx&);
+template double eval_pair_S<FamilyFons>(const I64Span&, const CouplingPools&, const FamilyFons&, const EvalCtx&);
 
 }  // namespace coupling
 

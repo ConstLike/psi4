@@ -142,7 +142,8 @@ ConfigWeights config_weights(const studio::Cassette& cassette, const studio::FON
         cw.Hdiag[i] = E;
         if (!cp) continue;
         const double S_ii = studio::with_reader_cache(fons, K, fon_cache, [&](const auto& v, const double* fac) {
-            return studio::coupling::eval_pair_S(cassette.config_overlap_rows(K), *cp, v, fac);
+            return studio::coupling::eval_pair_S(cassette.config_overlap_rows(K), *cp, v,
+                                                 studio::EvalCtx{cassette.fon_delta(), fac});
         });
         cw.S[i] = S_ii;
         cw.inv_S[i] = S_ii != 0.0 ? 1.0 / S_ii : 0.0;
@@ -174,10 +175,11 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
     // Diagonals and intra-family pairs read the family FONs (the symbol-space fon_cache serves the primary
     // families); cross-family pairs read n_ref (F.ref_cache) and are rotated per block below.
     const studio::FONSnapshot& fons = reel.fon_state[si_cassette.sector()];
+    const double fon_delta = si_cassette.fon_delta();
     std::vector<double> fon_cache;
     studio::build_fon_cache(si_cassette.factor(), si_cassette.n_factor(),
                             si_cassette.fon_value(), si_cassette.fon_value_ref(),
-                            fons, &f_interp, fon_cache);
+                            fons, fon_delta, fon_cache);
 
     const studio::coupling::CouplingPools cp = si_cassette.coupling_pools();
 
@@ -249,9 +251,10 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
                     if (x >= F.n || y >= F.n) continue;
                     double S_ij = 0.0;
                     auto eval = [&](const auto& v, const double* fc) {
-                        if (sh.n_overlap_ref != 0) S_ij = studio::coupling::eval_pair_S(win.overlap_ref, cp, v, fc);
+                        const studio::EvalCtx ctx{fon_delta, fc};
+                        if (sh.n_overlap_ref != 0) S_ij = studio::coupling::eval_pair_S(win.overlap_ref, cp, v, ctx);
                         return studio::coupling::eval_pair_H(win, cp, packs, v, E_file.data(), x3.data(), *active_eri,
-                                                             fc);
+                                                             ctx);
                     };
                     double H_ij = studio::with_reader_cache(fons, F.ext_K[x], fon_cache.data(), eval);
                     if (b50_active && sh.damped) H_ij *= b50_factor(H.e_cfg[x] - H.e_cfg[y]);
@@ -263,14 +266,15 @@ void build_hamiltonian_overlap(const studio::Reel&             reel,
                     put_tiles(x, y, H_ij, &S_ij);
                     continue;
                 }
+                const studio::EvalCtx ref_ctx{fon_delta, F.ref_cache.data()};
                 const double H_ref = studio::coupling::eval_pair_H(win, cp, packs, F.ref_fons, E_file.data(),
-                                                                   x3.data(), *active_eri, F.ref_cache.data());
+                                                                   x3.data(), *active_eri, ref_ctx);
                 const int a = F.fam[x] < F.fam[y] ? x : y, b = a == x ? y : x;
                 const size_t o = F.blk_ref[F.block(F.fam[a], F.fam[b])] +
                                  static_cast<size_t>(F.xpos[a]) * F.x_size(F.fam[b]) + F.xpos[b];
                 H.ref_H[o] = H_ref;
                 if (sh.n_overlap_ref != 0)
-                    H.ref_S[o] = studio::coupling::eval_pair_S(win.overlap_ref, cp, F.ref_fons, F.ref_cache.data());
+                    H.ref_S[o] = studio::coupling::eval_pair_S(win.overlap_ref, cp, F.ref_fons, ref_ctx);
             }
         }
     }
@@ -354,6 +358,7 @@ PolarizerTables polarizer_walk(const studio::Reel&          reel,
     const studio::FONSnapshot& fons = final_form && fin->fons ? *fin->fons : fons_H;
     const bool own_diag = &fons != &fons_H;
     const studio::coupling::CouplingPools cp = si_cassette.coupling_pools();
+    const double fon_delta = si_cassette.fon_delta();
     // Factor values of every FON reader with their derivatives (rc) when the final form has variables, else the
     // symbol-space values alone; sym_cache = the symbol-space values.
     studio::grad::ReaderCaches rc;
@@ -362,7 +367,7 @@ PolarizerTables polarizer_walk(const studio::Reel&          reel,
         rc = studio::grad::make_reader_caches(si_cassette, cp, si_cassette.n_factor(), fons, fin->index);
     else
         studio::build_fon_cache(si_cassette.factor(), si_cassette.n_factor(), si_cassette.fon_value(),
-                                si_cassette.fon_value_ref(), fons, &f_interp, fon_cache);
+                                si_cassette.fon_value_ref(), fons, fon_delta, fon_cache);
     const double* const sym_cache = n_var > 0 ? rc.fac0.data() : fon_cache.data();
 
     // Span index of E_pp.
@@ -672,7 +677,7 @@ PolarizerTables polarizer_walk(const studio::Reel&          reel,
                 const double ax = dc[x], ay = dc[y];
                 if (final_form ? (ax == 0.0 && ay == 0.0) : ax * ay == 0.0) return;
                 studio::coupling::for_each_pair_H_term(
-                    cur.values(), cp, packs, fb.ref_fons, fb.ref_cache.data(),
+                    cur.values(), cp, packs, fb.ref_fons, studio::EvalCtx{fon_delta, fb.ref_cache.data()},
                     [&](double wt, int64_t l, const studio::coupling::ValTerm&) { add_e(wt, l); },
                     [&](double wt, const studio::coupling::ThreeOrbTerm& f) {
                         add(x3_b[f.index], wt * x3_v[f.index]);
@@ -766,7 +771,7 @@ PolarizerTables polarizer_walk(const studio::Reel&          reel,
                     if (!damped) {
                         with_reader(K_i, [&](const auto& reader, const double* fac) {
                             studio::coupling::for_each_pair_H_term(
-                                win, cp, packs, reader, fac,
+                                win, cp, packs, reader, studio::EvalCtx{fon_delta, fac},
                                 [&](double wt, int64_t l, const studio::coupling::ValTerm& e) {
                                     add_e(wt, l);
                                     if (!dq_on) return;
@@ -805,7 +810,7 @@ PolarizerTables polarizer_walk(const studio::Reel&          reel,
                                                    [&](const auto& reader, const double* fac) {
                                                        return studio::coupling::eval_pair_H(
                                                            win, cp, packs, reader, E_file.data(), nullptr,
-                                                           *fin->active_eri, fac);
+                                                           *fin->active_eri, studio::EvalCtx{fon_delta, fac});
                                                    }) *
                                            b50_factor(e_cfg[i] - e_cfg[j])
                                      : H.val[s];

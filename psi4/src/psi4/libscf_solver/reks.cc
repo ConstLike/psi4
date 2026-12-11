@@ -713,6 +713,7 @@ REKS::~REKS() {
 }
 
 void REKS::setup_potential() {
+    install_report_level();
     if (functional_->needs_xc()) {
         // Refused: each would be silently dropped from the ensemble energy and Focks.
         //   GRAC : the shift is set on the RV potential only, after this clone is taken
@@ -897,6 +898,7 @@ int REKS::complete_orbital_basis(SharedMatrix C, SharedMatrix S, SharedMatrix X,
 }
 
 void REKS::guess() {
+    install_report_level();
     // The environment list is complete here and no frame has been evaluated.
     check_environment();
 
@@ -1087,6 +1089,7 @@ void REKS::form_V() {
 }
 
 void REKS::finalize() {
+    install_report_level();
     begin_post_scf_();
     if (reports(4)) print_memory_footprint("converged SCF");
 
@@ -2124,6 +2127,7 @@ void REKS::align_degenerate_partners() {
 }
 
 void REKS::print_orbitals() {
+    install_report_level();
     if (!reports(2)) return;
     if (nirrep_ > 1) {
         throw PSIEXCEPTION("REKS::print_orbitals requires c1 symmetry (nirrep_=1)");
@@ -2384,14 +2388,13 @@ void REKS::reks_common_init() {
     same_a_b_orbs_ = true;
     same_a_b_dens_ = true;
 
-    // Set before subclass_init() so setup_potential()'s diagnostics honor it.
-    const int report_level = options_.get_int("REKS_REPORT_LEVEL");
-    if (report_level < reks::report::kMinLevel || report_level > reks::report::kMaxLevel)
+    report_level_ = options_.get_int("REKS_REPORT_LEVEL");
+    if (report_level_ < reks::report::kMinLevel || report_level_ > reks::report::kMaxLevel)
         reks::report::input_error(
             "REKS_REPORT_LEVEL must be " + std::to_string(reks::report::kMinLevel) + ".." +
-            std::to_string(reks::report::kMaxLevel) + ", got " + std::to_string(report_level),
+            std::to_string(reks::report::kMaxLevel) + ", got " + std::to_string(report_level_),
             false);
-    reks::report::set_level(report_level);
+    install_report_level();
 
     subclass_init();
 
@@ -2400,9 +2403,8 @@ void REKS::reks_common_init() {
 
     si_computed_ = false;
 
-    // FON interpolant delta (process-wide global).
-    reks::delta_interp = options_.get_double("REKS_FON_INTERP_DELTA");
-    if (reks::delta_interp < 0.0)
+    fon_interp_delta_ = options_.get_double("REKS_FON_INTERP_DELTA");
+    if (fon_interp_delta_ < 0.0)
         reks::report::input_error("REKS_FON_INTERP_DELTA must be >= 0.", false);
 
     // Per-generation FON floor from REKS_<G>_FON (G = N/M/U/V/W/X/Y/Z for gen 0..7).
@@ -3348,7 +3350,7 @@ void REKS::reks_common_init() {
     // Source vectors are not read again, so move them in.
     sa_cassette_ = reks::studio::make_cassette(
         catalog_, std::move(sa_Ks), std::move(sa_weights),
-        reks::studio::CassetteRole::SA,
+        reks::studio::CassetteRole::SA, fon_interp_delta_,
         std::move(extra_microstates), std::move(extra_weights));
     // Pre-SCF input check: the SA ensemble holds the scheme-0 PPS that sets E0 of the Scalar dressing.
     if (si_dress_ && (si_source.empty() ||
@@ -3431,7 +3433,7 @@ void REKS::reks_common_init() {
         timer_on("REKS: make_cassette");
         reks::studio::Cassette c = reks::studio::make_cassette(
             catalog_sector_view(s), std::move(sl_copy), {},
-            reks::studio::CassetteRole::SI);
+            reks::studio::CassetteRole::SI, fon_interp_delta_);
         timer_off("REKS: make_cassette");
         c.run_sector = s;
         if (!si_store.empty()) {
@@ -3503,7 +3505,7 @@ void REKS::reks_common_init() {
         }
         std::string fon = (use_trah_ && !use_gvb_diis_) ? "joint with the orbitals (TRAH)"
                                                         : "projected Newton";
-        reks::report::append_printf(fon, ", interpolation delta %.2f", reks::delta_interp);
+        reks::report::append_printf(fon, ", interpolation delta %.2f", fon_interp_delta_);
         std::vector<std::pair<std::string, std::string>> solver = {{"Orbital solver", orbital},
                                                                    {"FON solver", fon}};
         if (ms_xc_) {
@@ -3541,10 +3543,10 @@ void REKS::reks_common_init() {
             outfile->Printf(")");
         }
         outfile->Printf("\n");
-        outfile->Printf("      Report level:        %d\n",
-                        static_cast<int>(reks::report::level()));
+        outfile->Printf("      Report level:        %d\n", report_level_);
         outfile->Printf("      f_interp sanity:     f(0)=%.4f f(0.25)=%.4f f(0.5)=%.4f f(1)=%.4f\n",
-                        reks::f_interp(0.0), reks::f_interp(0.25), reks::f_interp(0.5), reks::f_interp(1.0));
+                        reks::f_interp(0.0, fon_interp_delta_), reks::f_interp(0.25, fon_interp_delta_),
+                        reks::f_interp(0.5, fon_interp_delta_), reks::f_interp(1.0, fon_interp_delta_));
         outfile->Printf("\n");
     }
 
@@ -3765,7 +3767,7 @@ void REKS::compute_weighting_factors() {
                 outfile->Printf("%.6f%s", nj, j + 1 < w ? ", " : "");
                 prod *= nj;
             }
-            outfile->Printf("), f = %.6f\n", reks::f_interp(prod));
+            outfile->Printf("), f = %.6f\n", reks::f_interp(prod, fon_interp_delta_));
         }
         outfile->Printf("  SA config weights:");
         for (int K : sa_cassette_.K_indices) {
@@ -5032,7 +5034,7 @@ void REKS::build_si_pools() {
             union_K.erase(std::unique(union_K.begin(), union_K.end()), union_K.end());
             timer_on("REKS: make_cassette");
             si_pools_[s] = reks::studio::make_cassette(catalog_sector_view(s), std::move(union_K), {},
-                                                       reks::studio::CassetteRole::SI);
+                                                       reks::studio::CassetteRole::SI, fon_interp_delta_);
             timer_off("REKS: make_cassette");
             si_pools_[s].run_sector = s;
         }
@@ -5277,6 +5279,7 @@ void REKS::publish_env_state_roots() {
 }
 
 std::tuple<bool, double, double> REKS::env_state_step(bool inner_converged) {
+    install_report_level();
     const double e_full = options_.get_double("E_CONVERGENCE");
     const double d_full = options_.get_double("D_CONVERGENCE");
     if (!env_state_mode()) return {false, e_full, d_full};
@@ -5627,6 +5630,7 @@ std::vector<std::array<std::string, 4>> REKS::molden_kinds() const {
 }
 
 std::string REKS::references_block(bool nac) const {
+    install_report_level();
     if (!reports(3)) return "";
     // (method, reference) in the order the methods build on each other; an empty method
     // continues the one above.
@@ -6869,6 +6873,7 @@ void REKS::compute_sa_energies() {
 }
 
 void REKS::form_D() {
+    install_report_level();
     timer_on("REKS: form_D");
     if (!staged_) form_frame_densities();
     if (reports(4) && iteration_ == opened_iter_ && iteration_ != last_logged_iter_) {
@@ -6960,6 +6965,7 @@ void REKS::evaluate_frame() {
 }
 
 void REKS::form_G() {
+    install_report_level();
     timer_on("REKS: form_G");
     // New SCF iteration: reset the per-iteration timers.
     if (reports(4) && iteration_ >= 0 && iteration_ != opened_iter_) {
@@ -7140,6 +7146,7 @@ void REKS::report_convergence_quality() {
 
 // SAD iteration: Fa_ = H_ + G_ of the SAD density; any other start takes the REKS Fock.
 void REKS::form_initial_F() {
+    install_report_level();
     if (!sad_) {
         form_F();
         return;
@@ -7154,6 +7161,7 @@ void REKS::form_initial_F() {
 // Builds the REKS coupling Fock (reel_.F_reks_MO/F_reks); once GVB-DIIS is active
 // also runs the orbital-update step, else leaves Fa_/Fb_ = F_reks.
 void REKS::form_F() {
+    install_report_level();
     timer_on("REKS: form_F");
     ScopedStage _ss_form_F(reports(4) ? &scf_iter_times_ : nullptr, "form_F");
     if (reports(4) && iteration_ <= 2) {
@@ -7398,6 +7406,7 @@ void REKS::form_F() {
 //   PLAIN and burn-in: ||g_orb|| of the current point.
 // The SAD iteration has no REKS Fock and returns 0 (not tested by the SCF loop).
 double REKS::compute_orbital_gradient(bool, int) {
+    install_report_level();
     if (iteration_ == 0 && sad_) return 0.0;
 
     if (trah_live() && iteration_ > 0) {
@@ -7435,6 +7444,7 @@ double REKS::compute_orbital_gradient(bool, int) {
 // iter<=0: a guess without read orbitals (SAD, Huckel, ...) takes Ca_ from Fa_; read orbitals are kept. Afterwards:
 // the step goes to the stage buffers, the evaluated state stays live.
 void REKS::form_C(double shift) {
+    install_report_level();
     timer_on("REKS: form_C");
     ScopedStage _ss_form_C(reports(4) ? &scf_iter_times_ : nullptr, "form_C");
     if (iteration_ <= 0) {
@@ -7804,6 +7814,7 @@ void REKS::form_C_step(double shift) {
 // SAD-guess branch returns the RHF-style component energy of Da_; otherwise the SA
 // total E_SA = sum_L C_L E_L (E_L carries E_-D).
 double REKS::compute_E() {
+    install_report_level();
     if (sad_ && iteration_ <= 0) {
         double one_electron_E = 2.0 * Da_->vector_dot(h_eff());
         double kinetic_E = 2.0 * Da_->vector_dot(T_);
@@ -8240,6 +8251,7 @@ double REKS::active_pr_min() const {
 // is left alone. Jacobi sweeps over the pairs of every SCF-pair geminal repeat until a sweep rotates nothing;
 // each rotation lowers the geminal IPR by 2 r x > r.
 bool REKS::geminal_deloc_start() {
+    install_report_level();
     const int n_act = static_cast<int>(active_mo_indices_.size());
     geminal_deloc_C0_ = Ca_->clone();
     geminal_deloc_signs0_ = reks::capture_root_signs(reel_, sa_cassette_, fon_blocks_);
@@ -8336,6 +8348,7 @@ bool REKS::geminal_deloc_start() {
 // Keeps the rotated solution if converged with E_SA < E_SA(before) - E_CONVERGENCE; otherwise restores
 // the orbitals saved in geminal_deloc_start. Returns true when the SCF restarts.
 bool REKS::geminal_deloc_finish(bool converged) {
+    install_report_level();
     const double E1 = energies_["REKS SA"];
     const bool keep = converged && E1 < geminal_deloc_E0_ - options_.get_double("E_CONVERGENCE");
     if (reports(2)) {

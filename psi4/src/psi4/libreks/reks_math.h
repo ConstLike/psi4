@@ -30,12 +30,13 @@
 #define REKS_MATH_H
 
 /// @file reks_math.h
-/// @brief Pure math primitives for REKS(N,M): f(x) interpolant + derivatives,
-/// symmetric and generalized (Lowdin) eigensolvers. All functions inline.
+/// @brief Pure math primitives for REKS(N,M): symmetric and generalized (Lowdin)
+/// eigensolvers; the f(x) interpolant via reks_interp.h. All functions inline.
 
 #include <vector>
 #include <cmath>
 #include <string>
+#include "reks_interp.h"
 #include "reks_si_types.h"
 #include "psi4/libpsi4util/exception.h"
 #include "psi4/libqt/qt.h"
@@ -46,9 +47,6 @@
 
 namespace psi {
 namespace reks {
-
-/// Interpolation parameter delta for the FON interpolant f(x). Process-wide.
-inline double delta_interp = 0.4;
 
 /// Unit roundoff of double, u = eps / 2.
 constexpr double kUnitRoundoff = 0.5 * std::numeric_limits<double>::epsilon();
@@ -107,39 +105,6 @@ inline void block_to_span(const double* A, int n, double* v, int stride) {
     size_t b = 0;
     for (int p = 0; p < n; ++p)
         for (int q = p; q < n; ++q, ++b) v[b * stride] = A[static_cast<size_t>(p) * n + q];
-}
-
-/// f(x) = x^e(x), e = 1 - c (x + delta), c = 1/(2(1+delta)), x = n_p*n_q in [0,1].
-/// f = 0 for x <= 0, f = 1 for x >= 1.
-inline double f_interp(double x) {
-    if (x <= 0.0) return 0.0;
-    if (x >= 1.0) return 1.0;
-
-    const double c = 0.5 / (1.0 + delta_interp);
-    const double exponent = 1.0 - c * (x + delta_interp);
-
-    return std::pow(x, exponent);
-}
-
-/// Value and first two derivatives of f_interp at one point.
-struct FJet { double f, d1, d2; };
-
-/// f = f_interp(x), d1 = f'(x) = f t1, d2 = f''(x) = f (t1^2 + t2) on (0,1] with
-/// t1 = e/x - c ln x, t2 = -e/x^2 - 2c/x; d1 = d2 = 0 for x <= 1e-14 and x > 1.
-/// f'(1) = 1/2 (left derivative): the pair window x = n(2-n) peaks at x = 1 for n = 1.
-inline FJet f_interp_jet(double x) {
-    if (x > 1.0) return {1.0, 0.0, 0.0};
-    if (x <= 1e-14) return {f_interp(x), 0.0, 0.0};
-
-    const double c = 0.5 / (1.0 + delta_interp);
-    const double exponent = 1.0 - c * (x + delta_interp);
-    const double f = std::pow(x, exponent);
-    const double log_x = std::log(x);
-
-    const double term1 = exponent / x - c * log_x;
-    const double term2 = -exponent / (x * x) - 2.0 * c / x;
-
-    return {f, f * term1, f * (term1 * term1 + term2)};
 }
 
 /// Stable permutation ordering occ[0..width-1] non-increasing:

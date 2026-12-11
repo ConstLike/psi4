@@ -286,7 +286,7 @@ struct Cassette {
     IntSpan       config_microstate_writes(int K) const;
     ConfigDepView config_dep(int K) const;
     /// Overlap_value rows of the diagonal overlap of config K, ids local to K's sector:
-    ///   S_KK = coupling::eval_pair_S(config_overlap_rows(K), coupling_pools(), fons).
+    ///   S_KK = coupling::eval_pair_S(config_overlap_rows(K), coupling_pools(), fons, ctx).
     /// K must be a config of the cassette; never empty; valid for the cassette's lifetime.
     I64Span       config_overlap_rows(int K) const;
     /// Catalog record for L < n_catalog_microstates, runtime extra determinant beyond.
@@ -377,6 +377,8 @@ struct Cassette {
     int count_RDM_cells(int64_t cell_off, int cell_n, int N_active, unsigned char* seen) const;
 
     int sector() const { return run_sector; }
+    /// Parameter delta of the FON interpolant f(x).
+    double fon_delta() const { return fon_delta_; }
 
     /// Whole-pool active geminals of generation gen (aggregate over sectors).
     const std::vector<int>& geminals_active_gen(int gen) const {
@@ -481,9 +483,11 @@ struct Cassette {
     std::vector<BlockPools> file_pools_;
     /// WeightDepth over the weight terms of the records.
     WeightDepth weight_depth_;
+    /// Parameter delta of the FON interpolant f(x) in every weight this cassette evaluates.
+    double fon_delta_ = 0.0;
 
     friend Cassette make_cassette(Catalog, std::vector<int>, std::vector<double>,
-                                  CassetteRole, std::vector<Microstate>,
+                                  CassetteRole, double, std::vector<Microstate>,
                                   std::vector<double>);
 };
 
@@ -492,11 +496,13 @@ struct Cassette {
 /// K_indices. SA role unions each config's diagonal H[K,K] dependencies; SI role
 /// adds every pairwise off-diagonal H[K_i,K_j] dependency. K_weights is parallel
 /// to K_indices and empty for an SI pool; extra_microstates/extra_weights append
-/// runtime SA-only determinants beyond the catalog (empty for SI pools).
+/// runtime SA-only determinants beyond the catalog (empty for SI pools);
+/// fon_delta = parameter delta of the FON interpolant.
 Cassette make_cassette(Catalog                 catalog,
                        std::vector<int>          K_indices,
                        std::vector<double>       K_weights,
                        CassetteRole              role,
+                       double                    fon_delta,
                        std::vector<Microstate>   extra_microstates = {},
                        std::vector<double>       extra_weights     = {});
 

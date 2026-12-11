@@ -1903,10 +1903,11 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
     const studio::Catalog& cat = cassette_view(si_cassette);
     const studio::coupling::CouplingPools cp = cat.coupling_pools();
     const studio::SelectorPacks packs = studio::decode_selector_packs(cat);
+    const double fon_delta = si_cassette.fon_delta();
     // FON factors depend only on the snapshot, not on the config or pair; cache once.
     std::vector<double> fon_cache;
     studio::build_fon_cache(cp.factor, si_cassette.n_factor(), cp.fon_value, cp.fon_value_ref,
-                            fons, &f_interp, fon_cache);
+                            fons, fon_delta, fon_cache);
 
     // Dressing: the dress_hq rows [d; q] of the cassette's file are walked like the SI pairs, over the dress pools
     // (cells without FON windows). Cell weight of target t < nD (response columns 2t ket, 2t + 1 bra):
@@ -2031,7 +2032,7 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
         // four-orbital (K2c ERI) terms into the weight of their index row; target t scaled by w[t].
         auto pair_terms = [&](const auto& reader, const double* fac, const double* w) {
             studio::coupling::for_each_pair_H_term(
-                cur.values(), cp, packs, reader, fac,
+                cur.values(), cp, packs, reader, studio::EvalCtx{fon_delta, fac},
                 [&](double v, int64_t L, const auto&) { scatter(W_L_t, L, w, v); },
                 [&](double v, const auto& f) { scatter(w3_t, f.index, w, v); },
                 [&](double v, const auto& g) { scatter(w4_t, g.index, w, v); });
@@ -2115,7 +2116,7 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
                         for (int t = 0; t < nD; ++t) cc[t] = x[2 * t + 1] * zq[2 * t] + x[2 * t] * zq[2 * t + 1];
                     }
                     studio::coupling::for_each_pair_H_term(
-                        cur_d.values(), cp_d, packs_d, fons, nullptr,
+                        cur_d.values(), cp_d, packs_d, fons, studio::EvalCtx{fon_delta, nullptr},
                         [&](double v, int64_t L, const auto&) { scatter(W_L_t, L, cc.data(), v); },
                         [&](double v, const auto& f) { scatter(w3d_t, f.index, cc.data(), v); },
                         [&](double v, const auto& g) { scatter(w4d_t, g.index, cc.data(), v); });

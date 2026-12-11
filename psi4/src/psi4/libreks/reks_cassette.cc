@@ -82,8 +82,8 @@ void append_overlap_rows(const CatalogFile& f, int k, std::vector<int64_t>& dst)
 }
 
 // Jet context of a snapshot: widths per FON cell with families, per geminal slot without.
-DerivCtx deriv_ctx(const FONSnapshot& fons, const std::vector<int>& geminal_widths) {
-    DerivCtx ctx{ ::psi::reks::f_interp, ::psi::reks::f_interp_jet, {} };
+DerivCtx deriv_ctx(double delta, const FONSnapshot& fons, const std::vector<int>& geminal_widths) {
+    DerivCtx ctx{ delta, {} };
     for (int gen = 0; gen < kMaxGen; ++gen) ctx.width[gen] = fon_cell_widths(fons, geminal_widths, gen).data();
     return ctx;
 }
@@ -382,7 +382,7 @@ std::shared_ptr<const FamilyBlocks> make_family_blocks(const Cassette& c, const 
         F.ref_fons.layers[gen].resize(static_cast<size_t>(cat.n_geminals()));
         for (int g = 0; g < cat.n_geminals(); ++g) F.ref_fons.layers[gen][g] = reference_fon(T[g]);
     }
-    build_fon_cache(c.factor(), c.n_factor(), c.fon_value(), c.fon_value_ref(), F.ref_fons, &::psi::reks::f_interp,
+    build_fon_cache(c.factor(), c.n_factor(), c.fon_value(), c.fon_value_ref(), F.ref_fons, c.fon_delta(),
                     F.ref_cache);
     return fb;
 }
@@ -397,10 +397,12 @@ Cassette make_cassette(Catalog                 catalog,
                        std::vector<int>          K_indices,
                        std::vector<double>       K_weights,
                        CassetteRole              role,
+                       double                    fon_delta,
                        std::vector<Microstate>   extra_microstates,
                        std::vector<double>       extra_weights) {
     Cassette c;
     c.catalog_   = catalog;
+    c.fon_delta_ = fon_delta;
     c.K_indices = std::move(K_indices);
     c.K_weights = std::move(K_weights);
     c.extra_microstates = std::move(extra_microstates);
@@ -719,7 +721,7 @@ void Cassette::compute_C_L(int K, const FONSnapshot& fons,
     if (!r.weight) return;
     const BlockPools& bp = file_pools_[r.file];
     with_reader_cache(fons, K, fon_cache, [&](const auto& v, const double* fac) {
-        eval_weight(bp, r.weight->cell_off, r.weight->cell_n, v, EvalCtx{ ::psi::reks::f_interp, fac }, C_L);
+        eval_weight(bp, r.weight->cell_off, r.weight->cell_n, v, EvalCtx{ fon_delta_, fac }, C_L);
     });
 }
 
@@ -734,7 +736,7 @@ void Cassette::compute_weight_derivs(int gen, int K, int g, int comp,
         d2C.resize(catalog_.n_microstates());
     for (int L : r.dep.microstate_writes) { dC[L] = 0.0; d2C[L] = 0.0; }
     if (!r.weight) return;
-    const DerivCtx dctx = deriv_ctx(fons, geminal_widths);
+    const DerivCtx dctx = deriv_ctx(fon_delta_, fons, geminal_widths);
     const BlockPools& bp = file_pools_[r.file];
     visit_family_fons(fons, K, [&](const auto& v) {
         eval_weight_deriv(bp, r.weight->cell_off, r.weight->cell_n, v, dctx, gen, g, comp, dC, d2C);
@@ -752,7 +754,7 @@ void Cassette::compute_mixed_weight_derivs(int K, int gen_i, int g_i, int c_i,
     // Same DOF twice is not a mixed derivative; distinct comps of one geminal are.
     if (gen_i == gen_j && g_i == g_j && c_i == c_j) return;
     if (!r.weight) return;
-    const DerivCtx dctx = deriv_ctx(fons, geminal_widths);
+    const DerivCtx dctx = deriv_ctx(fon_delta_, fons, geminal_widths);
     const BlockPools& bp = file_pools_[r.file];
     visit_family_fons(fons, K, [&](const auto& v) {
         eval_weight_mixed_deriv(bp, r.weight->cell_off, r.weight->cell_n, v, dctx, gen_i, g_i, c_i, gen_j, g_j,
@@ -771,8 +773,7 @@ int Cassette::compute_RDM_cells(int K, int64_t cell_off, int cell_n, const FONSn
                                 const double* fon_cache) const {
     const BlockPools& bp = file_pools_[catalog_.sector_entry(catalog_.active_sector()).file];
     return with_reader_cache(fons, K, fon_cache, [&](const auto& v, const double* fac) {
-        return eval_rdm_cells(bp, cell_off, cell_n, v, EvalCtx{ ::psi::reks::f_interp, fac }, N_active, transpose,
-                              out);
+        return eval_rdm_cells(bp, cell_off, cell_n, v, EvalCtx{ fon_delta_, fac }, N_active, transpose, out);
     });
 }
 
@@ -836,7 +837,7 @@ SharedDets Cassette::shared_dets() const {
 void Cassette::eval_shared_det_coeff_jet(int64_t term, int K, const FONSnapshot& fons,
                                          int gen, int g, int comp, double& value, double& deriv) const {
     const CatalogFile& f = catalog_.file();
-    const DerivCtx dctx = deriv_ctx(fons, geminal_widths);
+    const DerivCtx dctx = deriv_ctx(fon_delta_, fons, geminal_widths);
     visit_family_fons(fons, K, [&](const auto& v) {
         eval_shared_det_term_jet(f.shared_det_term()[term], f.factor(), f.factor_ref(), f.factor_window(),
                                  f.coeff_palette(), f.fon_value(), f.fon_value_ref(), v, dctx, gen, g, comp, value,

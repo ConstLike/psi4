@@ -156,10 +156,10 @@ ReaderCaches make_reader_caches(const Cassette& cassette, const coupling::Coupli
                                 const FONSnapshot& fons, const FonVarIndex* index) {
     ReaderCaches rc;
     rc.families = fons.families.get();
-    build_fon_cache(cp.factor, n_factor, cp.fon_value, cp.fon_value_ref, fons, &f_interp, rc.fac0);
+    const double delta = cassette.fon_delta();
+    build_fon_cache(cp.factor, n_factor, cp.fon_value, cp.fon_value_ref, fons, delta, rc.fac0);
     if (index)
-        build_fon_deriv_cache(cp.factor, n_factor, cp.fon_value, cp.fon_value_ref, *index, fons, &f_interp,
-                              &f_interp_jet, rc.dfac0);
+        build_fon_deriv_cache(cp.factor, n_factor, cp.fon_value, cp.fon_value_ref, *index, fons, delta, rc.dfac0);
     if (!rc.families) return rc;
     // One cache per non-primary family present in the cassette, built from the FONs of its root.
     rc.slot.assign(rc.families->families.size(), -1);
@@ -176,10 +176,9 @@ ReaderCaches make_reader_caches(const Cassette& cassette, const coupling::Coupli
 #pragma omp parallel for schedule(dynamic, 1)
     for (int e = 0; e < ne; ++e) {
         const FamilyFons v = family_fons(fons, roots[e]);
-        build_fon_cache(cp.factor, n_factor, cp.fon_value, cp.fon_value_ref, v, &f_interp, rc.fac[e]);
+        build_fon_cache(cp.factor, n_factor, cp.fon_value, cp.fon_value_ref, v, delta, rc.fac[e]);
         if (index)
-            build_fon_deriv_cache(cp.factor, n_factor, cp.fon_value, cp.fon_value_ref, *index, v, &f_interp,
-                                  &f_interp_jet, rc.dfac[e]);
+            build_fon_deriv_cache(cp.factor, n_factor, cp.fon_value, cp.fon_value_ref, *index, v, delta, rc.dfac[e]);
     }
     return rc;
 }

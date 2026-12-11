@@ -152,6 +152,7 @@ void append_table(std::string& buf, const std::string& head, std::vector<std::st
 }  // namespace
 
 SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
+    wfn->install_report_level();
     auto molecule = wfn->molecule();
     auto basisset = wfn->basisset();
     const int natom = molecule->natom();

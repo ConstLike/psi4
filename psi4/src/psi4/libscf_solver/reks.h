@@ -49,6 +49,7 @@
 #include "psi4/libreks/reks_population.h"
 #include "psi4/libreks/reks_properties.h"
 #include "psi4/libreks/reks_report.h"
+#include "psi4/libreks/reks_report_level.h"
 #include "psi4/libreks/reks_fon_relax.h"
 #include "psi4/libreks/reks_grad_arch.h"
 #include "psi4/libreks/reks_stage.h"
@@ -235,6 +236,12 @@ class REKS : public HF {
     std::vector<int> active_mo_indices_;
 
     bool si_computed_ = false;
+
+    /// Parameter delta of the FON interpolant f(x) (REKS_FON_INTERP_DELTA).
+    double fon_interp_delta_ = 0.0;
+
+    /// REKS_REPORT_LEVEL of this wavefunction.
+    int report_level_ = 2;
 
     /// Per-cassette SI diagonalization result, indexed like si_cassettes_.
     std::vector<reks::SIResult> si_results_;
@@ -989,6 +996,9 @@ class REKS : public HF {
          Options& options, std::shared_ptr<PSIO> psio);
     ~REKS() override;
 
+    /// Makes report_level_ the level every reks::report::reports() call reads.
+    void install_report_level() const { reks::report::set_level(report_level_); }
+
     /// Create C1 symmetry deep copy
     std::shared_ptr<REKS> c1_deep_copy(std::shared_ptr<BasisSet> basis);
 
@@ -1051,7 +1061,7 @@ class REKS : public HF {
         const auto& layer = reel_.fon_state[s].layers[0];
         if (g < 0 || g >= static_cast<int>(layer.size())) return 0.0;
         const auto& fon = layer[g];
-        return reks::f_interp(fon.n[0] * fon.n[1]);
+        return reks::f_interp(fon.n[0] * fon.n[1], fon_interp_delta_);
     }
 
     /// Get SI Hamiltonian matrix (pre-diagonalization)
@@ -1226,7 +1236,7 @@ class REKS : public HF {
     /// read off REKS_REPORT_LEVEL: level 2 is the plain run report and the silent
     /// baseline here, and every level above it opens one more tier.
     [[nodiscard]] int reks_debug() const {
-        const int extra = reks::report::level() - 2;
+        const int extra = report_level_ - 2;
         return extra > 0 ? extra : 0;
     }
 
