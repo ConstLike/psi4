@@ -127,9 +127,6 @@ HeffResult Phase::spectral(size_t kc, const studio::Cassette& cassette, SIResult
     h.E_si.assign(sir.energies.begin(), sir.energies.begin() + h.n_rows);
     h.X_si = std::move(sir.coeffs);
     h.X_si.resize(static_cast<size_t>(h.n_rows) * n);
-    // Davidson rows come oriented; the direct path orients here.
-    if (!sir.iterative)
-        for (int m = 0; m < h.n_rows; ++m) orient_by_largest(h.X_si.data() + static_cast<size_t>(m) * n, n);
     h.ghost_energies = std::move(sir.ghost_energies);
     h.ghost_coeffs = std::move(sir.ghost_coeffs);
     if (!keep_response) std::vector<double>().swap(h.ghost_coeffs);

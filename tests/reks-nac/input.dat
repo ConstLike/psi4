@@ -3,7 +3,8 @@
 import numpy as np
 
 # H4 chain, HF/6-31G(d), SI-REKS(4,4), cassette [[0,1]], pair (0,1): d_full. Reference FD-verified
-# (wavefunction overlap, z of every atom) to 2.5e-5.
+# (wavefunction overlap, z of every atom) to 2.5e-5; its sign follows the SI state signs: leading
+# coefficient of every SI state positive.
 psi4.core.clean_options()
 
 molecule h4 {
@@ -49,7 +50,7 @@ ce = 0
 dfull = np.asarray(wfn.array_variable(f"SSR NAC 0 1 CASSETTE {ce}"))
 
 # z-components; x, y vanish on the chain axis.  #TEST
-REF_DFULL = [+0.1267545347, -0.3532955042, +0.4520393719, -0.2254984024]  #TEST
+REF_DFULL = [-0.1267545347, +0.3532955042, -0.4520393719, +0.2254984024]  #TEST
 
 ATOL = 1.0e-5
 for a in range(4):  #TEST

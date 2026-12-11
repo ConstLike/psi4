@@ -1935,8 +1935,7 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
     }
 
     // Output: theta + shift, config-space vectors c = X' x for the first n_out roots (n_vec, or every
-    // computed root with all_vectors), each signed so that its largest |component| (lowest index on ties)
-    // is positive.
+    // computed root with all_vectors).
     out.energies.resize(k_t);
     for (int j = 0; j < k_t; ++j) out.energies[j] = theta[j] + A.shift();
     const int n_out = set.all_vectors ? k_t : n_vec;
@@ -1948,7 +1947,6 @@ DavidsonResult davidson(const SIHamiltonian& H, const BlockedMatrix& S,
     for (int j = 0; j < n_out; ++j) {
         double* const row = out.coeffs.data() + static_cast<size_t>(j) * n;
         for (int i = 0; i < n; ++i) row[i] = W[static_cast<size_t>(i) * n_out + j];
-        orient_by_largest(row, n);
     }
     for (int j = 0; j < k_t; ++j) {
         out.max_residual = std::max(out.max_residual, res[j]);

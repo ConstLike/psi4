@@ -10,7 +10,7 @@ ref = {                                                                         
                    -1.550218716242, -1.455621027337],                                      #TEST
     "uh3 g.v": [0.027432040728, 0.021292299672],                                           #TEST
     "uh3 sqrt E_SA": -1.705457098740,                                                      #TEST
-    "uh3 sqrt d01.v": 0.583872940598,                                                      #TEST
+    "uh3 sqrt d01.v": -0.583872940598,                                                     #TEST
     "u4 E_SA": -1.396711390085,                                                            #TEST
     "u4 n": [1.599011808417, 0.388517395769, 0.012470749095],                              #TEST
     "uh3 TRAH E_SA": -1.737157433234,                                                      #TEST
@@ -114,7 +114,8 @@ compare_values(ref["uh3 E_SA"], wfn.variable("SCF TOTAL ENERGY"), 10, "h3 GVB-DI
 compare_values([1.0, -1.0, 1.0], signs(wfn), 12, "h3 GVB-DIIS restart: root signs (+-+)")  #TEST
 
 # h3, REKS_FON_INTERP_DELTA 1e12 (FONs interior), full SI pool: the pattern is (-++); NAC d_01 FD-confirmed
-# (wavefunction-overlap FD, Richardson over h = 0.005 and 0.01 bohr, all 12 coordinates: <= 7.4e-8).
+# (wavefunction-overlap FD, Richardson over h = 0.005 and 0.01 bohr, all 12 coordinates: <= 7.4e-8); its sign follows
+# the SI state signs: leading coefficient of every SI state positive.
 _, wfn = run({**uh3, **gvb, "reks_fon_interp_delta": 1e12, "si_reks_configs": [[["full"]]],
               "si_reks_nac": [[[0, 1]]]}, "h4_rhf.npy", gradient)
 compare_values(ref["uh3 sqrt E_SA"], wfn.variable("SCF TOTAL ENERGY"), 9, "h3 delta 1e12: E_SA")  #TEST

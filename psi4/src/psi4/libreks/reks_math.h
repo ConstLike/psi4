@@ -126,12 +126,18 @@ inline void apply_perm(double* a, const std::vector<int>& perm, int width) {
     for (int k = 0; k < width; ++k) a[k] = tmp[k];
 }
 
-/// Sign of the vector x[0..n): x <- -x when its largest |component| (lowest index on ties) is negative.
+/// Sign of the vector x[0..n): x <- -x when its leading component x_l is negative,
+///   l = min { i : |x_i| >= (1 - sqrt(eps)) max_j |x_j| }.
+/// Magnitudes within the relative window sqrt(eps) are ties, resolved by the lowest index: an eigenvector
+/// is fixed only to the square root of the precision of its eigenvalue, so components equal by symmetry
+/// differ by rounding below sqrt(eps) and their order is not a property of the state.
 inline void orient_by_largest(double* x, int n) {
-    int i_max = 0;
-    for (int i = 1; i < n; ++i)
-        if (std::abs(x[i]) > std::abs(x[i_max])) i_max = i;
-    if (n > 0 && x[i_max] < 0.0)
+    double x_max = 0.0;
+    for (int i = 0; i < n; ++i) x_max = std::max(x_max, std::abs(x[i]));
+    const double lead = (1.0 - std::sqrt(std::numeric_limits<double>::epsilon())) * x_max;
+    int l = 0;
+    while (l < n && std::abs(x[l]) < lead) ++l;
+    if (l < n && x[l] < 0.0)
         for (int i = 0; i < n; ++i) x[i] = -x[i];
 }
 

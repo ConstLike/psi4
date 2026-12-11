@@ -144,7 +144,8 @@ for func in ("hf", "bhhlyp"):
         continue
     # HF only: the trace identity holds for the Slater-Condon diagonal, and the gradient/NAC references are
     # FD-confirmed (5-point FD along v, h = 1e-3 bohr: S0, S1 <= 9e-9; NAC by the wavefunction-overlap FD
-    #   d_01 = [<0(-h)|1(+h)> - <1(-h)|0(+h)>] / (4h), Richardson over h and 2h, 4.2e-8).
+    #   d_01 = [<0(-h)|1(+h)> - <1(-h)|0(+h)>] / (4h), Richardson over h and 2h, 4.2e-8); the sign of d_01 follows
+    # the SI state signs: leading coefficient of every SI state positive.
     Hm = active_hamiltonian(wfn, 4, 3)
     ms1 = [bits([0, 1, 2], [p]) for p in range(3)]
     compare_values(sum(Hm[s, s] for s in ms1), t_full.sum(), 9,  #TEST

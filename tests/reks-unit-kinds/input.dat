@@ -22,10 +22,10 @@ ref = {                                                                         
                    0.005041268391, -0.001209457931, -0.006033407958, 0.016910719854, 0.002100197437,         #TEST
                    -0.001693435283, -0.016202116987, -0.000891753865, 0.005836050558, -0.007534358921,       #TEST
                    -0.000435990045, -0.003249850400, 0.024265661994],                                        #TEST
-    "h6 sqrt d01": [-0.000022505875, -0.006607031141, -0.119660877570, 0.001394210469, -0.000971289422,      #TEST
-                    -0.113671406868, -0.006165926446, -0.005834903101, -0.141117262081, -0.007981141914,     #TEST
-                    -0.009289378281, -0.186618018727, 0.006994195271, 0.007776079017, -0.120238126878,       #TEST
-                    0.004823617556, 0.008330558995, -0.127721325029],                                        #TEST
+    "h6 sqrt d01": [0.000022505875, 0.006607031141, 0.119660877570, -0.001394210469, 0.000971289422,          #TEST
+                    0.113671406868, 0.006165926446, 0.005834903101, 0.141117262081, 0.007981141914,          #TEST
+                    0.009289378281, 0.186618018727, -0.006994195271, -0.007776079017, 0.120238126878,        #TEST
+                    -0.004823617556, -0.008330558995, 0.127721325029],                                       #TEST
     # reks54_uh3, H5, delta 0.4                                                                              #TEST
     "h5 E_SA": -2.175709625948,                                                                              #TEST
     "h5 n": [1.999958183641, 1.999413803671, 1.000000000000, 0.000628012688],                                #TEST
@@ -175,7 +175,8 @@ compare_values(ref["h6 sqrt Q"], q, 8, "reks65_uh32 sqrt limit: SI 2S=4 roots") 
 compare_values(high_spin_roots(wfn, 5), q, 10, "reks65_uh32 sqrt limit: SI 2S=4 roots = exact quintet roots")  #TEST
 # HF SI gradients and NAC: references confirmed by central FD over every Cartesian component (5-point stencil,
 # h = 5e-3 bohr: S0 5.9e-9, S1 8.2e-10; NAC by the wavefunction-overlap FD
-#   d_01 = [<0(-h)|1(+h)> - <1(-h)|0(+h)>] / (4h), Richardson over h and 2h, 9.6e-9).
+#   d_01 = [<0(-h)|1(+h)> - <1(-h)|0(+h)>] / (4h), Richardson over h and 2h, 9.6e-9); the sign of d_01 follows
+# the SI state signs: leading coefficient of every SI state positive.
 g0, g1 = arr(wfn, "SSR ROOT 0 GRADIENT CASSETTE 0"), arr(wfn, "SSR ROOT 1 GRADIENT CASSETTE 0")
 d = arr(wfn, "SSR NAC 0 1 CASSETTE 0")
 compare_values(ref["h6 sqrt g0"], g0, 7, "reks65_uh32 sqrt limit: S0 gradient")  #TEST

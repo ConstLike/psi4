@@ -1109,6 +1109,15 @@ reks::SIResult diagonalize(SIHamiltonian H, BlockedMatrix S, double overlap_cuto
         }
     }
 
+    // Sign of every physical and ghost state row: leading component positive (orient_by_largest).
+    const int n_rows = static_cast<int>(result.coeffs.size() / static_cast<size_t>(n));
+    const int n_ghost_rows = static_cast<int>(result.ghost_coeffs.size() / static_cast<size_t>(n));
+#pragma omp parallel for schedule(static)
+    for (int i = 0; i < n_rows + n_ghost_rows; ++i)
+        orient_by_largest(i < n_rows ? result.coeffs.data() + static_cast<size_t>(i) * n
+                                     : result.ghost_coeffs.data() + static_cast<size_t>(i - n_rows) * n,
+                          n);
+
     result.hamiltonian = std::move(H);
     result.overlap     = std::move(S);
 
