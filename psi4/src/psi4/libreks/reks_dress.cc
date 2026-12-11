@@ -61,17 +61,21 @@ DressQPart DressQPart::decompose(std::vector<int> block_begin, const std::vector
     block_layout(Q.begin, Q.block_of_q, Q.g_off);
     Q.U.assign(Q.g_off.back(), 0.0);
     Q.lambda.assign(static_cast<size_t>(Q.n_q), 0.0);
-    // Per block: H_QQ^b = U lambda U^T, U[r*m + k] = component r of vector k.
+    // Per block: H_QQ^b = U lambda U^T, U[r*m + k] = component r of vector k. A LAPACK failure is
+    // recorded per block and thrown after the parallel region.
+    std::vector<EigenStatus> blk_status(nb);
 #pragma omp parallel for schedule(dynamic, 1)
     for (int b = 0; b < nb; ++b) {
         const int m = Q.dim(b);
         if (m == 0) continue;
         std::vector<double> lam, U;
-        lapack_diagonalize_consume(std::vector<double>(hqq.begin() + Q.g_off[b], hqq.begin() + Q.g_off[b + 1]), m,
-                                   lam, U);
+        blk_status[b] = lapack_diagonalize_consume_status(
+            std::vector<double>(hqq.begin() + Q.g_off[b], hqq.begin() + Q.g_off[b + 1]), m, lam, U);
+        if (blk_status[b].info != 0) continue;
         std::copy(U.begin(), U.end(), Q.U.begin() + Q.g_off[b]);
         std::copy(lam.begin(), lam.end(), Q.lambda.begin() + Q.begin[b]);
     }
+    for (const EigenStatus& status : blk_status) throw_on_lapack_failure(status);
     return Q;
 }
 

@@ -596,13 +596,13 @@ inline void evaluate_string_pairs(KernelWorker& kw, int chunk, int npoints, int 
                                   const std::vector<std::pair<int, int>>& pairs, const StringDensities& sd,
                                   const std::vector<OutputRoute>& routes, const ExchangeStrings* xs) {
     auto& bin = kw.bin;
-    double* brho_a = bin.at("RHO_A")->pointer();
-    double* brho_b = bin.at("RHO_B")->pointer();
-    double* bgaa = (ansatz >= 1) ? bin.at("GAMMA_AA")->pointer() : nullptr;
-    double* bgab = (ansatz >= 1) ? bin.at("GAMMA_AB")->pointer() : nullptr;
-    double* bgbb = (ansatz >= 1) ? bin.at("GAMMA_BB")->pointer() : nullptr;
-    double* btau_a = (ansatz >= 2) ? bin.at("TAU_A")->pointer() : nullptr;
-    double* btau_b = (ansatz >= 2) ? bin.at("TAU_B")->pointer() : nullptr;
+    double* brho_a = bin["RHO_A"]->pointer();
+    double* brho_b = bin["RHO_B"]->pointer();
+    double* bgaa = (ansatz >= 1) ? bin["GAMMA_AA"]->pointer() : nullptr;
+    double* bgab = (ansatz >= 1) ? bin["GAMMA_AB"]->pointer() : nullptr;
+    double* bgbb = (ansatz >= 1) ? bin["GAMMA_BB"]->pointer() : nullptr;
+    double* btau_a = (ansatz >= 2) ? bin["TAU_A"]->pointer() : nullptr;
+    double* btau_b = (ansatz >= 2) ? bin["TAU_B"]->pointer() : nullptr;
     std::vector<ExchangeStrings::AddIn> add(routes.size());
     if (xs)
         for (size_t r = 0; r < routes.size(); ++r) add[r] = xs->add_in(routes[r].name);
@@ -620,7 +620,7 @@ inline void evaluate_string_pairs(KernelWorker& kw, int chunk, int npoints, int 
         for (size_t r = 0; r < routes.size(); ++r) {
             const OutputRoute& route = routes[r];
             const ExchangeStrings::AddIn& a = add[r];
-            double* src = vals.at(route.name)->pointer();
+            double* src = vals[route.name]->pointer();
             for (int j = 0; j < nc; ++j) {
                 double* dst = (*route.base)[c0 + j] + (size_t)route.slice * npoints;
                 C_DCOPY(npoints, src + (size_t)j * npoints, 1, dst, 1);
@@ -640,9 +640,9 @@ inline void evaluate_string_pairs(KernelWorker& kw, int chunk, int npoints, int 
 inline void evaluate_strings(KernelWorker& kw, int chunk, int npoints, int ansatz, const StringDensities& sd,
                              ExchangeStrings& xs, const std::vector<int>* ids = nullptr) {
     auto& bin = kw.bin;
-    double* brho = bin.at("RHO_A")->pointer();
-    double* bgam = (ansatz >= 1) ? bin.at("GAMMA_AA")->pointer() : nullptr;
-    double* btau = (ansatz >= 2) ? bin.at("TAU_A")->pointer() : nullptr;
+    double* brho = bin["RHO_A"]->pointer();
+    double* bgam = (ansatz >= 1) ? bin["GAMMA_AA"]->pointer() : nullptr;
+    double* btau = (ansatz >= 2) ? bin["TAU_A"]->pointer() : nullptr;
     const int n = ids ? static_cast<int>(ids->size()) : static_cast<int>(xs.row.size());
     const int ncol = xs.ncol();
     for (int c0 = 0; c0 < n; c0 += chunk) {
@@ -661,7 +661,7 @@ inline void evaluate_strings(KernelWorker& kw, int chunk, int npoints, int ansat
         kw.t_functional += seconds_since(mark);
         mark = std::chrono::steady_clock::now();
         for (int c = 0; c < ncol; ++c) {
-            double* src = vals.at(xs.columns[c].name)->pointer();
+            double* src = vals[xs.columns[c].name]->pointer();
             for (int j = 0; j < nc; ++j) {
                 const int s = ids ? (*ids)[c0 + j] : c0 + j;
                 C_DCOPY(npoints, src + (size_t)j * npoints, 1, xs.row[s] + (size_t)c * npoints, 1);

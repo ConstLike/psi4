@@ -157,6 +157,8 @@ class LowdinOperator {
         lambda_.assign(na_, 0.0);
 
         // M_c = X_c^T (H_cc - shift S_cc) X_c = Q_c Lambda_c Q_c^T,  X'_c = X_c Q_c.
+        // A LAPACK failure is recorded per block and thrown after the parallel region.
+        std::vector<EigenStatus> blk_status(nb);
 #pragma omp parallel for schedule(dynamic, 1)
         for (int c = 0; c < nb; ++c) {
             const int b = S.dim(c);
@@ -184,13 +186,15 @@ class LowdinOperator {
             }
             symmetrize(M, p);
             std::vector<double> lam, Q;
-            lapack_diagonalize_consume(std::move(M), p, lam, Q);
+            blk_status[c] = lapack_diagonalize_consume_status(std::move(M), p, lam, Q);
+            if (blk_status[c].info != 0) continue;
             if (set.s_identity)
                 std::copy_n(Q.data(), static_cast<size_t>(b) * p, Xp_.data() + x_off_[c]);
             else
                 C_DGEMM('N', 'N', b, p, p, 1.0, Xc, p, Q.data(), p, 0.0, Xp_.data() + x_off_[c], p);
             for (int q = 0; q < p; ++q) lambda_[col_off_[c] + q] = lam[q];
         }
+        for (const EigenStatus& status : blk_status) throw_on_lapack_failure(status);
     }
 
     int na() const { return na_; }

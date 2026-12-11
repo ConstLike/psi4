@@ -170,9 +170,22 @@ inline void orient_by_largest(double* x, int n) {
         for (int i = 0; i < n; ++i) x[i] = -x[i];
 }
 
-inline void lapack_diagonalize(const double* A, int n,
-                               std::vector<double>& eigenvalues,
-                               std::vector<double>& eigenvectors);
+/// Outcome of one symmetric LAPACK eigensolve: info of the routine that ran (0 = success).
+struct EigenStatus {
+    int info = 0;
+    const char* routine = "";
+};
+
+/// Throws PSIEXCEPTION when status reports a LAPACK failure.
+inline void throw_on_lapack_failure(const EigenStatus& status) {
+    if (status.info != 0)
+        throw PSIEXCEPTION("reks: " + std::string(status.routine) + " failed, info=" +
+                           std::to_string(status.info));
+}
+
+inline EigenStatus lapack_diagonalize_consume_status(std::vector<double>&& a, int n,
+                                                     std::vector<double>& eigenvalues,
+                                                     std::vector<double>& eigenvectors);
 
 /// Orthonormal basis Q (column-major, ld = number of rows) in its leading m columns.
 struct OvRangeBasis {
@@ -241,10 +254,12 @@ inline void lapack_diagonalize_blocked(const BlockedMatrix& A,
     if (n == 0) return;
 
     // Components are independent eigenproblems writing disjoint slices; block sizes span
-    // orders of magnitude, hence dynamic scheduling.
+    // orders of magnitude, hence dynamic scheduling. A LAPACK failure is recorded per block
+    // and thrown after the parallel region.
     std::vector<int> eval_off(nb + 1, 0);
     for (int c = 0; c < nb; ++c) eval_off[c + 1] = eval_off[c] + static_cast<int>(comps[c].size());
     std::vector<double> blk_evals(n, 0.0);
+    std::vector<EigenStatus> blk_status(nb);
 #pragma omp parallel
     {
         std::vector<double> c_evals, c_evecs;
@@ -258,11 +273,14 @@ inline void lapack_diagonalize_blocked(const BlockedMatrix& A,
                 blk_evals[eval_off[c]] = A.tile(c)[0];
                 continue;
             }
-            lapack_diagonalize(A.tile(c), b, c_evals, c_evecs);
+            blk_status[c] = lapack_diagonalize_consume_status(
+                std::vector<double>(A.tile(c), A.tile(c) + static_cast<size_t>(b) * b), b, c_evals, c_evecs);
+            if (blk_status[c].info != 0) continue;
             std::copy(c_evecs.begin(), c_evecs.end(), dst);
             std::copy(c_evals.begin(), c_evals.end(), blk_evals.begin() + eval_off[c]);
         }
     }
+    for (const EigenStatus& status : blk_status) throw_on_lapack_failure(status);
 
     // Order all eigenpairs by eigenvalue as LAPACK would.
     std::vector<std::pair<double, std::pair<int, int>>> order;  // (eigenvalue, (comp, local col))
@@ -283,18 +301,18 @@ inline void lapack_diagonalize_blocked(const BlockedMatrix& A,
 
 /// Diagonalize a real symmetric matrix via LAPACK C_DSYEVD (divide and conquer) in place in `a`
 /// (row-major n x n; symmetric, so no transpose). Eigenvalues ascending; on return
-/// a[j*n + i] = i-th component of the j-th eigenvector (row j of a). Throws on LAPACK failure.
-inline void lapack_eigenvector_rows(std::vector<double>& a, int n, std::vector<double>& eigenvalues) {
+/// a[j*n + i] = i-th component of the j-th eigenvector (row j of a). A LAPACK failure is returned,
+/// the outputs are then unspecified.
+inline EigenStatus lapack_eigenvector_rows_status(std::vector<double>& a, int n,
+                                                  std::vector<double>& eigenvalues) {
     eigenvalues.assign(n, 0.0);
-    if (n == 0) return;
+    if (n == 0) return {};
 
     // DSYEVD workspace 2n^2 + 6n + 1 must fit the 32-bit int lwork; otherwise DSYEV (3n - 1).
     const long long lwork_dc = 1 + 6LL * n + 2LL * n * n;
     const bool use_divide_conquer = lwork_dc <= static_cast<long long>(INT_MAX);
 
-    int info = 0;
     if (use_divide_conquer) {
-        // lwork/liwork = -1 asks DSYEVD for its optimal workspace sizes.
         double wkopt = 0.0;
         int iwkopt = 0;
         C_DSYEVD('V', 'U', n, a.data(), n, eigenvalues.data(), &wkopt, -1, &iwkopt, -1);
@@ -302,31 +320,32 @@ inline void lapack_eigenvector_rows(std::vector<double>& a, int n, std::vector<d
         int liwork = std::max(3 + 5 * n, iwkopt);
         std::vector<double> work(lwork);
         std::vector<int>    iwork(liwork);
-        info = C_DSYEVD('V', 'U', n, a.data(), n, eigenvalues.data(), work.data(), lwork,
-                        iwork.data(), liwork);
-        if (info != 0)
-            throw PSIEXCEPTION("reks::lapack_eigenvector_rows: C_DSYEVD failed, info=" +
-                                     std::to_string(info));
-    } else {
-        double wkopt = 0.0;
-        C_DSYEV('V', 'U', n, a.data(), n, eigenvalues.data(), &wkopt, -1);
-        int lwork = std::max(3 * n - 1, static_cast<int>(wkopt));
-        std::vector<double> work(lwork);
-        info = C_DSYEV('V', 'U', n, a.data(), n, eigenvalues.data(), work.data(), lwork);
-        if (info != 0)
-            throw PSIEXCEPTION("reks::lapack_eigenvector_rows: C_DSYEV failed, info=" +
-                                     std::to_string(info));
+        const int info = C_DSYEVD('V', 'U', n, a.data(), n, eigenvalues.data(), work.data(), lwork,
+                                  iwork.data(), liwork);
+        return {info, "C_DSYEVD"};
     }
+    double wkopt = 0.0;
+    C_DSYEV('V', 'U', n, a.data(), n, eigenvalues.data(), &wkopt, -1);
+    int lwork = std::max(3 * n - 1, static_cast<int>(wkopt));
+    std::vector<double> work(lwork);
+    const int info = C_DSYEV('V', 'U', n, a.data(), n, eigenvalues.data(), work.data(), lwork);
+    return {info, "C_DSYEV"};
 }
 
-/// lapack_eigenvector_rows on the buffer `a`, which it overwrites and frees.
+/// lapack_eigenvector_rows_status that throws PSIEXCEPTION on LAPACK failure.
+inline void lapack_eigenvector_rows(std::vector<double>& a, int n, std::vector<double>& eigenvalues) {
+    throw_on_lapack_failure(lapack_eigenvector_rows_status(a, n, eigenvalues));
+}
+
+/// lapack_eigenvector_rows_status on the buffer `a`, which it overwrites and frees.
 /// Eigenvalues ascending; eigenvectors[i*n + j] = i-th component of the j-th eigenvector.
-inline void lapack_diagonalize_consume(std::vector<double>&& a, int n,
-                                       std::vector<double>& eigenvalues,
-                                       std::vector<double>& eigenvectors) {
+/// Safe inside an OpenMP region: a LAPACK failure is returned, not thrown.
+inline EigenStatus lapack_diagonalize_consume_status(std::vector<double>&& a, int n,
+                                                     std::vector<double>& eigenvalues,
+                                                     std::vector<double>& eigenvectors) {
     eigenvectors.assign(static_cast<size_t>(n) * static_cast<size_t>(n), 0.0);
-    lapack_eigenvector_rows(a, n, eigenvalues);
-    if (n == 0) return;
+    const EigenStatus status = lapack_eigenvector_rows_status(a, n, eigenvalues);
+    if (n == 0 || status.info != 0) return status;
 #pragma omp parallel for schedule(static)
     for (int i = 0; i < n; ++i) {
         double* const row_i = eigenvectors.data() + static_cast<size_t>(i) * n;
@@ -334,6 +353,14 @@ inline void lapack_diagonalize_consume(std::vector<double>&& a, int n,
         for (int j = 0; j < n; ++j) row_i[j] = col_i[static_cast<size_t>(j) * n];
     }
     std::vector<double>().swap(a);
+    return status;
+}
+
+/// lapack_diagonalize_consume_status that throws PSIEXCEPTION on LAPACK failure.
+inline void lapack_diagonalize_consume(std::vector<double>&& a, int n,
+                                       std::vector<double>& eigenvalues,
+                                       std::vector<double>& eigenvectors) {
+    throw_on_lapack_failure(lapack_diagonalize_consume_status(std::move(a), n, eigenvalues, eigenvectors));
 }
 
 /// lapack_diagonalize_consume on a copy of A; A is not modified.

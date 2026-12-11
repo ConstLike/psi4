@@ -456,13 +456,13 @@ void MicrostateXC::compute_mo(SharedMatrix Ca_full, int Ncore, int n_active, con
                 return closed ? acc[p].W_a[L] + acc[p].W_b[L] : acc[p].W_a[L];
             };
             auto& bin = ts.kw.bin;
-            double* brho_a = bin.at("RHO_A")->pointer();
-            double* brho_b = bin.at("RHO_B")->pointer();
-            double* bgaa = (ansatz >= 1) ? bin.at("GAMMA_AA")->pointer() : nullptr;
-            double* bgab = (ansatz >= 1) ? bin.at("GAMMA_AB")->pointer() : nullptr;
-            double* bgbb = (ansatz >= 1) ? bin.at("GAMMA_BB")->pointer() : nullptr;
-            double* btau_a = (ansatz >= 2) ? bin.at("TAU_A")->pointer() : nullptr;
-            double* btau_b = (ansatz >= 2) ? bin.at("TAU_B")->pointer() : nullptr;
+            double* brho_a = bin["RHO_A"]->pointer();
+            double* brho_b = bin["RHO_B"]->pointer();
+            double* bgaa = (ansatz >= 1) ? bin["GAMMA_AA"]->pointer() : nullptr;
+            double* bgab = (ansatz >= 1) ? bin["GAMMA_AB"]->pointer() : nullptr;
+            double* bgbb = (ansatz >= 1) ? bin["GAMMA_BB"]->pointer() : nullptr;
+            double* btau_a = (ansatz >= 2) ? bin["TAU_A"]->pointer() : nullptr;
+            double* btau_b = (ansatz >= 2) ? bin["TAU_B"]->pointer() : nullptr;
             std::vector<int> slice_L(2 * n_micro), slice_beta(2 * n_micro);
             // The per-string density tables as one view; row n_strings carries the core prefix.
             StringDensities sd;
@@ -559,7 +559,7 @@ void MicrostateXC::compute_mo(SharedMatrix Ca_full, int Ncore, int n_active, con
                     // the worker's outputs in place.
                     for (const auto& x : xadd) {
                         const ExchangeStrings::AddIn& a = x.second;
-                        double* dst = bvals.at(x.first)->pointer();
+                        double* dst = bvals[x.first]->pointer();
                         for (int j = 0; j < nc; ++j) {
                             const int L = order[c0 + j];
                             double* d = dst + (size_t)j * npoints;
