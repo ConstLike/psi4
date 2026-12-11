@@ -223,7 +223,7 @@ core.set_active_molecule(h3p_c1)
 e_box = {}
 for name, opts, start in (("TRAH", {"reks_use_trah": True, "reks_gvb_diis": False}, "u3_c1_seed.npy"),
                           ("GVB-DIIS CFM", {}, "u3_c1_trah.npy")):
-    reks(2, 3, [3], {**u3, **opts, "reks_fon_micro_bound_margin": 2e-2, "maxiter": 300})
+    reks(2, 3, [3], {**u3, **opts, "reks_fon_min": 2e-2, "maxiter": 300})
     e_box[name], wfn = energy("hf", return_wfn=True, restart_file=start)
     if name == "TRAH":
         wfn.to_file("u3_c1_trah")

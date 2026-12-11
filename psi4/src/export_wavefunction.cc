@@ -626,13 +626,6 @@ void export_wavefunction(py::module& m) {
             "Returns the energy of configuration K evaluated in the spin sector two_s = 2S of the run "
             "(default: its lowest spin sector); 0 out of range",
             "K"_a, "two_s"_a = py::none())
-        .def("fon_vector", &scf::REKS::get_fon_vector,
-             "Active bonding FONs (p) of run sector s, generation gen, ordered by that "
-             "sector's active geminal pool.", "s"_a, "gen"_a)
-        .def("set_fon_vector", &scf::REKS::put_fon_vector,
-             "Set run sector s generation gen active FONs (p; q = 2 - p) from a list "
-             "matching the sector's active geminal pool. Mutates the live snapshot for "
-             "frozen-orbital probing; does not re-run SCF.", "s"_a, "gen"_a, "fons"_a)
         .def("n_pairs", &scf::REKS::n_pairs, "Returns number of n-geminals")
         .def("n_configs", &scf::REKS::n_configs, "Returns number of configurations")
         .def("n_microstates", &scf::REKS::n_microstates, "Returns total number of microstates")
@@ -669,7 +662,7 @@ void export_wavefunction(py::module& m) {
 
     m.def(
         "reks_config_catalog",
-        [](int N, int M, int spin, const py::list& units) {
+        [](int N, int M, int two_s, const py::list& units) {
             // The shelf of the run's SI_REKS_DH (SCF module), so a dressed run shares the cached shelf.
             Options& opt = Process::environment.options;
             const std::string module = opt.get_current_module();
@@ -677,7 +670,7 @@ void export_wavefunction(py::module& m) {
             const bool dress = opt.get_bool("SI_REKS_DH");
             opt.set_current_module(module);
             const auto cat = reks::studio::make_catalog(
-                N, M, spin, reks::studio::parse_units(reks_unit_tokens(units), N, M), dress);
+                N, M, two_s, reks::studio::parse_units(reks_unit_tokens(units), N, M), dress);
             py::list out;
             for (int i = 0; i < cat.n_configs(); ++i) {
                 const char* nm = cat.config_label(i);
@@ -687,9 +680,10 @@ void export_wavefunction(py::module& m) {
             return out;
         },
         "REKS catalog as a list of (config_index, name, definition) for variant "
-        "(N, M, spin, units), units the REKS_GEMINAL_WIDTHS unit list (empty: every unit a "
-        "two-orbital electron geminal). Names match the SI report config labels.",
-        "N"_a, "M"_a, "spin"_a = 0, "units"_a = py::list());
+        "(N, M, two_s, units), two_s = 2S of the spin sector, units the REKS_GEMINAL_WIDTHS unit "
+        "list (empty: every unit a two-orbital electron geminal). Names match the SI report config "
+        "labels.",
+        "N"_a, "M"_a, "two_s"_a = 0, "units"_a = py::list());
 
     /// EP2 functions
     py::class_<dfep2::DFEP2Wavefunction, std::shared_ptr<dfep2::DFEP2Wavefunction>, Wavefunction>(

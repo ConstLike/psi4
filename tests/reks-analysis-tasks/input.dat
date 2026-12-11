@@ -1,4 +1,4 @@
-#! SI-REKS(2,2)/6-31G HeH+ (two fragments, R = 1.5 A): SI_REKS_ANALYSIS tasks, CHANGE_MIN, STORE/PRINT_STATES, ghost fragment, REKS_EKT_OCC_TOL, REKS_CI_TOPOGRAPHY_GAP.
+#! SI-REKS(2,2)/6-31G HeH+ (two fragments, R = 1.5 A): SI_REKS_ANALYSIS tasks, CHANGE_MIN, STORE/REPORT_STATES, ghost fragment, REKS_EKT_OCC_TOL, REKS_CI_TOPOGRAPHY_GAP.
 
 import numpy as np
 
@@ -183,13 +183,13 @@ for cmin in (0.0, 10.0):
     compare_integers(1, int(set(got) == set(A)), f"CHANGE_MIN {cmin}: same blocks")        #TEST
     compare_values(0.0, max_dev(A, got, A), TOL, f"CHANGE_MIN {cmin}: same values")         #TEST
 
-# SI_REKS_STORE_STATES / PRINT_STATES with relaxed S0: stored rows = leading rows of the
+# SI_REKS_STORE_STATES / REPORT_STATES with relaxed S0: stored rows = leading rows of the
 # full arrays, SSR TOTAL ENERGIES = all roots, relaxed S0 arrays independent of both counts.
 relaxed = None
 for store, prnt, n_store in (([-1], 1, 3), ([2], -1, 2), ([0], 0, 0)):
-    w = reks({"si_reks_store_states": store, "si_reks_print_states": prnt, "si_reks_property_for": [[0]],
+    w = reks({"si_reks_store_states": store, "si_reks_report_states": prnt, "si_reks_property_for": [[0]],
               "si_reks_analysis": ["mulliken_charges"]})
-    tag = f"STORE_STATES {store} PRINT_STATES {prnt}"
+    tag = f"STORE_STATES {store} REPORT_STATES {prnt}"
     compare_integers(n_store, int(w.variable("SSR STORED STATES (IN CASSETTE 0)")), f"{tag}: stored states")  #TEST
     compare_values(E, arr(w, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel(), TOL, f"{tag}: every root energy")      #TEST
     roots = [n for n in range(E.size) if w.has_scalar_variable(f"SSR ROOT {n} (IN CASSETTE 0) TOTAL ENERGY")]

@@ -79,7 +79,7 @@ struct FonBlockSpec {
 constexpr double kFacetWindow = 1e-10;
 
 /// Lower edge of a generation's FON box [lo, 2 - margin]: lo = floor (REKS_<G>_FON)
-/// if set (>= 0), else margin (REKS_FON_MICRO_BOUND_MARGIN).
+/// if set (>= 0), else margin (REKS_FON_MIN).
 inline double fon_lower_bound(double floor, double margin) { return floor >= 0.0 ? floor : margin; }
 
 /// x <- P(x), the Euclidean projection onto the feasible set: per block the interval

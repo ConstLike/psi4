@@ -118,7 +118,7 @@ class REKS : public HF {
     /// The lowest root of the first typed SI cassette, si_print_order_[0].
     [[nodiscard]] reks::report::EnergyReference si_energy_reference() const;
 
-    /// SI_REKS_PRINT_STATES: states per cassette the per-state and pair tables print (0 = all).
+    /// SI_REKS_REPORT_STATES: states per cassette the per-state and pair tables report (0 = none, -1 = all).
     int si_print_states_ = 5;
 
     /// SI_REKS_ANALYSIS: the state-property blocks computed, printed and stored.
@@ -722,12 +722,10 @@ class REKS : public HF {
     /// [reks_fon_lower_[g], 2 - fon_bound_margin_]; < 0 disables. Set from REKS_<G>_FON options,
     /// each defaulting to -1.
     std::array<double, reks::studio::kMaxGen> reks_fon_lower_{};
-    /// SCF FON box [floor_g or margin, 2 - margin], margin = REKS_FON_MICRO_BOUND_MARGIN; shared by the
-    /// FON micro-solver, the TRAH step and the READ-FON restore.
+    /// FON box margin = REKS_FON_MIN: SCF box [floor_g or margin, 2 - margin] of the FON
+    /// micro-solver, the TRAH step and the READ-FON restore; SI relaxation box [margin, 2 - margin]
+    /// of fon_relax; both boxes in the CP-REKS at-bound classification.
     double fon_bound_margin_ = 1e-8;
-    /// SI FON relaxation box [margin, 2 - margin], margin = SI_REKS_FON_BOUND_MARGIN; shared by
-    /// fon_relax and the CP-REKS at-bound classification of the relaxed FONs.
-    double si_fon_bound_margin_ = 1e-8;
 
 
     reks::ConvergenceTrace trace_;
@@ -1120,16 +1118,6 @@ class REKS : public HF {
         for (int L : sa_cassette_.config_microstate_writes(K))
             E += C_K[L] * reel_.E_L[L];
         return E;
-    }
-
-    /// Public per-sector FON vector accessors: the free occupations of the SA FON cells of
-    /// run sector s, generation gen (sector_fon_dofs order). put mutates the live snapshot
-    /// without re-running SCF.
-    [[nodiscard]] std::vector<double> get_fon_vector(int s, int gen) const {
-        return reks::fon_vector(reel_, sa_cassette_, s, gen);
-    }
-    void put_fon_vector(int s, int gen, const std::vector<double>& fons) {
-        reks::set_fon_vector(reel_, sa_cassette_, s, gen, fons);
     }
 
     /// Total geminal slots in the catalog (generation-independent).

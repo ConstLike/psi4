@@ -90,7 +90,7 @@ relax_groups(const studio::Cassette&    si_cassette,
 /// SA-converged FON (re-relaxing destroys the SA minimum).
 /// sa_sector: run sector ordinal whose SA active set is frozen.
 /// E_L: per-microstate energy vector, global-L indexed.
-/// margin: FON box of the relaxation, m = SI_REKS_FON_BOUND_MARGIN in [0, 1):
+/// margin: FON box of the relaxation, m = REKS_FON_MIN in (0, 1):
 ///   pair geminal : n_a in [m, 2 - m], n_b = 2 - n_a
 ///   wide geminal : each free occupation >= m; their sum, the dependent one
 ///                  included, <= 2 - m

@@ -67,7 +67,7 @@ def reks(options, fn=energy):
                  "reks_use_trah": False, "reks_gvb_diis": True, "reks_report_level": 3,
                  "sa_reks_configs": ["PPS1", "OSS1", "OSS2"], "sa_reks_extra": [[1, 1, 1, 1, 0, 0, 0, 0]],
                  "si_reks_2spin": SPINS, "si_reks_configs": [[["full"]] for _ in SPINS],
-                 "si_reks_analysis": [], "si_reks_print_states": 0, **options})
+                 "si_reks_analysis": [], "si_reks_report_states": 0, **options})
     return fn("hf", restart_file=SEED, return_wfn=True)[1]
 
 

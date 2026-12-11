@@ -7,7 +7,7 @@ BOHR = 0.52917721067
 Z_H6 = np.array([(i - 2.5) * 2.0 for i in range(6)]) / BOHR
 SA66 = {"sa_reks_configs": ["PPS1", "OSS1", "OSS2", "OSS3"], "sa_reks_extra": [[1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0]]}
 SI66 = {"si_reks_2spin": [0, 2], "si_reks_configs": [[["full"]], [["full"]]],
-        "si_reks_store_states": [3, 3], "si_reks_print_states": 3, "si_reks_analysis": []}
+        "si_reks_store_states": [3, 3], "si_reks_report_states": 3, "si_reks_analysis": []}
 
 
 def seed(name):

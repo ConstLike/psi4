@@ -362,10 +362,9 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                            const std::vector<double>& E_L,
                            const std::array<double, studio::kMaxGen>& sa_fon_floor,
                            double fon_margin,
-                           double relax_margin,
                            const EnvKernel* env,
                            double stat_tol) {
-    const double sa_fon_ceiling = 2.0 - fon_margin;
+    const double fon_ceiling = 2.0 - fon_margin;
     // Variable classification: the KKT active set of the box [lo, hi] the
     // DOF's optimizer converged it in, read within that optimizer's own clamp
     // window w (relax DOFs: the micro solver's facet window kFacetWindow; SA
@@ -532,7 +531,7 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
             }
 
             const SlotKinds sk = slot_kinds(p, G, H, studio::fon_cell_width(fons, sa_cassette.geminal_widths, gen, g),
-                                            lo, sa_fon_ceiling,
+                                            lo, fon_ceiling,
                                             kTrahWindow, [&](int a, int c) {
                                                 return a == c ? H[a]
                                                               : sa_hessian(vars[a], deck_pos + a, vars[c],
@@ -573,7 +572,7 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                         outfile->Printf(
                             "  [GRAD-FON] SA variable (sector %d, gen %d, g %d, comp %d) unconverged at "
                             "n = %.12f in [%.12f, %.12f] (dE_SA/dn = %+.6e, d2E_SA/dn2 = %+.6e)\n",
-                            s, gen, g, comp, p[k], lo, sa_fon_ceiling, G_eff[k], H[k]);
+                            s, gen, g, comp, p[k], lo, fon_ceiling, G_eff[k], H[k]);
                         throw PSIEXCEPTION(
                             "REKS cpreks::build_fon_system: SA FON stationarity "
                             "residual |dE_SA/dn| = " + std::to_string(std::abs(G_eff[k])) +
@@ -612,7 +611,7 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
             return diag_d2H(pool, Kp, E_L, d2C_rx);
         };
         // Relax variables slot by slot: consecutive variables of one sector, gen, slot and
-        // primary config, against fon_relax's box [relax_margin, 2 - relax_margin].
+        // primary config, against fon_relax's box [fon_margin, 2 - fon_margin].
         for (size_t r0 = 0; r0 < cand.relax.size();) {
             const FonVar& v0 = cand.relax[r0];
             const int Kp = cand.relax_primary[r0];
@@ -628,7 +627,7 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                 const FonVar& v = cand.relax[r0 + k];
                 p[k] = fon_state[v.s].layers[v.gen][v.g].n[v.comp];
             }
-            const SlotKinds sk = slot_kinds(p, G, H, width, relax_margin, 2.0 - relax_margin,
+            const SlotKinds sk = slot_kinds(p, G, H, width, fon_margin, fon_ceiling,
                                             kMicroWindow, [&](int a, int c) {
                                                 return a == c ? H[a]
                                                               : relax_hessian(cand.relax[r0 + a],

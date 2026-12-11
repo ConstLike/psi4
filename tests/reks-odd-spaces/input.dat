@@ -140,7 +140,7 @@ F_FF = 1.0e-3
 U_FF = np.array([1.0, 2.0, -2.0]) / 3.0
 e_F = {}
 for s in (-2, -1, 1, 2):
-    _, w = run("hf", h5, (5, 5), restart="h5_ref.npy", si_reks_analysis=[], si_reks_print_states=0, perturb_h=True,
+    _, w = run("hf", h5, (5, 5), restart="h5_ref.npy", si_reks_analysis=[], si_reks_report_states=0, perturb_h=True,
                perturb_with="dipole", perturb_dipole=list(s * F_FF * U_FF),
                **{**H5_SI, "si_reks_2spin": [1], "si_reks_configs": [[["full"]]]})
     e_F[s] = np.asarray(w.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np).ravel()[1]

@@ -46,7 +46,7 @@ CASES = [
     # option ranges
     ("report_level", {'reks': [2, 2], 'reks_report_level': 9}, ["REKS_REPORT_LEVEL", "got 9"], H2, 1),
     ("interp_delta", {'reks': [2, 2], 'reks_fon_interp_delta': -0.1}, ["REKS_FON_INTERP_DELTA"], H2, 1),
-    ("print_states", {'reks': [2, 2], 'si_reks_print_states': -2}, ["SI_REKS_PRINT_STATES", "-2"], H2, 1),
+    ("report_states", {'reks': [2, 2], 'si_reks_report_states': -2}, ["SI_REKS_REPORT_STATES", "-2"], H2, 1),
     ("overlap_cutoff", {'reks': [2, 2], 'si_reks_overlap_cutoff': 0.0}, ["SI_REKS_OVERLAP_CUTOFF"], H2, 1),
     ("gate_streak", {'reks': [2, 2], 'reks_gvb_diis': True, 'reks_gvb_gate_streak': 0},
      ["REKS_GVB_GATE_STREAK"], H2, 1),
@@ -93,8 +93,8 @@ CASES = [
      ["SA_REKS_2SPIN [2]", "2S=0 PPS + OSS"], H4, 1),
     ("si_property_for_flat", {'reks': [4, 4], 'si_reks_property_for': ['S1']},
      ["SI_REKS_PROPERTY_FOR", "not a list"], H4, 1),
-    ("fon_bound_margin", {'reks': [4, 4], 'reks_fon_micro_bound_margin': 0.0},
-     ["REKS_FON_MICRO_BOUND_MARGIN", "(0, 1)"], H4, 1),
+    ("fon_min", {'reks': [4, 4], 'reks_fon_min': 0.0},
+     ["REKS_FON_MIN", "(0, 1)"], H4, 1),
     ("si_2spin_manifold", {'reks': [4, 4], 'si_reks_configs': [[[0, 1]]], 'si_reks_2spin': [6]},
      ["2S=6", "available 2S: 0, 2, 4"], H4, 1),
     ("si_2spin_count", {'reks': [4, 4], 'sa_reks_configs': [[0, 2, 3], [0, 1]], 'sa_reks_weights': [0.2] * 5,
@@ -141,8 +141,8 @@ CASES = [
      ["expected 3 weights (SA_REKS_CONFIGS=3 + SA_REKS_EXTRA=0), got 2"], H4, 1),
     ("first_si_configs_before_store", {'reks': [4, 4], 'si_reks_configs': [[[0, 100]]], 'si_reks_store_states': [1, 1]},
      ["SI_REKS_CONFIGS: config index (local) 100"], H4, 1),
-    ("first_si_configs_before_print_states", {'reks': [4, 4], 'si_reks_configs': [[[0, 100]]],
-                                              'si_reks_print_states': -2},
+    ("first_si_configs_before_report_states", {'reks': [4, 4], 'si_reks_configs': [[[0, 100]]],
+                                              'si_reks_report_states': -2},
      ["SI_REKS_CONFIGS: config index (local) 100"], H4, 1),
     ("first_dh_source_value_before_si_configs", {'reks': [4, 4], 'si_reks_configs': [[[0, 100]]], 'si_reks_dh': True,
                                                  'si_reks_dh_source': ['VAN_VLECK']},
@@ -510,10 +510,9 @@ compare_strings("|a,a_| |b,b_| |a,b_| |a,b|", " ".join(labels), "microstate labe
 compare_integers(0, wfn.get_n_scheme(0), "geminal 0 is SCF-optimized (scheme 0)")  #TEST
 compare_integers(0, int(wfn.has_si_gradient_deck()), "energy() builds no gradient deck")  #TEST
 
-# FON accessors: n_a + n_b = 2, fon_vector = n_a, f = x^(1 - (x + delta) / (2 (1 + delta))), x = n_a n_b
+# FON accessors: n_a + n_b = 2, f = x^(1 - (x + delta) / (2 (1 + delta))), x = n_a n_b
 n_a, n_b = wfn.get_fon_p(0), wfn.get_fon_q(0)
 compare_values(2.0, n_a + n_b, 12, "n_a + n_b = 2")  #TEST
-compare_values(n_a, wfn.fon_vector(0, 0)[0], 14, "fon_vector(0, 0) = get_fon_p(0)")  #TEST
 delta = psi4.core.get_option('SCF', 'REKS_FON_INTERP_DELTA')
 x = n_a * n_b
 f_ab = x**(1.0 - 0.5 * (x + delta) / (1.0 + delta))
@@ -546,19 +545,6 @@ neutral = [wfn.get_fon_p(5), wfn.get_fon_q(0, 9), wfn.get_fon_p(0, 0, 9), wfn.ge
            wfn.get_config_energy(-1), wfn.get_config_energy(9), wfn.get_config_energy(0, 9), wfn.get_lagrangian(-1), wfn.get_lagrangian(1)]
 compare_integers(1, int(all(v == 0.0 for v in neutral)), "out-of-range FON / f / E_K / Lagrangian = 0")  #TEST
 compare_integers(-1, wfn.get_n_scheme(-1), "get_n_scheme out of range = -1")  #TEST
-
-# set_fon_vector moves E_K; restoring n_a restores E_K
-wfn.set_fon_vector(0, 0, [1.2])
-compare_values(0.8, wfn.get_fon_q(0), 14, "set_fon_vector: n_b = 2 - n_a")  #TEST
-compare_integers(1, int(abs(wfn.get_config_energy(0) - E_K[0]) > 1e-4), "set_fon_vector moves E_PPS")  #TEST
-wfn.set_fon_vector(0, 0, [n_a])
-compare_values(E_K[0], wfn.get_config_energy(0), 13, "set_fon_vector restore: E_PPS")  #TEST
-try:  #TEST
-    wfn.set_fon_vector(0, 0, [1.0, 1.0])  #TEST
-except RuntimeError as e:  #TEST
-    compare_integers(1, int("FON DOF count" in str(e)), "set_fon_vector wrong length raises")  #TEST
-else:  #TEST
-    compare_integers(1, 0, "set_fon_vector wrong length raises")  #TEST
 
 # SCF hooks on the finalized wavefunction raise naming the hook; the results of record stay
 for hook in ["guess", "form_D", "form_G", "form_initial_F", "form_F", "form_C", "compute_E"]:  #TEST

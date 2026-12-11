@@ -264,29 +264,29 @@ compare_values(e_t1, wfn2.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 1)").n
 compare_values(e_s, wfn2.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np.ravel(), 8, "triplet typed first: singlets still cassette 0")  #TEST
 compare_values(e_t1, e_typed, 8, "triplet typed first: CURRENT ENERGY = E(T1)")  #TEST
 
-set si_reks_print_states 1
+set si_reks_report_states 1
 e_cap, wfn3 = energy('bhhlyp', return_wfn=True)
 keys2, keys3 = sorted(wfn2.array_variables()), sorted(wfn3.array_variables())
-compare_integers(1, int(keys2 == keys3), "SI_REKS_PRINT_STATES 1: same array variables")  #TEST
+compare_integers(1, int(keys2 == keys3), "SI_REKS_REPORT_STATES 1: same array variables")  #TEST
 dev = max(float(np.abs(wfn2.array_variable(k).np - wfn3.array_variable(k).np).max()) for k in keys2)
-compare_values(0.0, dev, 8, "SI_REKS_PRINT_STATES 1: same array values")  #TEST
-compare_values(e_typed, e_cap, 10, "SI_REKS_PRINT_STATES 1: same energy")  #TEST
+compare_values(0.0, dev, 8, "SI_REKS_REPORT_STATES 1: same array values")  #TEST
+compare_values(e_typed, e_cap, 10, "SI_REKS_REPORT_STATES 1: same energy")  #TEST
 
-set si_reks_print_states -2
+set si_reks_report_states -2
 try:
     energy('bhhlyp')
     rejected = False
 except Exception as ex:
-    rejected = "SI_REKS_PRINT_STATES" in str(ex)
-compare_integers(1, int(rejected), "SI_REKS_PRINT_STATES below -1 is an input error")  #TEST
+    rejected = "SI_REKS_REPORT_STATES" in str(ex)
+compare_integers(1, int(rejected), "SI_REKS_REPORT_STATES below -1 is an input error")  #TEST
 
-# S1 gradient and S0-S1 NAC of cassette 0 are independent of SI_REKS_STORE_STATES / PRINT_STATES.
+# S1 gradient and S0-S1 NAC of cassette 0 are independent of SI_REKS_STORE_STATES / REPORT_STATES.
 psi4.core.revoke_global_option_changed("SI_REKS_2SPIN")
 psi4.core.revoke_global_option_changed("SI_REKS_PROPERTY_FOR")
 set si_reks_configs [[[0, 1]], [[0]]]
 set si_reks_grad [[1], []]
 set si_reks_nac [[[0, 1]]]
-set si_reks_print_states 5
+set si_reks_report_states 5
 g_all, wfn4 = gradient('bhhlyp', dertype=1, return_wfn=True)
 nac_all = wfn4.array_variable("SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) NONADIABATIC COUPLING").np
 
@@ -299,7 +299,7 @@ compare_integers(1, sum(int(wfn5.has_array_variable(f"SSR ROOT {k} (IN CASSETTE 
 compare_integers(0, int(wfn5.has_array_variable("SSR ELECTRIC TRANSITION DIPOLE MOMENTS (LEN) (IN CASSETTE 0)")), "STORE [1, 1]: no pair stored")  #TEST
 
 set si_reks_store_states [0, 0]
-set si_reks_print_states 0
+set si_reks_report_states 0
 g_none, wfn6 = gradient('bhhlyp', dertype=1, return_wfn=True)
 compare_values(g_all.np, g_none.np, 8, "STORE 0, PRINT 0: S1 gradient unchanged")  #TEST
 compare_values(nac_all, wfn6.array_variable("SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) NONADIABATIC COUPLING").np, 8, "STORE 0, PRINT 0: NAC S0-S1 unchanged")  #TEST
@@ -310,7 +310,7 @@ compare_integers(2, wfn6.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np
 psi4.core.revoke_global_option_changed("SI_REKS_GRAD")
 psi4.core.revoke_global_option_changed("SI_REKS_NAC")
 psi4.core.revoke_global_option_changed("SI_REKS_STORE_STATES")
-set si_reks_print_states 5
+set si_reks_report_states 5
 set si_reks_analysis ["all"]
 e_full, wfn7 = energy('bhhlyp', return_wfn=True)
 

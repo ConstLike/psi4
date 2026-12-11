@@ -345,7 +345,7 @@ inline double normalized_overlap(const SIResult& sir, int i, int j) {
 /// State counts an SI cassette asks for before the eigensolve; -1 = every physical root.
 struct StateRequest {
     int store  = -1;  ///< SI_REKS_STORE_STATES entry
-    int print  = 5;   ///< SI_REKS_PRINT_STATES
+    int print  = 5;   ///< SI_REKS_REPORT_STATES
     int rows   = 0;   ///< 1 + highest root ordered by SI_REKS_GRAD / _NAC / _PROPERTY_FOR
 };
 

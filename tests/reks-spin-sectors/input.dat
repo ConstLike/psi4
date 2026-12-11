@@ -35,7 +35,7 @@ U_FF = np.array([1.0, 2.0, -2.0]) / 3.0
 SA44 = {"sa_reks_2spin": [0, 2, 4], "sa_reks_configs": [["PPS1", "OSS1", "OSS2"], ["T_PPS1"], [0]]}
 SI44 = {"si_reks_2spin": [0, 2, 4], "si_reks_configs": [[["full"]], [["T_PPS1"], ["full"]], [["full"]]]}
 SA66 = {"sa_reks_configs": ["PPS1", "OSS1", "OSS2", "OSS3"], "sa_reks_extra": [[1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0]]}
-QUIET = {"si_reks_analysis": [], "si_reks_print_states": 0}
+QUIET = {"si_reks_analysis": [], "si_reks_report_states": 0}
 vals = {}
 
 
@@ -203,7 +203,7 @@ for v, what in zip(dev, ("tr Q = 2S", "Mulliken spins sum to 2S", "Mayer = OEPro
 # FSD on an inversion-symmetric H4 (fragment 1 <-> 2): D_mm = 0, so a g/u pair (mu_IJ != 0) has |V| = |dE|/2.
 p1, c = np.array([0.10, 0.90, 1.30]), np.array([0.05, 0.45, 1.95])
 X_SYM = np.array([np.zeros(3), p1, 2 * c - p1, 2 * c]) / BOHR
-_, w = reks("h4", X_SYM, {**SA44, "si_reks_2spin": [2], "si_reks_configs": [[["full"]]], "si_reks_print_states": 0,
+_, w = reks("h4", X_SYM, {**SA44, "si_reks_2spin": [2], "si_reks_configs": [[["full"]]], "si_reks_report_states": 0,
                           "si_reks_analysis": ["FRAGMENT_COUPLINGS", "TRANSITION_DIPOLE"]})
 E_sym = arr(w, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel()
 V_fsd = arr(w, "SSR FSD COUPLINGS (FRAGMENTS 1 2) (IN CASSETTE 0)")

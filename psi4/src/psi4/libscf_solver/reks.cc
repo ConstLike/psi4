@@ -2196,13 +2196,10 @@ void REKS::reks_common_init() {
 
     // Per-generation FON floor from REKS_<G>_FON (G = N/M/U/V/W/X/Y/Z for gen 0..7).
     // floor >= 0 pins generation g FONs to [floor, fon_floor_max]; -1 disables.
-    const double fon_bound_margin = options_.get_double("REKS_FON_MICRO_BOUND_MARGIN");
+    const double fon_bound_margin = options_.get_double("REKS_FON_MIN");
     if (!(fon_bound_margin > 0.0 && fon_bound_margin < 1.0))
-        reks::report::input_error("REKS_FON_MICRO_BOUND_MARGIN must lie in (0, 1).", false);
+        reks::report::input_error("REKS_FON_MIN must lie in (0, 1).", false);
     fon_bound_margin_ = fon_bound_margin;
-    si_fon_bound_margin_ = options_.get_double("SI_REKS_FON_BOUND_MARGIN");
-    if (!(si_fon_bound_margin_ >= 0.0 && si_fon_bound_margin_ < 1.0))
-        reks::report::input_error("SI_REKS_FON_BOUND_MARGIN must lie in [0, 1).", false);
     const double fon_floor_max = 2.0 - fon_bound_margin;
     for (int gen = 0; gen < reks::studio::kMaxGen; ++gen) {
         std::string opt = std::string("REKS_") + reks::studio::generation_upper_letter(gen) + "_FON";
@@ -2330,10 +2327,10 @@ void REKS::reks_common_init() {
     const int n_run_sectors = static_cast<int>(run_to_blob_.size());
     const int n_extra_sa = static_cast<int>(plan.extra_microstates.size());
 
-    si_print_states_ = options_.get_int("SI_REKS_PRINT_STATES");
+    si_print_states_ = options_.get_int("SI_REKS_REPORT_STATES");
     if (si_print_states_ < -1)
-        reks::report::input_error("SI_REKS_PRINT_STATES: " + std::to_string(si_print_states_) +
-                                  "; give the number of states to print, 0 = none, -1 = all.",
+        reks::report::input_error("SI_REKS_REPORT_STATES: " + std::to_string(si_print_states_) +
+                                  "; give the number of states to report, 0 = none, -1 = all.",
                                   false);
     si_analysis_ = reks::analysis::parse(options_);
     molden_for_ = reks::analysis::parse_molden_for(options_);
@@ -3756,7 +3753,7 @@ void REKS::compute_si() {
             // geminals, write back into its snapshot; SA geminals keep their value.
             auto post = s == sector_P ? std::move(env_loop_.relax)
                                       : reks::fon_relax::optimize(pool, sa_cassette_, s, reel_.fon_state[s],
-                                                                  reel_.E_L, si_fon_bound_margin_);
+                                                                  reel_.E_L, fon_bound_margin_);
             reel_.fon_state[s].layers = std::move(post.layers);
             for (int gen = 0; gen < reks::studio::kMaxGen; ++gen) {
                 const auto& cv = post.convergence[gen];
@@ -4285,7 +4282,7 @@ std::tuple<bool, double, double> REKS::env_state_step(bool inner_converged) {
         reks::scf::build_si_microstate_focks(reel_, *cc, sa_cassette_, microstate_energy_constant(),
                                              functional_->needs_xc(), reel_.E_L);
     env_loop_.relax = reks::fon_relax::optimize(si_pools_[s], sa_cassette_, s, reel_.fon_state[s], reel_.E_L,
-                                                si_fon_bound_margin_);
+                                                fon_bound_margin_);
     reel_.fon_state[s].layers = env_loop_.relax.layers;
     // The relaxed SI-only geminals survive the swap of the staged FONs at the head of the next pass.
     if (staged_ && s < static_cast<int>(stage_fons_.size()))
@@ -4856,7 +4853,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     ScopedStage _ss_gfj(stage_bucket(), "grad_fon_jacobian");
     const auto fsys = reks::cpreks::build_fon_system(
         deck, sa_cassette_, si_pools_, reel_.fon_state, reel_.E_L, reks_fon_lower_,
-        fon_bound_margin_, si_fon_bound_margin_, state_pol ? nullptr : env_kernel.get());
+        fon_bound_margin_, state_pol ? nullptr : env_kernel.get());
     _ss_gfj.release();
     const auto pol = reks::scf::fock_exchange_policy(reel_, *functional_, *jk_);
     const SharedMatrix& Ca = reel_.Ca_fock_transform;

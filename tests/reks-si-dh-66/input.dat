@@ -65,7 +65,7 @@ def reks(xyz, name, seed, options):
                  "sa_reks_configs": ["PPS1"] + [f"OSS{i}" for i in range(1, N // 2 + 1)],
                  "sa_reks_extra": [[1] * N + [0] * N],
                  "si_reks_2spin": spins, "si_reks_configs": [[["full"]] for _ in spins],
-                 "si_reks_analysis": [], "si_reks_print_states": 0, **options})
+                 "si_reks_analysis": [], "si_reks_report_states": 0, **options})
     wfn = energy("hf", restart_file=seed, return_wfn=True)[1]
     return wfn, [np.asarray(wfn.array_variable(f"SSR TOTAL ENERGIES (IN CASSETTE {k})").np).ravel()
                  for k in range(len(spins))]

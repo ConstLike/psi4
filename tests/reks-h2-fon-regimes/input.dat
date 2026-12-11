@@ -98,7 +98,7 @@ for regime in ("closed", "opening", "open"):
 margin = 1e-4
 e_bound = {}
 for solver in ("GVB-DIIS ORB", "TRAH"):
-    e_bound[solver], wfn = reks("closed", solver, extra={"reks_fon_micro_bound_margin": margin})
+    e_bound[solver], wfn = reks("closed", solver, extra={"reks_fon_min": margin})
     compare_values(2.0 - margin, wfn.array_variable("SA-REKS FON").np[0, 0], 10,  #TEST
                    f"closed {solver}, margin 1e-4: n_a on the bound")  #TEST
     clean()

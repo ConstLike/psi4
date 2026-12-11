@@ -1883,15 +1883,6 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             configuration basis; a root whose residual stalls at the rounding
             level of its product is accepted there and that level is printed. -*/
         options.add_double("SI_REKS_DAVIDSON_R_CONVERGENCE", 1e-12);
-        /*- Interior margin m of the SI FON relaxation box: the generation FONs the SI cassettes
-            relax on top of the SA pool stay in [m, 2 - m] (a wide geminal: each occupation >= m,
-            their sum <= 2 - m), and CP-REKS classifies those FONs as at-bound against the same
-            box. A FON pushed past its bound stops on it and counts as converged there. Must lie
-            in [0, 1). Below about 1e-13 the pair occupation 2 - n is not resolved in double
-            precision (ulp(2) = 4.4e-16), so such values act as 0. The SCF box is
-            REKS_FON_MICRO_BOUND_MARGIN. Default 1e-8.
-            !expert -*/
-        options.add_double("SI_REKS_FON_BOUND_MARGIN", 1e-8);
         /*- Number of SI states per SI cassette whose properties are stored on
             the wavefunction (array variables, and through them Molden and cube
             files): one integer per cassette, entry t = the t-th SI cassette as
@@ -1901,7 +1892,7 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             built at the full cassette dimension; SSR TOTAL ENERGIES carries every
             physical root on the direct path and the computed lowest roots on
             the Davidson path. State properties are computed for the first
-            max(SI_REKS_STORE_STATES, SI_REKS_PRINT_STATES) states only; the
+            max(SI_REKS_STORE_STATES, SI_REKS_REPORT_STATES) states only; the
             stored arrays hold the first SI_REKS_STORE_STATES of them and the
             pairs among them. Config-space arrays (SSR CONFIGURATION
             COEFFICIENTS, SSR CONFIGURATION HAMILTONIAN, SSR CONFIGURATION
@@ -1921,16 +1912,16 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
         /*- Alias for SI_REKS_STORE_STATES. Specify only one of the two. -*/
         options.add("REKS_SI_STORE_STATES", new ArrayType());
         /*- Number of adiabatic states of each SI cassette whose properties are
-            printed: every per-state table (natural orbitals, radical character,
+            reported in the output: every per-state table (natural orbitals, radical character,
             atomic charges, bond indices) and every pair table (transitions,
             moments, transition charges, NTO, exciton and fragment descriptors)
-            lists the first SI_REKS_PRINT_STATES states and all pairs I < J
+            lists the first SI_REKS_REPORT_STATES states and all pairs I < J
             among them; 0 = none, -1 = all (the 50 lowest on a Davidson
             cassette, see SI_REKS_SOLVER). Independent of
             SI_REKS_STORE_STATES (what is stored): properties are computed for
             the larger of the two. The Adiabatic states table lists every state
             with properties or an ordered root. -*/
-        options.add_int("SI_REKS_PRINT_STATES", 5);
+        options.add_int("SI_REKS_REPORT_STATES", 5);
         /*- SI state-property blocks to compute, print and store (psi4
             property-task style). Absent: every block below except DIPOLE,
             QUADRUPOLE, TRANSITION_QUADRUPOLE, MULLIKEN_CHARGES, LOWDIN_CHARGES,
@@ -2215,8 +2206,8 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             reks43_uh3; the plain reks{N}{M}.bin when every token is 2. -*/
         options.add("REKS_GEMINAL_WIDTHS", new ArrayType());
         /*- Lower bound pinning every active generation-0 (n-geminal) FON in SA-REKS SCF to
-            [REKS_N_FON, 2 - REKS_FON_MICRO_BOUND_MARGIN], the bound itself clamped to
-            2 - REKS_FON_MICRO_BOUND_MARGIN with a warning; negative disables. For a hole
+            [REKS_N_FON, 2 - REKS_FON_MIN], the bound itself clamped to
+            2 - REKS_FON_MIN with a warning; negative disables. For a hole
             geminal the bounds apply to the hole occupation h = 2 - n. Default -1.0. -*/
         options.add_double("REKS_N_FON", -1.0);
         /*- Generation-1 (m-geminal) FON lower bound; semantics as REKS_N_FON.
@@ -2253,13 +2244,14 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             curvature is flipped, so the Newton step descends also at a saddle. Default 1e-8.
             !expert -*/
         options.add_double("REKS_FON_MICRO_MIN_EIGENVALUE", 1e-8);
-        /*- Interior margin of the SA-REKS SCF FON box: the FON micro-solver (GVB-DIIS path), the
-            TRAH step and the READ FON restore keep FONs in [margin, 2 - margin] rather than the
-            closed [0, 2], a generation floor (REKS_N_FON and siblings) overriding its lower end. A
-            FON pushed past its bound stops on it and counts as converged there. Must lie in (0, 1).
-            The SI FON relaxation box is SI_REKS_FON_BOUND_MARGIN. Default 1e-8.
-            !expert -*/
-        options.add_double("REKS_FON_MICRO_BOUND_MARGIN", 1e-8);
+        /*- Smallest distance of a FON from its bounds: every FON is held in
+            [REKS_FON_MIN, 2 - REKS_FON_MIN] (a wide geminal: each occupation >= REKS_FON_MIN, their
+            sum <= 2 - REKS_FON_MIN), a generation floor (REKS_N_FON and siblings) overriding the
+            lower end in the SCF. The box is shared by the FON micro-solver (GVB-DIIS path), the
+            TRAH step, the READ FON restore, the SI FON relaxation and the at-bound classification
+            of CP-REKS. A FON pushed against a bound sits there at this distance, which counts as
+            converged. Must lie in (0, 1). Default 1.0e-8. !expert -*/
+        options.add_double("REKS_FON_MIN", 1.0e-8);
         /*- Boundary skin of the generation-0 FON multi-start scan: a converged seed whose FONs
             come within this distance of 0 or 2 counts as boundary-trapped and loses to an
             interior minimum. Default 0.05. !expert -*/

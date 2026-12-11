@@ -79,7 +79,7 @@ def reks_chain(xyz, name, seed, opts=None, fn=energy, dh=SPECTRAL_H4, spins=SPIN
                  "sa_reks_configs": ["PPS1"] + [f"OSS{i}" for i in range(1, n // 2 + 1)],
                  "sa_reks_extra": [[1] * n + [0] * n],
                  "si_reks_2spin": spins, "si_reks_configs": [[["full"]] for _ in spins],
-                 "si_reks_analysis": [], "si_reks_print_states": 0, **dh, **(opts or {})})
+                 "si_reks_analysis": [], "si_reks_report_states": 0, **dh, **(opts or {})})
     return fn("hf", molecule=mol, restart_file=seed, return_wfn=True, **kw)[1]
 
 
@@ -174,7 +174,7 @@ no_reorient
                  "guess": "read", "maxiter": 300, "reks_use_trah": False, "reks_gvb_diis": True,
                  "reks_diis_formulation": "ORBITAL", "sa_reks_configs": ["PPS1", "OSS1", "OSS2"],
                  "sa_reks_extra": [[1, 1, 1, 1, 0, 0, 0, 0]], "si_reks_2spin": [0], "si_reks_configs": [[["full"]]],
-                 "reks_report_level": 3, "si_reks_analysis": [], "si_reks_print_states": 0,
+                 "reks_report_level": 3, "si_reks_analysis": [], "si_reks_report_states": 0,
                  **SPECTRAL_K2, **(opts or {})})
     return fn(method, restart_file=restart, return_wfn=True)[1]
 
