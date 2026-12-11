@@ -495,9 +495,9 @@ e_acc, wfn = psi4.energy('hf', molecule=acc_mol, return_wfn=True)
 compare_integers(1, int(isinstance(wfn, psi4.core.REKS)), "energy returns a REKS wavefunction")  #TEST
 
 # (2,2) catalog: one geminal, configs PPS1 OSS1 DES1 T1, four microstates
-shape = [wfn.n_pairs(), wfn.n_configs(), wfn.n_si_states(), wfn.n_microstates(), wfn.n_sa_microstates(),
+shape = [wfn.n_pairs(), wfn.n_configs(), wfn.n_microstates(), wfn.n_sa_microstates(),
          wfn.n_lagrangians(), wfn.get_Ncore(), wfn.n_active_orbitals()] + list(wfn.get_active_mo_indices())
-compare_integers(1, int(shape == [1, 4, 4, 4, 4, 1, 0, 2, 0, 1]), f"catalog shape {shape}")  #TEST
+compare_integers(1, int(shape == [1, 4, 4, 4, 1, 0, 2, 0, 1]), f"catalog shape {shape}")  #TEST
 labels = [wfn.get_microstate_label(L) for L in range(wfn.n_microstates())]
 compare_strings("|a,a_| |b,b_| |a,b_| |a,b|", " ".join(labels), "microstate labels")  #TEST
 compare_integers(0, wfn.get_n_scheme(0), "geminal 0 is SCF-optimized (scheme 0)")  #TEST
