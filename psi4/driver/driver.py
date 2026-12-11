@@ -37,7 +37,6 @@ import json
 import logging
 import os
 import pathlib
-import re
 import shutil
 import warnings
 from typing import Dict, Optional, Union
@@ -46,7 +45,7 @@ import numpy as np
 
 from psi4 import core  # for typing
 
-from . import driver_cbs, driver_findif, driver_nbody, driver_util, environment_terms, p4util, qcdb, task_planner
+from . import driver_cbs, driver_findif, driver_nbody, driver_util, environment_terms, p4util, psifiles as psif, qcdb, task_planner
 from .environment_terms import scoped_registry
 from .constants import constants, nppp, nppp10, pp
 from .mdi_engine import mdi_run
@@ -522,19 +521,16 @@ def energy(name, **kwargs):
         # Rename the files to be read to be consistent with psi4's file system
         for item in restartfile:
             is_numpy_file = (os.path.isfile(item) and item.endswith(".npy")) or os.path.isfile(item + ".npy")
-            name_split = re.split(r'\.', item)
             if is_numpy_file:
                 core.set_local_option('SCF', 'GUESS' ,'READ')
                 core.print_out(" Found user provided orbital data. Setting orbital guess to READ")
                 fname = os.path.split(os.path.abspath(core.get_writer_file_prefix(molecule.name())))[1]
                 psi_scratch = core.IOManager.shared_object().get_default_path()
-                # .npy orbital restart is always the SCF MO dump (psi4 file 180).
-                file_num = "180"
-                targetfile = os.path.join(psi_scratch, fname + "." + file_num + ".npy")
+                targetfile = os.path.join(psi_scratch, f"{fname}.{psif.PSIF_SCF_MOS}.npy")
                 if not item.endswith(".npy"):
                     item = item + ".npy"
             else:
-                filenum = name_split[-1]
+                filenum = item.split('.')[-1]
                 try:
                     filenum = int(filenum)
                 except ValueError:
