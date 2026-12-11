@@ -1456,12 +1456,120 @@ PSI Variables by Alpha
    The quadratic configuration interaction singles and doubles perturbative
    triples correction [E_h].
 
+.. psivar:: REKS ACTIVE ELECTRONS
+   REKS ACTIVE ORBITALS
+   REKS INACTIVE ORBITALS
+
+   The numbers of active electrons, active orbitals and doubly occupied core
+   orbitals of the REKS(N,M) active space.
+
+.. psivar:: REKS ENV STATE ACTIVE DENSITY
+   REKS ENV STATE VECTOR
+   REKS ENV STATE META
+
+   The SI state that polarizes the environment (SI_REKS_ENV_STATE) at the last
+   step: its one-particle density on the active orbitals (M x M); its
+   configuration vector (2 x n: coefficients, catalog configuration indices);
+   and its identity (1 x 6: catalog hash, 2S, cassette, number of
+   configurations, input root, followed root). Read back by GUESS READ.
+
+.. psivar:: REKS ENV STATE INPUT ROOT
+   REKS ENV STATE ROOT
+   REKS ENV STATE MACRO ITERATIONS
+
+   The root of the polarizing SI state as given in the input and as followed by
+   overlap at the end of the run, and the number of environment macro
+   iterations.
+
+.. psivar:: REKS ORBITAL GRADIENT NORM
+   REKS ORBITAL GRADIENT RMS
+
+   The Frobenius norm of the REKS orbital gradient at the last SCF iteration,
+   and the gradient measure of the SCF convergence test divided by the number
+   of molecular orbitals.
+
+.. psivar:: REKS PAIRING SCHEME
+
+   The pairing scheme of the REKS catalog in use.
+
+.. psivar:: REKS SPIN SECTORS
+
+   The number of spin sectors of the REKS run.
+
 .. psivar:: REMP2 TOTAL ENERGY
    REMP2 CORRELATION ENERGY
 
    The total electronic energy [E_h] and correlation energy component [E_h]
    for the retaining-the-excitation-degree |MollerPlesset| hybrid perturbation
    theory level.
+
+.. psivar:: SA-REKS TOTAL ENERGY
+
+   The SA-REKS ensemble energy [E_h]; equal to SCF TOTAL ENERGY in a REKS run.
+
+.. psivar:: SA-REKS WEIGHTS
+
+   The weights of the SA-REKS ensemble members (1 x n array).
+
+.. psivar:: SA-REKS FON
+   SA-REKS FON (IN SPIN SECTOR 2S)
+   SA-REKS g FON
+   SA-REKS g FON (IN SPIN SECTOR 2S)
+
+   The FONs of the geminals of the SA-REKS ensemble, one column per FON cell:
+   rows are the free occupations of the geminal, w - 1 rows for a geminal of
+   width w (one row, the FON of the first orbital, for a two-orbital geminal;
+   the second orbital holds 2 minus it); rows beyond the width of a narrower
+   geminal hold -1. Generation 0 has no letter; *g* = M, U, V, W, X, Y, Z labels
+   generations 1 to 7 (``m-FON``, ``u-FON``, ... in the output). *2S* is the
+   spin of the sector (0 singlet, 1 doublet, 2 triplet, ...); the name without
+   qualifier refers to the lowest spin sector of the run.
+
+.. psivar:: SA-REKS FON GEMINALS
+   SA-REKS FON GEMINALS (IN SPIN SECTOR 2S)
+   SA-REKS g FON GEMINALS
+   SA-REKS g FON GEMINALS (IN SPIN SECTOR 2S)
+
+   The geminals of the matching FON array ((2 + w) x n array): rows are the
+   pairing scheme, the w active orbitals of the geminal (0-based, -1 beyond its
+   width) and the root cell of its FON family.
+
+.. psivar:: SA-REKS FON ROOT SIGNS
+   SA-REKS FON ROOT SIGNS (IN SPIN SECTOR 2S)
+   SA-REKS g FON ROOT SIGNS
+   SA-REKS g FON ROOT SIGNS (IN SPIN SECTOR 2S)
+
+   The signs (+1 or -1) of the square roots of the occupations of the geminal
+   orbitals of the matching FON array (w x n array, 0 beyond the width).
+
+.. psivar:: SA-REKS ORBITALS
+
+   The SA-REKS orbitals (AO x MO) in which the SSR Hamiltonian is built. Set
+   when SSR runs.
+
+.. psivar:: SA-REKS EKT IONIZATION ENERGIES
+   SA-REKS EKT IONIZATION ENERGIES (IN SPIN SECTOR 2S)
+   SA-REKS EKT POLE STRENGTHS
+   SA-REKS EKT POLE STRENGTHS (IN SPIN SECTOR 2S)
+   SA-REKS EKT NATURAL OCCUPATIONS
+   SA-REKS EKT NATURAL OCCUPATIONS (IN SPIN SECTOR 2S)
+   SA-REKS MO DYSON ORBITALS (IN SPIN SECTOR 2S)
+   SA-REKS DYSON ORBITALS (IN SPIN SECTOR 2S)
+
+   The extended Koopmans' theorem results of the SA-REKS ensemble (REKS_EKT
+   without SI_REKS_PROPERTY_FOR states), *2S* the spin of the SA sector:
+   ionization energies [E_h] (1 x n, ascending), pole strengths (1 x n), the
+   kept eigenvalues of the density (1 x n), and the Dyson orbitals, one column
+   per pole, in the REKS orbitals and in the AO basis. The names without
+   qualifier exist when the SA sector is the lowest spin sector of the run; the
+   Dyson orbitals carry the qualified name only.
+
+.. psivar:: SA-REKS key
+   SA-REKS key term
+
+   An array of the SA-REKS gradient target on sites outside the molecule
+   (external potential, environment term *term*), *key* as the term names it
+   (e.g., ``SITE GRADIENT``, ``CHARGE GRADIENT``, ``SITE POTENTIAL``).
 
 .. psivar:: SAPT DISP ENERGY
    SAPT ELST ENERGY
@@ -1905,6 +2013,356 @@ PSI Variables by Alpha
    for the MP2-like method formed by reweighting :psivar:`MP2 DOUBLES ENERGY`
    by 1.4 opposite-spin and 0 same-spin contributions, with
    any singles carried along.
+
+.. psivar:: SSR FON
+   SSR FON (IN SPIN SECTOR 2S)
+   SSR g FON
+   SSR g FON (IN SPIN SECTOR 2S)
+   SSR FON GEMINALS
+   SSR FON GEMINALS (IN SPIN SECTOR 2S)
+   SSR g FON GEMINALS
+   SSR g FON GEMINALS (IN SPIN SECTOR 2S)
+   SSR FON ROOT SIGNS
+   SSR FON ROOT SIGNS (IN SPIN SECTOR 2S)
+   SSR g FON ROOT SIGNS
+   SSR g FON ROOT SIGNS (IN SPIN SECTOR 2S)
+
+   As the SA-REKS FON arrays, for the FONs of the spin sector after the SSR
+   step, over every FON cell the sector populates. Set once per spin sector
+   that holds an SSR pool.
+
+.. psivar:: SSR CASSETTES
+   SSR CASSETTE 2S
+
+   The number of SSR pools of the run, and their spins 2S (1 x n array). Pool
+   *k* (``cassette k`` in the output), counted from 0 in ascending 2S, is named
+   ``(IN CASSETTE k)`` in the variables below; the name without qualifier
+   refers to pool 0. Arrays of AO or configuration size carry the qualified
+   name only.
+
+.. psivar:: SSR STORED STATES
+   SSR STORED STATES (IN CASSETTE k)
+   SSR ACTIVE ORBITALS
+   SSR ACTIVE ORBITALS (IN CASSETTE k)
+
+   The number of SSR states of pool *k* whose properties are stored
+   (SI_REKS_STORE_STATES), and the number of active orbitals of the pool.
+
+.. psivar:: SSR ROOT n TOTAL ENERGY
+   SSR ROOT n (IN CASSETTE k) TOTAL ENERGY
+   SSR TOTAL ENERGIES
+   SSR TOTAL ENERGIES (IN CASSETTE k)
+
+   The total energy [E_h] of SSR state *n* (numbering starts at 0) of pool *k*
+   for the stored states, and the array (1 x n) of the energies of every
+   physical root of the pool.
+
+.. psivar:: SSR ROOT 0 -> ROOT n EXCITATION ENERGY
+   SSR ROOT 0 (IN CASSETTE k) -> ROOT n (IN CASSETTE k) EXCITATION ENERGY
+
+   The excitation energy [E_h] from SSR state 0 to stored state *n* of pool
+   *k*.
+
+.. psivar:: SSR CONFIGURATION COEFFICIENTS (IN CASSETTE k)
+   SSR CONFIGURATION HAMILTONIAN (IN CASSETTE k)
+   SSR CONFIGURATION DRESSING (IN CASSETTE k)
+   SSR CONFIGURATION OVERLAP SPARSE (IN CASSETTE k)
+   SSR CONFIGURATION 1-RDMS SPARSE (IN CASSETTE k)
+
+   The expansion coefficients of the computed SSR states over the
+   configurations of pool *k* (states x configurations); the SSR Hamiltonian
+   (configurations x configurations, with the SI_REKS_DH correction when set)
+   and that correction alone; and, as rows of flat index and value, the
+   nonzero elements of the overlap matrix and of the configuration
+   one-particle density matrices. Set from REKS_REPORT_LEVEL 3; the
+   Hamiltonian, dressing and overlap for up to 8 active orbitals. Qualified
+   name only.
+
+.. psivar:: SSR ROOT n DIPOLE
+   SSR ROOT n (IN CASSETTE k) DIPOLE
+
+   The dipole moment [e a0] of SSR state *n* of pool *k* (1 x 3).
+
+.. psivar:: SSR ROOT 0 -> ROOT n ELECTRIC TRANSITION DIPOLE MOMENT (LEN)
+   SSR ROOT 0 (IN CASSETTE k) -> ROOT n (IN CASSETTE k) ELECTRIC TRANSITION DIPOLE MOMENT (LEN)
+   SSR ELECTRIC TRANSITION DIPOLE MOMENTS (LEN)
+   SSR ELECTRIC TRANSITION DIPOLE MOMENTS (LEN) (IN CASSETTE k)
+   SSR ROOT 0 -> ROOT n ELECTRIC TRANSITION DIPOLE MOMENT (VEL)
+   SSR ROOT 0 (IN CASSETTE k) -> ROOT n (IN CASSETTE k) ELECTRIC TRANSITION DIPOLE MOMENT (VEL)
+   SSR ELECTRIC TRANSITION DIPOLE MOMENTS (VEL)
+   SSR ELECTRIC TRANSITION DIPOLE MOMENTS (VEL) (IN CASSETTE k)
+
+   The electric transition dipole moment [e a0] in length or velocity gauge
+   from SSR state 0 to state *n* of pool *k* (1 x 3), and the array of the
+   moments between all pairs of stored states *I* < *J* (pairs x 3).
+
+.. psivar:: SSR ROOT 0 -> ROOT n MAGNETIC TRANSITION DIPOLE MOMENT
+   SSR ROOT 0 (IN CASSETTE k) -> ROOT n (IN CASSETTE k) MAGNETIC TRANSITION DIPOLE MOMENT
+   SSR MAGNETIC TRANSITION DIPOLE MOMENTS
+   SSR MAGNETIC TRANSITION DIPOLE MOMENTS (IN CASSETTE k)
+
+   The magnetic transition dipole moment [a.u.] from SSR state 0 to state *n*
+   of pool *k* (1 x 3), and the array over all pairs of stored states *I* <
+   *J* (pairs x 3).
+
+.. psivar:: SSR ROOT 0 -> ROOT n OSCILLATOR STRENGTH (LEN)
+   SSR ROOT 0 (IN CASSETTE k) -> ROOT n (IN CASSETTE k) OSCILLATOR STRENGTH (LEN)
+   SSR OSCILLATOR STRENGTHS (LEN)
+   SSR OSCILLATOR STRENGTHS (LEN) (IN CASSETTE k)
+   SSR ROOT 0 -> ROOT n OSCILLATOR STRENGTH (VEL)
+   SSR ROOT 0 (IN CASSETTE k) -> ROOT n (IN CASSETTE k) OSCILLATOR STRENGTH (VEL)
+   SSR OSCILLATOR STRENGTHS (VEL)
+   SSR OSCILLATOR STRENGTHS (VEL) (IN CASSETTE k)
+
+   The length- or velocity-gauge oscillator strength from SSR state 0 to state
+   *n* of pool *k*, and the symmetric array (stored states x stored states,
+   zero diagonal) of the strengths between all stored states.
+
+.. psivar:: SSR ROOT 0 -> ROOT n ROTATORY STRENGTH (LEN)
+   SSR ROOT 0 (IN CASSETTE k) -> ROOT n (IN CASSETTE k) ROTATORY STRENGTH (LEN)
+   SSR ROTATORY STRENGTHS (LEN)
+   SSR ROTATORY STRENGTHS (LEN) (IN CASSETTE k)
+   SSR ROOT 0 -> ROOT n ROTATORY STRENGTH (VEL)
+   SSR ROOT 0 (IN CASSETTE k) -> ROOT n (IN CASSETTE k) ROTATORY STRENGTH (VEL)
+   SSR ROTATORY STRENGTHS (VEL)
+   SSR ROTATORY STRENGTHS (VEL) (IN CASSETTE k)
+
+   The length- or velocity-gauge rotatory strength [a.u.] from SSR state 0 to
+   state *n* of pool *k*, and the antisymmetric array (stored states x stored
+   states) of the strengths between all stored states.
+
+.. psivar:: SSR QUADRUPOLES
+   SSR QUADRUPOLES (IN CASSETTE k)
+   SSR TRACELESS QUADRUPOLES
+   SSR TRACELESS QUADRUPOLES (IN CASSETTE k)
+   SSR TRANSITION QUADRUPOLES
+   SSR TRANSITION QUADRUPOLES (IN CASSETTE k)
+
+   The quadrupole moments [e a0^2] of the stored SSR states of pool *k*
+   (states x 6, xx, xy, xz, yy, yz, zz, origin 0), their traceless parts
+   Q - tr(Q)/3, and the transition quadrupoles between all pairs of stored
+   states (pairs x 6).
+
+.. psivar:: SSR OCTUPOLES
+   SSR OCTUPOLES (IN CASSETTE k)
+   SSR HEXADECAPOLES
+   SSR HEXADECAPOLES (IN CASSETTE k)
+   SSR 2^l-POLES
+   SSR 2^l-POLES (IN CASSETTE k)
+   SSR TRANSITION OCTUPOLES
+   SSR TRANSITION OCTUPOLES (IN CASSETTE k)
+   SSR TRANSITION HEXADECAPOLES
+   SSR TRANSITION HEXADECAPOLES (IN CASSETTE k)
+   SSR TRANSITION 2^l-POLES
+   SSR TRANSITION 2^l-POLES (IN CASSETTE k)
+
+   The multipole moments [e a0^l] of order *l* >= 3 of the stored SSR states
+   of pool *k* (states x (l+1)(l+2)/2, unique Cartesian components in
+   lexicographic order, origin 0) and the transition moments between all pairs
+   of stored states (pairs x (l+1)(l+2)/2). From *l* = 5 the name carries the
+   number 2^l (``32-POLES``, ...).
+
+.. psivar:: SSR ROOT n MULLIKEN CHARGES
+   SSR ROOT n (IN CASSETTE k) MULLIKEN CHARGES
+   SSR ROOT n LOWDIN CHARGES
+   SSR ROOT n (IN CASSETTE k) LOWDIN CHARGES
+   SSR ROOT n MULLIKEN SPINS
+   SSR ROOT n (IN CASSETTE k) MULLIKEN SPINS
+   SSR ROOT n LOWDIN SPINS
+   SSR ROOT n (IN CASSETTE k) LOWDIN SPINS
+
+   The Mulliken and Lowdin atomic charges [e] of SSR state *n* of pool *k*
+   (1 x atoms), and the Mulliken and Lowdin atomic spin populations of a
+   2S > 0 state at M_S = S (1 x atoms).
+
+.. psivar:: SSR ROOT 0 -> ROOT n TRANSITION MULLIKEN CHARGES
+   SSR ROOT 0 (IN CASSETTE k) -> ROOT n (IN CASSETTE k) TRANSITION MULLIKEN CHARGES
+   SSR ROOT 0 -> ROOT n TRANSITION LOWDIN CHARGES
+   SSR ROOT 0 (IN CASSETTE k) -> ROOT n (IN CASSETTE k) TRANSITION LOWDIN CHARGES
+   SSR TRANSITION MULLIKEN CHARGES
+   SSR TRANSITION MULLIKEN CHARGES (IN CASSETTE k)
+   SSR TRANSITION LOWDIN CHARGES
+   SSR TRANSITION LOWDIN CHARGES (IN CASSETTE k)
+
+   The Mulliken and Lowdin atomic transition charges from SSR state 0 to state
+   *n* of pool *k* (1 x atoms), and the arrays over all pairs of stored states
+   *I* < *J* (pairs x atoms).
+
+.. psivar:: SSR ROOT n MAYER INDICES
+   SSR ROOT n (IN CASSETTE k) MAYER INDICES
+   SSR ROOT n WIBERG LOWDIN INDICES
+   SSR ROOT n (IN CASSETTE k) WIBERG LOWDIN INDICES
+
+   The Mayer and Wiberg-Lowdin bond indices of SSR state *n* of pool *k*
+   (atoms x atoms; a 2S > 0 state adds the spin-density term).
+
+.. psivar:: SSR ROOT n NATURAL OCCUPATIONS
+   SSR ROOT n (IN CASSETTE k) NATURAL OCCUPATIONS
+   SSR ROOT n (IN CASSETTE k) ACTIVE NATURAL ORBITALS
+   SSR ROOT n (IN CASSETTE k) NATURAL ORBITALS
+
+   The natural-orbital occupations of the active orbitals of SSR state *n* of
+   pool *k* (1 x M), and its natural orbitals in the basis of the active
+   orbitals (M x M) and in the AO basis (AO x M). The orbitals carry the
+   qualified name only.
+
+.. psivar:: SSR ROOT n ACTIVE SPIN 1-RDM
+   SSR ROOT n (IN CASSETTE k) ACTIVE SPIN 1-RDM
+
+   The spin density matrix over the active orbitals of a 2S > 0 SSR state *n*
+   of pool *k* at M_S = S (M x M).
+
+.. psivar:: SSR ACTIVE 1-RDMS (IN CASSETTE k)
+
+   The one-particle reduced density matrices over the active orbitals for every
+   pair of stored SSR states *I*, *J* of pool *k*: row *I* n + *J* holds the
+   M x M matrix of the pair, n the number of stored states. Qualified name
+   only.
+
+.. psivar:: SSR ROOT n RADICAL INDICES
+   SSR ROOT n (IN CASSETTE k) RADICAL INDICES
+   SSR ROOT n UNPAIRED ATOMIC POPULATIONS
+   SSR ROOT n (IN CASSETTE k) UNPAIRED ATOMIC POPULATIONS
+
+   The radical character of SSR state *n* of pool *k* (1 x 5: diradical and
+   tetraradical indices y0, y1 and the effective numbers of unpaired electrons
+   N_D, N_U, N_U,nl), and the atomic populations of the unpaired electrons
+   (1 x atoms).
+
+.. psivar:: SSR NTO WEIGHTS
+   SSR NTO WEIGHTS (IN CASSETTE k)
+   SSR ROOT I (IN CASSETTE k) -> ROOT J (IN CASSETTE k) NTO HOLES
+   SSR ROOT I (IN CASSETTE k) -> ROOT J (IN CASSETTE k) NTO PARTICLES
+
+   The natural transition orbital weights of every pair of stored SSR states
+   *I* < *J* of pool *k* (pairs x M), and the hole and particle natural
+   transition orbitals of each pair in the AO basis (AO x M). The orbitals
+   carry the qualified name only.
+
+.. psivar:: SSR EXCITON DESCRIPTORS
+   SSR EXCITON DESCRIPTORS (IN CASSETTE k)
+   SSR DIFFERENCE DENSITY EIGENVALUES
+   SSR DIFFERENCE DENSITY EIGENVALUES (IN CASSETTE k)
+   SSR CT FRAGMENT DESCRIPTORS
+   SSR CT FRAGMENT DESCRIPTORS (IN CASSETTE k)
+
+   For every pair of stored SSR states *I* < *J* of pool *k*: the exciton
+   descriptors (pairs x 7: Omega, hole-electron distance d_h->e [a0], hole
+   and electron sizes sigma_h, sigma_e [a0], exciton size d_exc [a0],
+   hole-electron correlation R_eh, promotion number); the eigenvalues of the
+   difference density rho^(JJ) - rho^(II), ascending (pairs x M); and, for a
+   molecule of two or more fragments, the charge-transfer descriptors (pairs x
+   6: CT, PRi, PRf, PR, DEL, POS).
+
+.. psivar:: SSR CT OMEGA ATOMS (IN CASSETTE k)
+   SSR EXCITON HOLE POPULATIONS (IN CASSETTE k)
+   SSR EXCITON PARTICLE POPULATIONS (IN CASSETTE k)
+   SSR CT FRAGMENT HOLE POPULATIONS (IN CASSETTE k)
+   SSR CT FRAGMENT PARTICLE POPULATIONS (IN CASSETTE k)
+   SSR ROOT I (IN CASSETTE k) -> ROOT J (IN CASSETTE k) NDO
+
+   For every pair of stored SSR states *I* < *J* of pool *k*: the atom-pair
+   decomposition of Omega (pairs x atoms^2), the hole and particle populations
+   of the atoms (pairs x atoms) and, for two or more fragments, of the
+   fragments (pairs x fragments); and the natural difference orbitals of each
+   pair in the AO basis (AO x M), columns by ascending eigenvalue. Qualified
+   name only.
+
+.. psivar:: SSR FCD LOWDIN COUPLINGS (FRAGMENTS F G)
+   SSR FCD LOWDIN COUPLINGS (FRAGMENTS F G) (IN CASSETTE k)
+   SSR FCD MULLIKEN COUPLINGS (FRAGMENTS F G)
+   SSR FCD MULLIKEN COUPLINGS (FRAGMENTS F G) (IN CASSETTE k)
+   SSR FED COUPLINGS (FRAGMENTS F G)
+   SSR FED COUPLINGS (FRAGMENTS F G) (IN CASSETTE k)
+   SSR FSD COUPLINGS (FRAGMENTS F G)
+   SSR FSD COUPLINGS (FRAGMENTS F G) (IN CASSETTE k)
+
+   The fragment charge difference (Lowdin, Mulliken), fragment excitation
+   difference and fragment spin difference couplings [E_h] between the stored
+   SSR states of pool *k* for fragments *F* < *G* (1-based): stored states x
+   stored states (FED: the excited states only; FSD for 2S > 0, FED for
+   2S = 0).
+
+.. psivar:: SSR HEISENBERG J
+   SSR HEISENBERG J SPIN SECTORS
+
+   The Heisenberg exchange couplings J [E_h] between neighbouring spin sectors
+   (2S and 2S + 2), J = (E_lo - E_hi) / 2S_hi from the lowest SSR state of each
+   sector (H = -2J S_i.S_j), 1 x n; and the spins (2S_lo, 2S_hi) of each
+   coupling (n x 2).
+
+.. psivar:: SSR ROOT n RELAXED DIPOLE
+   SSR ROOT n (IN CASSETTE k) RELAXED DIPOLE
+   SSR ROOT n RELAXED QUADRUPOLES
+   SSR ROOT n (IN CASSETTE k) RELAXED QUADRUPOLES
+   SSR ROOT n RELAXED MULLIKEN CHARGES
+   SSR ROOT n (IN CASSETTE k) RELAXED MULLIKEN CHARGES
+   SSR ROOT n RELAXED LOWDIN CHARGES
+   SSR ROOT n (IN CASSETTE k) RELAXED LOWDIN CHARGES
+   SSR ROOT n RELAXED MAYER INDICES
+   SSR ROOT n (IN CASSETTE k) RELAXED MAYER INDICES
+   SSR ROOT n RELAXED WIBERG LOWDIN INDICES
+   SSR ROOT n (IN CASSETTE k) RELAXED WIBERG LOWDIN INDICES
+   SSR ROOT n (IN CASSETTE k) RELAXED DENSITY
+
+   Properties of the relaxed density of SSR state *n* of pool *k*
+   (SI_REKS_PROPERTY_FOR): the dipole [e a0] (1 x 3), the quadrupole [e a0^2]
+   (1 x 6, xx, xy, xz, yy, yz, zz, origin 0), the Mulliken and Lowdin charges
+   (1 x atoms), the Mayer and Wiberg-Lowdin bond indices (atoms x atoms), and
+   the relaxed density itself (AO x AO, qualified name only).
+
+.. psivar:: SSR ROOT n EKT IONIZATION ENERGIES
+   SSR ROOT n (IN CASSETTE k) EKT IONIZATION ENERGIES
+   SSR ROOT n EKT POLE STRENGTHS
+   SSR ROOT n (IN CASSETTE k) EKT POLE STRENGTHS
+   SSR ROOT n EKT NATURAL OCCUPATIONS
+   SSR ROOT n (IN CASSETTE k) EKT NATURAL OCCUPATIONS
+   SSR ROOT n (IN CASSETTE k) MO DYSON ORBITALS
+   SSR ROOT n (IN CASSETTE k) DYSON ORBITALS
+
+   The extended Koopmans' theorem results of SSR state *n* of pool *k*
+   (REKS_EKT with SI_REKS_PROPERTY_FOR): ionization energies [E_h] (1 x n,
+   ascending), pole strengths (1 x n), the kept eigenvalues of the relaxed
+   density (1 x n), and the Dyson orbitals, one column per pole, in the REKS
+   orbitals and in the AO basis (qualified name only).
+
+.. psivar:: SSR ROOT n TOTAL GRADIENT
+   SSR ROOT n (IN CASSETTE k) TOTAL GRADIENT
+
+   The nuclear gradient [E_h/a0] of SSR state *n* of pool *k* (atoms x 3).
+
+.. psivar:: SSR ROOT I -> ROOT J NONADIABATIC COUPLING
+   SSR ROOT I (IN CASSETTE k) -> ROOT J (IN CASSETTE k) NONADIABATIC COUPLING
+
+   The nonadiabatic coupling vector d_IJ = <I|d/dR J> [1/a0] between SSR states
+   *I* and *J* of pool *k* (atoms x 3); its sign follows the phases of the SSR
+   eigenvectors.
+
+.. psivar:: SSR ROOT I -> ROOT J CONICAL INTERSECTION TOPOGRAPHY
+   SSR ROOT I (IN CASSETTE k) -> ROOT J (IN CASSETTE k) CONICAL INTERSECTION TOPOGRAPHY
+   SSR ROOT I -> ROOT J BRANCHING PLANE G
+   SSR ROOT I (IN CASSETTE k) -> ROOT J (IN CASSETTE k) BRANCHING PLANE G
+   SSR ROOT I -> ROOT J BRANCHING PLANE H
+   SSR ROOT I (IN CASSETTE k) -> ROOT J (IN CASSETTE k) BRANCHING PLANE H
+
+   The first-order conical-intersection topography of the coupled pair *I*,
+   *J* of pool *k* (1 x 12: |g~|, |h~|, g-h rotation angle, s_x, s_y, pitch,
+   asymmetry, relative tilt, tilt heading, P, B, E_B - E_A), and the rotated
+   branching-plane vectors g~ and h~ [E_h/a0] (atoms x 3).
+
+.. psivar:: SSR ROOT n key
+   SSR ROOT n (IN CASSETTE k) key
+   SSR ROOT n key term
+   SSR ROOT n (IN CASSETTE k) key term
+   SSR ROOT I -> ROOT J key
+   SSR ROOT I (IN CASSETTE k) -> ROOT J (IN CASSETTE k) key
+   SSR ROOT I -> ROOT J key term
+   SSR ROOT I (IN CASSETTE k) -> ROOT J (IN CASSETTE k) key term
+
+   An array of the gradient target SSR state *n*, or of the coupled pair *I*,
+   *J*, of pool *k* on sites outside the molecule (external potential,
+   environment term *term*), *key* as the term names it (e.g., ``SITE
+   GRADIENT``, ``CHARGE GRADIENT``, ``SITE POTENTIAL``).
 
 .. psivar:: TD-fctl ROOT 0 -> ROOT n ELECTRIC TRANSITION DIPOLE MOMENT (VEL)
 
