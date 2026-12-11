@@ -116,7 +116,7 @@ int thread_num() {
 #endif
 }
 
-double norm2(const double* v, int n) { return std::sqrt(C_DDOT(n, const_cast<double*>(v), 1, const_cast<double*>(v), 1)); }
+double norm2(const double* v, int n) { return std::sqrt(C_DDOT(n, v, 1, v, 1)); }
 
 /// M <- (M + M^T) / 2 for a row-major m x m matrix (the LAPACK eigensolvers read one triangle).
 void symmetrize(std::vector<double>& M, int m) {
@@ -2066,14 +2066,13 @@ ComplementSolution complement_solve(const SIHamiltonian& H, const BlockedMatrix&
         A.apply(r, V, Y);
         out.matvecs += r;
         for (int u = 0; u < r; ++u)
-            C_DAXPY(na, -e_slot(slot(u)), const_cast<double*>(V + static_cast<size_t>(u) * na), 1,
-                    Y + static_cast<size_t>(u) * na, 1);
+            C_DAXPY(na, -e_slot(slot(u)), V + static_cast<size_t>(u) * na, 1, Y + static_cast<size_t>(u) * na, 1);
         deflate(Y, r);
     };
     auto same_slot = [](int u) { return u; };
     auto row = [&](std::vector<double>& M, int j) { return M.data() + static_cast<size_t>(j) * na; };
     auto dot = [&](const double* a, const double* b) {
-        return C_DDOT(na, const_cast<double*>(a), 1, const_cast<double*>(b), 1);
+        return C_DDOT(na, a, 1, b, 1);
     };
 
     // Work blocks b, v, r, p, w (w also holds z = Pc M r), slot s holds column col[s]; slots [0, n_act) are

@@ -26,7 +26,8 @@
  * @END LICENSE
  */
 
-#pragma once
+#ifndef REKS_NATURALS_H
+#define REKS_NATURALS_H
 
 #include "reks_si_types.h"
 #include "reks_cassette.h"
@@ -78,3 +79,5 @@ RadicalIndices radical_indices(const reks::StateNaturalOrbitals& nos, int n_el,
 }  // namespace naturals
 }  // namespace reks
 }  // namespace psi
+
+#endif  // REKS_NATURALS_H

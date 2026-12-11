@@ -26,7 +26,8 @@
  * @END LICENSE
  */
 
-#pragma once
+#ifndef REKS_POPULATION_H
+#define REKS_POPULATION_H
 
 #include "psi4/libmints/matrix.h"
 
@@ -66,6 +67,9 @@ struct BondViews {
 
 /// Columns [c0, c0 + n) of C as an nso x n matrix.
 SharedMatrix column_block(const Matrix& C, int c0, int n);
+
+/// Columns cols of C as an nso x cols.size() matrix: B[mu][k] = C[mu][cols[k]].
+SharedMatrix column_gather(const Matrix& C, const std::vector<int>& cols);
 
 /// BondViews of the orbitals C (nso x nmo): core = columns [0, n_core), active =
 /// columns [n_core, n_core + n_act).
@@ -237,3 +241,5 @@ std::vector<FragmentCouplings> fragment_couplings(
 }  // namespace pop
 }  // namespace reks
 }  // namespace psi
+
+#endif  // REKS_POPULATION_H

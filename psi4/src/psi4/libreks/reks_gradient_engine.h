@@ -65,6 +65,7 @@
 
 #include "reks_arch.h"
 #include "reks_cassette.h"
+#include "reks_diis_step.h"
 #include "reks_math.h"
 #include "reks_reel.h"
 #include "reks_si_types.h"
@@ -130,6 +131,26 @@ inline int n_free_fon_dofs(const studio::FonFamilies& fam, int gen, const std::v
 /// Number of free FON DOFs of block (sector s, generation gen) = sector_fon_dofs(s, gen).size().
 inline int n_free_fon_dofs(int s, int gen, const studio::Cassette& sa_cassette) {
     return n_free_fon_dofs(sa_cassette.fon_families(s), gen, sa_cassette.geminals_active(s, gen));
+}
+
+/// FON blocks {(s, gen, offset, count) : count = n_free_fon_dofs(s, gen) > 0} in lexicographic
+/// (s, gen) order, laid out contiguously from first_offset.
+inline std::vector<studio::FonBlock> fon_blocks_of(const studio::Cassette& sa_cassette, int first_offset) {
+    std::vector<studio::FonBlock> blocks;
+    int offset = first_offset;
+    for (int s = 0; s < sa_cassette.n_sectors(); ++s)
+        for (int gen = 0; gen < sa_cassette.n_generations(); ++gen) {
+            const int count = n_free_fon_dofs(s, gen, sa_cassette);
+            if (count == 0) continue;
+            blocks.push_back(studio::FonBlock{s, gen, offset, count});
+            offset += count;
+        }
+    return blocks;
+}
+
+/// One past the last DOF of the joint vector: the end of the last block, first when there is none.
+inline int fon_blocks_end(const std::vector<studio::FonBlock>& b, int first) {
+    return b.empty() ? first : b.back().offset + b.back().count;
 }
 
 /// Free FON occupations of cells `cells` of generation gen of reel.fon_state[s], in fon_dofs order:
@@ -229,16 +250,9 @@ class REKSGradientEngine {
         int n_rot = n_act * (n_act - 1) / 2;
         std::vector<double> g_orb(n_rot);
         double** Fg = F_gen->pointer(0);
-
-        int idx = 0;
-        for (int i = 0; i < n_act; ++i) {
-            for (int j = i + 1; j < n_act; ++j) {
-                int ai = active[i];
-                int aj = active[j];
-                g_orb[idx] = -2.0 * (Fg[ai][aj] - Fg[aj][ai]);
-                ++idx;
-            }
-        }
+        for_each_active_pair(active, [&](int idx, int ai, int aj) {
+            g_orb[idx] = 2.0 * rotation_force(Block::AA, Fg, ai, aj);
+        });
         return g_orb;
     }
 
@@ -671,20 +685,10 @@ class REKSGradientEngine {
         const int n_act  = static_cast<int>(active.size());
         const int n_rot  = n_act * (n_act - 1) / 2;
 
-        // FON blocks in lexicographic (s, gen) order, skipping empty ones; offsets
-        // accumulate after the n_rot orbital rotations.
+        // FON blocks after the n_rot orbital rotations.
         CombinedGradient result;
-        int acc_off = n_rot;
-        for (int s = 0; s < sa_cassette.n_sectors(); ++s) {
-            const int n_gen = sa_cassette.n_generations();
-            for (int gen = 0; gen < n_gen; ++gen) {
-                const int cnt = n_free_fon_dofs(s, gen, sa_cassette);
-                if (cnt == 0) continue;
-                result.fon_blocks.push_back(studio::FonBlock{s, gen, acc_off, cnt});
-                acc_off += cnt;
-            }
-        }
-        const int N = acc_off;
+        result.fon_blocks = fon_blocks_of(sa_cassette, n_rot);
+        const int N = fon_blocks_end(result.fon_blocks, n_rot);
         result.N = N;
         result.g.assign(N, 0.0);
         result.H.assign(N * N, 0.0);

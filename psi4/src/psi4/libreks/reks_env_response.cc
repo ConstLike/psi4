@@ -278,7 +278,7 @@ EnvRows env_response(const EnvFrame& frame, int n, const std::function<SharedMat
                                  half->pointer(0)[0] + frame.Ncore + i, n_p);
             std::vector<double> fon(static_cast<size_t>(frame.n_fon), 0.0);
             for (int v = 0; v < frame.n_fon; ++v)
-                fon[v] = C_DDOT(frame.n_active, const_cast<double*>(frame.df.data()) + static_cast<size_t>(v) * frame.n_active,
+                fon[v] = C_DDOT(frame.n_active, frame.df.data() + static_cast<size_t>(v) * frame.n_active,
                                 1, diag.data(), 1);
 
             // rows <- blockdiag(2 I_core, G) rows.

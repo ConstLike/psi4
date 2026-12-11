@@ -26,8 +26,8 @@
  * @END LICENSE
  */
 
-#ifndef PSI4_LIBREKS_REKS_DRESS_H
-#define PSI4_LIBREKS_REKS_DRESS_H
+#ifndef REKS_DRESS_H
+#define REKS_DRESS_H
 
 // Inter-geminal dressing of the SI Hamiltonian:
 //   dH = W G W^T,  W = C B,  G = blockdiag_b (E0 - H_QQ^b)^-1,  E0 = E_PPS of the SA ensemble.
@@ -204,4 +204,4 @@ std::shared_ptr<const Dressing> cassette_dressing(const DressValues& values, std
 }  // namespace reks
 }  // namespace psi
 
-#endif
+#endif  // REKS_DRESS_H

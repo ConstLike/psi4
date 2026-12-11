@@ -26,7 +26,8 @@
  * @END LICENSE
  */
 
-#pragma once
+#ifndef REKS_STAGE_H
+#define REKS_STAGE_H
 
 #include <algorithm>
 #include <chrono>
@@ -132,3 +133,5 @@ class ScopedStage {
 
 }  // namespace reks
 }  // namespace psi
+
+#endif  // REKS_STAGE_H

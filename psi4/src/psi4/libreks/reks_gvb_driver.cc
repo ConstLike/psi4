@@ -64,9 +64,7 @@ void GvbDiisDriver::configure(const GvbDriverConfig& cfg) {
     cfm_activation_gorb_ = cfg.cfm_activation_gorb;
     activation_gradient_ = cfg.activation_gradient;
     // Energy band = max(e_convergence, model energy decrease of the Newton step at the best iterate).
-    outcome_guard_.configure(cfg.e_convergence, dcfg.fon_branch_tol,
-                             dcfg.guard_latch_grace, dcfg.restart_budget,
-                             dcfg.mon_progress_eps, dcfg.mon_nonmonotone_m);
+    outcome_guard_.configure(dcfg, cfg.e_convergence);
 
     // ORBITAL (default; Ionova, I. V.; Carter, E. A. J. Chem. Phys. 1995, 102, 1251;
     // Sethio, D. et al. J. Phys. Chem. A 2024, 128, 2472) vs CFM (Muller, R. P. et al.
@@ -105,12 +103,9 @@ void GvbDiisDriver::activate(GvbFockContext& ctx) {
     diis_controller_.select(diis_formulation_ == DIISFormulation::ORBITAL);
 
     if (diis_formulation_ == DIISFormulation::ORBITAL) {
-        int nmo_act = ctx.Ca->colspi()[0];
-        int n_act = static_cast<int>(ctx.active.size());
-        int first_virt = (n_act > 0) ? ctx.active.back() + 1 : ctx.Ncore;
-        int n_virt = nmo_act - first_virt;
+        const RotationBlocks rs(ctx.active, ctx.Ncore, ctx.Ca->colspi()[0]);
         orb_adapter_.reset();
-        orbital_diis_cum_kappa_.assign(OrbAdapter::n_nonred(ctx.Ncore, n_act, n_virt), 0.0);
+        orbital_diis_cum_kappa_.assign(OrbAdapter::n_nonred(rs.Ncore, rs.n_act, rs.n_virt), 0.0);
         // Activation anchor: Ca_ref_ = Ca, cum_kappa = 0.
         StepContext anchor_ctx;
         anchor_ctx.Ca = &ctx.Ca;

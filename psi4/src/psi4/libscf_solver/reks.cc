@@ -46,6 +46,7 @@
 #include "psi4/libreks/reks_trah.h"
 
 #include "psi4/libpsi4util/PsiOutStream.h"
+#include "psi4/libpsi4util/libpsi4util.h"
 #include "psi4/libpsi4util/process.h"
 #include "psi4/libpsio/psio.h"
 #include "psi4/libmints/matrix.h"
@@ -556,10 +557,6 @@ int entry_depth(Data& d) {
 std::vector<int> parse_state_list(Data& list, int spin2, int cassette, const std::string& option) {
     const std::string where = option + " (cassette " + std::to_string(cassette) + ")";
     const std::string letter = reks::report::state_letter(spin2);
-    auto upper = [](std::string s) {
-        for (char& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-        return s;
-    };
     auto parse_root = [&](const std::string& tok) {
         size_t d = 0;
         while (d < tok.size() && std::isalpha(static_cast<unsigned char>(tok[d]))) ++d;
@@ -569,7 +566,7 @@ std::vector<int> parse_state_list(Data& list, int spin2, int cassette, const std
                                       "state label.");
         const int k = std::stoi(num);
         if (d == 0) return k;
-        if (upper(tok.substr(0, d)) != upper(letter))
+        if (to_upper_copy(tok.substr(0, d)) != to_upper_copy(letter))
             reks::report::input_error(where + ": label '" + tok + "' does not name a state of a " +
                                       reks::report::spin_name(spin2) + " cassette (letter " +
                                       letter + ").");
@@ -1638,37 +1635,16 @@ SharedMatrix REKS::build_generalized_fock() const {
     if (reports(5)) {
         outfile->Printf("\n  === Generalized Fock Matrix Asymmetry ===\n");
 
-        double max_asym_ca = 0.0;
-        for (int i = 0; i < Ncore_; ++i) {
-            for (int a_idx = 0; a_idx < n_active; ++a_idx) {
-                int a = active_mo_indices_[a_idx];
-                double asym = std::abs(Fgp[i][a] - Fgp[a][i]);
-                if (asym > max_asym_ca) max_asym_ca = asym;
-            }
-        }
-        outfile->Printf("  Max core-active asymmetry: %.6e\n", max_asym_ca);
-
-        double max_asym_aa = 0.0;
-        for (int i = 0; i < n_active; ++i) {
-            for (int j = i + 1; j < n_active; ++j) {
-                int ai = active_mo_indices_[i];
-                int aj = active_mo_indices_[j];
-                double asym = std::abs(Fgp[ai][aj] - Fgp[aj][ai]);
-                if (asym > max_asym_aa) max_asym_aa = asym;
-            }
-        }
-        outfile->Printf("  Max active-active asymmetry: %.6e\n", max_asym_aa);
-
-        int last_active = active_mo_indices_.back();
-        double max_asym_av = 0.0;
-        for (int a_idx = 0; a_idx < n_active; ++a_idx) {
-            int a = active_mo_indices_[a_idx];
-            for (int v = last_active + 1; v < nmo; ++v) {
-                double asym = std::abs(Fgp[a][v] - Fgp[v][a]);
-                if (asym > max_asym_av) max_asym_av = asym;
-            }
-        }
-        outfile->Printf("  Max active-virtual asymmetry: %.6e\n", max_asym_av);
+        // max |F_gen[p][q] - F_gen[q][p]| = max |A_pq| over the rotations of block b.
+        const reks::RotationBlocks rs(active_mo_indices_, Ncore_, nmo);
+        auto max_asym = [&](reks::Block b) {
+            double m = 0.0;
+            rs.for_each(b, [&](int, int p, int q) { m = std::max(m, std::abs(reks::rotation_force(b, Fgp, p, q))); });
+            return m;
+        };
+        outfile->Printf("  Max core-active asymmetry: %.6e\n", max_asym(reks::Block::CA));
+        outfile->Printf("  Max active-active asymmetry: %.6e\n", max_asym(reks::Block::AA));
+        outfile->Printf("  Max active-virtual asymmetry: %.6e\n", max_asym(reks::Block::AV));
     }
 
     timer_off("REKS: build_generalized_fock");
@@ -2212,7 +2188,7 @@ void REKS::print_orbitals() {
             slots.clear();
             ranks.clear();
             for (size_t i = 0; i < gems.size(); ++i) {
-                const reks::studio::IntSpan span{gems[i].data(), static_cast<int>(gems[i].size())};
+                const reks::studio::IntSpan span(gems[i]);
                 slots += (i ? " & (" : "(") + reks::report::orbital_list(span) + ")";
                 ranks += (i ? " & (" : "(") + reks::report::orbital_list(span, rank_label) + ")";
             }
@@ -2303,19 +2279,6 @@ bool REKS::si_velocity_moment(int K, int I, int J, std::array<double, 3>& p) con
     const double sign = I < J ? 1.0 : -1.0;
     for (int a = 0; a < 3; ++a) p[a] = sign * q[a];
     return true;
-}
-
-void REKS::build_fon_blocks() {
-    // fon_blocks_ = { (s, gen, 0, count) : count = free FON DOFs of (s, gen) > 0 },
-    // ordered lexicographically by (s, gen); offset is assigned later and left 0
-    // here.
-    fon_blocks_.clear();
-    for (int s = 0; s < sa_cassette_.n_sectors(); ++s)
-        for (int gen = 0; gen < sa_cassette_.n_generations(); ++gen) {
-            const int count = reks::n_free_fon_dofs(s, gen, sa_cassette_);
-            if (count == 0) continue;
-            fon_blocks_.push_back(reks::studio::FonBlock{s, gen, 0, count});
-        }
 }
 
 // One-shot setup: reads REKS options, builds the (N,M) catalog/cassette pool and
@@ -2817,8 +2780,7 @@ void REKS::reks_common_init() {
     if (have_dh_source) {
         Data& src = options_["SI_REKS_DH_SOURCE"];
         for (int i = 0; i < static_cast<int>(src.size()); ++i) {
-            std::string v = src[i].type() == "string" ? src[i].to_string() : std::string();
-            for (char& ch : v) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+            const std::string v = src[i].type() == "string" ? to_upper_copy(src[i].to_string()) : std::string();
             if (v != "SCALAR" && v != "SPECTRAL")
                 reks::report::input_error("SI_REKS_DH_SOURCE: entry " + std::to_string(i) +
                                           " is not SCALAR or SPECTRAL; list one source per SI cassette.");
@@ -3346,7 +3308,7 @@ void REKS::reks_common_init() {
     }
     sa_cassette_.install_fon_families(std::move(sector_families));
 
-    build_fon_blocks();
+    fon_blocks_ = reks::fon_blocks_of(sa_cassette_, 0);
 
     // Per-config geminal weight dependencies (ConfigDep) and the unioned active
     // geminal set per FON generation.
@@ -3611,7 +3573,6 @@ int REKS::base_idx(int L, bool alpha) const {
 
 SharedMatrix REKS::microstate_occupied_orbitals(int L, bool alpha) const {
     const auto& m = sa_cassette_.microstate(L);
-    const int nso = nsopi_[0];
     const int n_active = sa_cassette_.n_active_orbitals();
 
     std::vector<int> cols(Ncore_);
@@ -3619,19 +3580,10 @@ SharedMatrix REKS::microstate_occupied_orbitals(int L, bool alpha) const {
     for (int i = 0; i < n_active; ++i)
         if (alpha ? m.alpha[i] : m.beta[i]) cols.push_back(active_mo_indices_[i]);
 
-    auto C = std::make_shared<Matrix>("C_occ microstate L=" + std::to_string(L),
-                                      nso, static_cast<int>(cols.size()));
-    if (!cols.empty()) {
-        // Fock-snapshot orbitals: base_densities were built from these, so the
-        // factorization contract C C^T == microstate_density holds exactly.
-        const SharedMatrix& C_src =
-            reel_.Ca_fock_transform ? reel_.Ca_fock_transform : Ca_;
-        double** Cp = C_src->pointer(0);
-        double** Op = C->pointer(0);
-        for (int mu = 0; mu < nso; ++mu)
-            for (size_t j = 0; j < cols.size(); ++j)
-                Op[mu][j] = Cp[mu][cols[j]];
-    }
+    // Fock-snapshot orbitals: base_densities were built from these, so the
+    // factorization contract C C^T == microstate_density holds exactly.
+    auto C = reks::pop::column_gather(*reks::studio::fock_frame_C(reel_, Ca_), cols);
+    C->set_name("C_occ microstate L=" + std::to_string(L));
     return C;
 }
 
@@ -3981,13 +3933,8 @@ std::tuple<SharedMatrix, SharedMatrix, SharedMatrix> REKS::polarizer_walk_densit
         reks::si::polarizer_walk(reel_, cas, packs, sa_cassette_, sir.hamiltonian, functional_->x_alpha(),
                                  sir.coeffs.data() + static_cast<size_t>(root) * sir.n_states);
     const int na = tab.n_active;
-    auto to_matrix = [na](const std::vector<double>& G, const char* name) {
-        auto M = std::make_shared<Matrix>(name, na, na);
-        if (na > 0) C_DCOPY(G.size(), const_cast<double*>(G.data()), 1, M->pointer(0)[0], 1);
-        return M;
-    };
     const std::vector<double> G = tab.active_block(tab.g);
-    return {to_matrix(G, "G"), to_matrix(tab.active_block(tab.g_b50), "G_b50"),
+    return {flat_matrix("G", G.data(), na, na), flat_matrix("G_b50", tab.active_block(tab.g_b50).data(), na, na),
             reks::polarizer_density(reel_.Ca_fock_transform, Ncore_, na, G)};
 }
 
@@ -4008,9 +3955,7 @@ SharedMatrix REKS::relax_fold_density(int cassette, int root) const {
     frame.pol.G = sa_polarizer_block();
     const std::vector<double> block = reks::cpreks::env_source_block(sa_cassette_, W, nullptr, frame);
     const int na = static_cast<int>(active_mo_indices_.size());
-    auto G = std::make_shared<Matrix>("G_fold", na, na);
-    if (na > 0) C_DCOPY(block.size(), const_cast<double*>(block.data()), 1, G->pointer(0)[0], 1);
-    return G;
+    return flat_matrix("G_fold", block.data(), na, na);
 }
 
 std::map<std::string, SharedMatrix> REKS::polarizer_tables(int cassette, int root, SharedVector c, int var, double h) {
@@ -4085,11 +4030,6 @@ std::map<std::string, SharedMatrix> REKS::polarizer_tables(int cassette, int roo
     const reks::si::PolarizerTables tab = reks::si::polarizer_walk(reel_, cas, packs, sa_cassette_, sir.hamiltonian,
                                                                    functional_->x_alpha(), cv.data(), &fin);
 
-    auto to_matrix = [](const std::vector<double>& v, int rows, int cols, const char* name) {
-        auto M = std::make_shared<Matrix>(name, rows, cols);
-        if (rows > 0 && cols > 0) C_DCOPY(v.size(), const_cast<double*>(v.data()), 1, M->pointer(0)[0], 1);
-        return M;
-    };
     const int n_b = na * (na + 1) / 2;
     const int n_var = tab.n_var;
     // Per variable: gen, g, comp, n_comp and the dependent occupation n_{width-1} of the walk's snapshot.
@@ -4105,15 +4045,15 @@ std::map<std::string, SharedMatrix> REKS::polarizer_tables(int cassette, int roo
     }
     // Active columns of the walk's orbitals (the E_b of the span).
     const SharedMatrix C_act = reks::pop::column_block(*reel_.Ca_fock_transform, Ncore_, na);
-    return {{"Q", to_matrix(tab.Q, n, n_b, "Q")},
-            {"dQ", to_matrix(tab.dQ, n_var, n_b, "dQ")},
-            {"Rd", to_matrix(tab.Rd, n, na, "Rd")},
-            {"X", to_matrix(tab.X, n_b, n_b, "X")},
-            {"Dr", to_matrix(tab.Dr, n, na, "Dr")},
-            {"g", to_matrix(tab.g, 1, n_b, "g")},
-            {"g_b50", to_matrix(tab.g_b50, 1, n_b, "g_b50")},
-            {"inv_S", to_matrix(tab.inv_S, 1, n, "inv_S")},
-            {"e_cfg", to_matrix(tab.e_cfg, 1, n, "e_cfg")},
+    return {{"Q", flat_matrix("Q", tab.Q.data(), n, n_b)},
+            {"dQ", flat_matrix("dQ", tab.dQ.data(), n_var, n_b)},
+            {"Rd", flat_matrix("Rd", tab.Rd.data(), n, na)},
+            {"X", flat_matrix("X", tab.X.data(), n_b, n_b)},
+            {"Dr", flat_matrix("Dr", tab.Dr.data(), n, na)},
+            {"g", flat_matrix("g", tab.g.data(), 1, n_b)},
+            {"g_b50", flat_matrix("g_b50", tab.g_b50.data(), 1, n_b)},
+            {"inv_S", flat_matrix("inv_S", tab.inv_S.data(), 1, n)},
+            {"e_cfg", flat_matrix("e_cfg", tab.e_cfg.data(), 1, n)},
             {"vars", vars},
             {"C_act", C_act}};
 }
@@ -4146,11 +4086,6 @@ std::map<std::string, SharedMatrix> REKS::polarizer_response(int cassette, int r
                     "degeneracy tolerance or below the kernel coupling 2 G M G^T) border the capacitance "
                     "I + 2 M G^T D^-1 G of the other roots.\n");
 
-    auto to_matrix = [](const std::vector<double>& v, int rows, int cols, const char* name) {
-        auto A = std::make_shared<Matrix>(name, rows, cols);
-        if (rows > 0 && cols > 0) C_DCOPY(v.size(), const_cast<double*>(v.data()), 1, A->pointer(0)[0], 1);
-        return A;
-    };
     auto scalar = [](double x, const char* name) {
         auto A = std::make_shared<Matrix>(name, 1, 1);
         A->set(0, 0, x);
@@ -4166,11 +4101,11 @@ std::map<std::string, SharedMatrix> REKS::polarizer_response(int cassette, int r
     std::vector<double> Ss(static_cast<size_t>(n) * n, 0.0);
     for (int i = 0; i < n; ++i)
         for (int j = 0; j < n; ++j) Ss[static_cast<size_t>(i) * n + j] = sir.overlap.empty() ? (i == j) : sir.overlap.at(i, j);
-    return {{"Lambda0", to_matrix(pr.full(), n, n_b, "Lambda0")},
-            {"Lambda0_far", to_matrix(pr.lambda0, n, n_b, "Lambda0_far")},
+    return {{"Lambda0", flat_matrix("Lambda0", pr.full().data(), n, n_b)},
+            {"Lambda0_far", flat_matrix("Lambda0_far", pr.lambda0.data(), n, n_b)},
             {"near", near},
-            {"H", to_matrix(sir.hamiltonian.dense(), n, n, "H")},
-            {"S", to_matrix(Ss, n, n, "S")},
+            {"H", flat_matrix("H", sir.hamiltonian.dense().data(), n, n)},
+            {"S", flat_matrix("S", Ss.data(), n, n)},
             {"nearest", scalar(pr.nearest, "nearest")},
             {"gap", scalar(pr.gap, "gap")},
             {"rcond", scalar(pr.rcond, "rcond")},
@@ -4331,10 +4266,7 @@ REKS::ResponseRequest REKS::parse_response_request() const {
             reks::studio::grad::NacOrder& order = req.nac_orders[si_print_order_[e]];
             const std::string t = src[e].type();
             if (t == "string" || t == "istring") {
-                std::string s = src[e].to_string();
-                std::transform(s.begin(), s.end(), s.begin(),
-                               [](unsigned char c) { return std::toupper(c); });
-                if (s != "ALL")
+                if (to_upper_copy(src[e].to_string()) != "ALL")
                     reks::report::input_error("SI_REKS_NAC: unknown entry '" + src[e].to_string() +
                                               "' for cassette " + std::to_string(e) + form);
                 order.all = true;
@@ -5161,9 +5093,7 @@ void REKS::publish_env_state() {
     const int np = rho.C_p->colspi()[0];
     auto SC = linalg::doublet(S_, reks::pop::column_block(*Ca_, Ncore_, na), false, false);
     auto A = linalg::doublet(rho.C_p, SC, true, false);
-    auto Wm = std::make_shared<Matrix>("W", np, np);
-    std::copy(rho.W.begin(), rho.W.end(), Wm->pointer(0)[0]);
-    auto G = linalg::triplet(A, Wm, A, true, false, false);
+    auto G = linalg::triplet(A, flat_matrix("W", rho.W.data(), np, np), A, true, false, false);
     G->set_name("REKS ENV STATE ACTIVE DENSITY");
     set_array_variable("REKS ENV STATE ACTIVE DENSITY", G);
 
@@ -5267,7 +5197,7 @@ std::tuple<bool, double, double> REKS::env_state_step(bool inner_converged) {
         sir.overlap.multiply(env_loop_.c_P.data(), Sc.data(), n);
         double best = -1.0;
         for (int K = 0; K < n_cand(); ++K) {
-            const double ov = std::fabs(C_DDOT(n, Sc.data(), 1, const_cast<double*>(vec(K)), 1));
+            const double ov = std::fabs(C_DDOT(n, Sc.data(), 1, vec(K), 1));
             if (ov > best) {
                 best = ov;
                 K_best = K;
@@ -5517,9 +5447,8 @@ void pack_two_electron_entries(
     // Channel (F): tile = raw ERI weight tensor, na2 x na2.
     tile_W.reset();
     if (carriers.any_eri()) {
-        tile_W = std::make_shared<Matrix>(std::string(rt_name) + " K2c W", static_cast<int>(na2),
-                                          static_cast<int>(na2));
-        std::copy(carriers.eri_W.begin(), carriers.eri_W.end(), tile_W->pointer(0)[0]);
+        tile_W = flat_matrix(std::string(rt_name) + " K2c W", carriers.eri_W.data(), static_cast<int>(na2),
+                             static_cast<int>(na2));
     }
 }
 
@@ -6110,7 +6039,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         std::vector<double> g(rot.n());
         for (int k = 0; k < rot.n(); ++k) {
             const auto [p, q] = rot.pairs[k];
-            g[k] = -2.0 * (F[p][q] - F[q][p]);
+            g[k] = 2.0 * reks::rotation_force(reks::Block::AA, F, p, q);
         }
         std::vector<double> error(n_state_targets);
         for (size_t t = 0; t < n_state_targets; ++t)
@@ -6383,8 +6312,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         // the z_M channel carries theta, this channel the antisymmetric rest:
         //   sum_{p<q} M_pq (T_pq - T_qp) / 2 = sum_{pq} (M/2)_pq T_pq,  M antisymmetric,
         // with pair_M_active = (E_J - E_I) M for the numerator.
-        auto M_anti = std::make_shared<Matrix>("M_anti", n_active, n_active);
-        std::copy(pair_M_active[pidx].begin(), pair_M_active[pidx].end(), M_anti->pointer()[0]);
+        auto M_anti = flat_matrix("M_anti", pair_M_active[pidx].data(), n_active, n_active);
         M_anti->scale(0.5);
         m.W_anti_ao = linalg::triplet(C_active, M_anti, C_active, false, false, true);
         m.W_anti_ao->set_name("SI NAC W_anti AO");
@@ -6422,14 +6350,7 @@ reks::ActiveEriTiles REKS::compute_active_mo_eri(
     const int nso = Ca_->rowspi()[0];
 
     // Same MOs used to build F_MO and Lagrangians.
-    auto C_source = reel_.Ca_fock_transform ? reel_.Ca_fock_transform : Ca_;
-    auto C_active = std::make_shared<Matrix>("C_active", nso, N);
-    for (int i = 0; i < N; ++i) {
-        const int mo = active_mo_indices[i];
-        for (int mu = 0; mu < nso; ++mu) {
-            C_active->set(mu, i, C_source->get(mu, mo));
-        }
-    }
+    auto C_active = reks::pop::column_gather(*reks::studio::fock_frame_C(reel_, Ca_), active_mo_indices);
     double** Ca = C_active->pointer();
 
     // Every DF backend (MemDFJK, DiskDFJK in core or on disk, CDJK) holds the plain tensor;
@@ -6577,7 +6498,7 @@ std::vector<double> REKS::compute_active_xc_hessian(reks::StageBucket* stage_buc
     ScopedStage _ss(stage_bucket, "xc_hessian_aa");
 
     // Same MOs used to build F_MO and the ERI tiles.
-    const SharedMatrix Ca = reel_.Ca_fock_transform ? reel_.Ca_fock_transform : Ca_;
+    const SharedMatrix& Ca = reks::studio::fock_frame_C(reel_, Ca_);
     const int nso = Ca->rowspi()[0];
     const int n_p = Ncore_ + n_act;
     double** Cp = Ca->pointer(0);
@@ -6820,16 +6741,11 @@ void REKS::form_G() {
             timer_off("REKS: jk_compute (sad)");
         }
         J_->copy(jk_->J()[0]);
-        G_->copy(J_);
-        G_->scale(2.0);
-        if (functional_->is_x_hybrid()) {
-            K_->copy(jk_->K()[0]);
-            G_->axpy(-functional_->x_alpha(), K_);
-        }
-        if (functional_->is_x_lrc()) {
-            wK_->copy(jk_->wK()[0]);
-            G_->axpy(jk_->get_wcombine() ? -1.0 : -functional_->x_beta(), wK_);
-        }
+        if (functional_->is_x_hybrid() && !(functional_->is_x_lrc() && jk_->get_wcombine())) K_->copy(jk_->K()[0]);
+        if (functional_->is_x_lrc()) wK_->copy(jk_->wK()[0]);
+        reks::scf::form_closed_shell_G(G_, J_, functional_->is_x_hybrid() ? K_ : nullptr,
+                                       functional_->is_x_lrc() ? wK_ : nullptr, *functional_,
+                                       jk_->get_wcombine());
         if (functional_->needs_xc() && rv_potential_) {
             rv_potential_->set_D({Da_});
             {
@@ -6869,7 +6785,12 @@ void REKS::form_G() {
     bool pattern_changed = false;
     if (trah_owns_fon) {
         fon_step_->mark_seeded();
-        reks::FonStepContext ctx{iteration_, active_mo_indices_, sa_cassette_, reel_, reks_fon_lower_, Ca_};
+        reks::FonStepContext ctx{.iteration = iteration_,
+                                 .active = active_mo_indices_,
+                                 .sa_cassette = sa_cassette_,
+                                 .reel = reel_,
+                                 .fon_lower = reks_fon_lower_,
+                                 .Ca = Ca_};
         fon_step_->choose_root_signs(ctx);
         pattern_changed = ctx.pattern_changed;
         if (pattern_changed) trah_->reset_history();
@@ -6883,7 +6804,12 @@ void REKS::form_G() {
         bool relaxed = false;
         bool swapped = false;
         for (int call = 0; call < n_calls; ++call) {
-            reks::FonStepContext ctx{iteration_, active_mo_indices_, sa_cassette_, reel_, reks_fon_lower_, Ca_};
+            reks::FonStepContext ctx{.iteration = iteration_,
+                                     .active = active_mo_indices_,
+                                     .sa_cassette = sa_cassette_,
+                                     .reel = reel_,
+                                     .fon_lower = reks_fon_lower_,
+                                     .Ca = Ca_};
             relaxed = fon_step_->relax(ctx) || relaxed;
             pattern_changed = pattern_changed || ctx.pattern_changed;
             // Microstate densities, Focks and energies in the relabelled columns.
@@ -7004,21 +6930,10 @@ void REKS::form_F() {
     build_F_acc_MO();
 
     if (reports(4) && iteration_ > 0) {
-        auto F_gen = build_generalized_fock();
-        double** Fg = F_gen->pointer(0);
-        int n_act = active_mo_indices_.size();
-
+        const std::vector<double> g_orb =
+            reks::REKSGradientEngine::extract_orbital_gradient(build_generalized_fock(), active_mo_indices_);
         double g_orb_sq = 0.0;
-        std::vector<std::tuple<int, int, double>> g_orb_elems;
-        for (int i = 0; i < n_act; ++i) {
-            for (int j = i + 1; j < n_act; ++j) {
-                int ai = active_mo_indices_[i];
-                int aj = active_mo_indices_[j];
-                double g_ij = -2.0 * (Fg[ai][aj] - Fg[aj][ai]);
-                g_orb_elems.emplace_back(ai, aj, g_ij);
-                g_orb_sq += g_ij * g_ij;
-            }
-        }
+        for (double g : g_orb) g_orb_sq += g * g;
 
         auto g_fon = reks::REKSGradientEngine::compute_fon_gradient(
             0, 0, sa_cassette_, sa_fons(), reel_.E_L);
@@ -7028,9 +6943,9 @@ void REKS::form_F() {
             outfile->Printf(" g_fon%zu=%+.5e", k, g_fon[k]);
         }
         outfile->Printf(" g_orb:");
-        for (auto& [ai, aj, g] : g_orb_elems) {
-            outfile->Printf(" (%d,%d)=%+.5e", ai, aj, g);
-        }
+        reks::for_each_active_pair(active_mo_indices_, [&](int idx, int ai, int aj) {
+            outfile->Printf(" (%d,%d)=%+.5e", ai, aj, g_orb[idx]);
+        });
         outfile->Printf("\n");
     }
 
@@ -7062,27 +6977,28 @@ void REKS::form_F() {
     // GVB-DIIS: activation gate and, once active, the orbital-update step on this Fock.
     bool gvb_stepped = false;
     if (gvb_) {
-        reks::GvbFockContext ctx{iteration_,
-                                 use_trah_,
-                                 active_mo_indices_,
-                                 Ncore_,
-                                 nmopi_[0],
-                                 sa_cassette_,
-                                 reel_,
-                                 fon_blocks_,
-                                 Ca_,
-                                 Cb_,
-                                 epsilon_a_,
-                                 Fa_,
-                                 Fb_,
-                                 SC,
-                                 functional_ ? functional_->x_alpha() : 1.0,
-                                 [this, &f_gen_fresh]() {
-                                     if (!f_gen_fresh) F_gen_ = build_generalized_fock();
-                                     f_gen_fresh = true;
-                                     return F_gen_;
-                                 },
-                                 [this]() { return same_role_aa_frozen(); }};
+        reks::GvbFockContext ctx{.iteration = iteration_,
+                                 .use_trah = use_trah_,
+                                 .active = active_mo_indices_,
+                                 .Ncore = Ncore_,
+                                 .nmo = nmopi_[0],
+                                 .sa_cassette = sa_cassette_,
+                                 .reel = reel_,
+                                 .fon_blocks = fon_blocks_,
+                                 .Ca = Ca_,
+                                 .Cb = Cb_,
+                                 .eps = epsilon_a_,
+                                 .Fa = Fa_,
+                                 .Fb = Fb_,
+                                 .SC = SC,
+                                 .x_alpha = functional_ ? functional_->x_alpha() : 1.0,
+                                 .build_F_gen =
+                                     [this, &f_gen_fresh]() {
+                                         if (!f_gen_fresh) F_gen_ = build_generalized_fock();
+                                         f_gen_fresh = true;
+                                         return F_gen_;
+                                     },
+                                 .aa_frozen = [this]() { return same_role_aa_frozen(); }};
         gvb_stepped = gvb_->on_fock(ctx);
     }
 
@@ -7338,32 +7254,34 @@ void REKS::form_C_step(double shift) {
 
     // TRAH joint kappa+FON step before Fock diag, so F_MO sees rotated Ca_.
     if (trah_live() && iteration_ > 0) {
-        reks::TrahStepContext ctx{iteration_,
-                                  active_mo_indices_,
-                                  sa_cassette_,
-                                  reel_,
-                                  fon_blocks_,
-                                  reks_fon_lower_,
-                                  fon_bound_margin_,
-                                  Ca_,
-                                  Ncore_,
-                                  functional_->x_alpha(),
-                                  guess_Ca_ && has_read_fon_guess(),
-                                  static_cast<bool>(guess_Ca_),
-                                  gvb_ && gvb_->active(),
-                                  n_sa_microstates(),
-                                  reports(4) ? &scf_iter_times_ : nullptr};
-        ctx.e_convergence = inner_e_convergence();
-        ctx.build_F_gen = [this]() { return build_generalized_fock(); };
-        ctx.active_eri = [this](const std::vector<std::pair<int, int>>& pairs) {
-            return compute_active_mo_eri(active_mo_indices_, pairs, &scf_iter_times_);
-        };
-        ctx.xc_hessian = [this]() { return compute_active_xc_hessian(&scf_iter_times_); };
-        ctx.aa_frozen = [this]() { return same_role_aa_frozen(); };
-        // The SI-state polarizer is frozen over the inner iterations: no environment Hessian.
-        ctx.env_frame = [this]() {
-            return environment_.empty() || env_state_mode() ? reks::EnvFrame() : environment_frame();
-        };
+        reks::TrahStepContext ctx{
+            .iteration = iteration_,
+            .active = active_mo_indices_,
+            .sa_cassette = sa_cassette_,
+            .reel = reel_,
+            .fon_lower = reks_fon_lower_,
+            .fon_margin = fon_bound_margin_,
+            .Ca = Ca_,
+            .Ncore = Ncore_,
+            .x_alpha = functional_->x_alpha(),
+            .read_guess = guess_Ca_ && has_read_fon_guess(),
+            .has_guess_Ca = static_cast<bool>(guess_Ca_),
+            .gvb_active = gvb_ && gvb_->active(),
+            .n_sa_microstates = n_sa_microstates(),
+            .stage = reports(4) ? &scf_iter_times_ : nullptr,
+            .e_convergence = inner_e_convergence(),
+            .build_F_gen = [this]() { return build_generalized_fock(); },
+            .active_eri =
+                [this](const std::vector<std::pair<int, int>>& pairs) {
+                    return compute_active_mo_eri(active_mo_indices_, pairs, &scf_iter_times_);
+                },
+            .xc_hessian = [this]() { return compute_active_xc_hessian(&scf_iter_times_); },
+            .aa_frozen = [this]() { return same_role_aa_frozen(); },
+            // The SI-state polarizer is frozen over the inner iterations: no environment Hessian.
+            .env_frame =
+                [this]() {
+                    return environment_.empty() || env_state_mode() ? reks::EnvFrame() : environment_frame();
+                }};
         trah_->step(ctx);
     }
 
@@ -7843,12 +7761,8 @@ void REKS::compute_loewdin_populations(
     int n_act  = static_cast<int>(active_mo_indices_.size());
     int npairs = n_act * (n_act - 1) / 2;
 
-    auto Ca_act = std::make_shared<Matrix>("Ca_active", nso, n_act);
-    double** Cap      = Ca_->pointer(0);
+    auto Ca_act = reks::pop::column_gather(*Ca_, active_mo_indices_);
     double** Ca_act_p = Ca_act->pointer(0);
-    for (int mu = 0; mu < nso; ++mu)
-        for (int i = 0; i < n_act; ++i)
-            Ca_act_p[mu][i] = Cap[mu][active_mo_indices_[i]];
 
     // Reuse the memo when the active columns are bit-identical to the last build.
     if (loewdin_memo_Ca_act_ && loewdin_memo_Ca_act_->rowdim(0) == nso &&

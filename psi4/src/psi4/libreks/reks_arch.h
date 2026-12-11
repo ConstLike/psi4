@@ -26,7 +26,8 @@
  * @END LICENSE
  */
 
-#pragma once
+#ifndef REKS_ARCH_H
+#define REKS_ARCH_H
 
 #include "reks_layout_hash.h"  // generated: REKS_FOR_BLOCK
 
@@ -48,8 +49,6 @@
 namespace psi {
 namespace reks {
 namespace studio {
-
-struct Cassette;
 
 /// Runtime bound on FON generations (openness orders): n, m, u, v, w, x, y, z; covers
 /// REKS up to (16,16). Not an ABI constant: the blob sizes its records by its own
@@ -218,25 +217,10 @@ struct ConfigDep {
 };
 
 /// Non-owning view of a run of ints.
-struct IntSpan {
-    const int* data = nullptr;
-    int        n    = 0;
-    constexpr const int* begin() const noexcept { return data; }
-    constexpr const int* end()   const noexcept { return data + n; }
-    constexpr bool       empty() const noexcept { return n == 0; }
-    constexpr int        size()  const noexcept { return n; }
-    constexpr int        operator[](int i) const noexcept { return data[i]; }
-};
+using IntSpan = std::span<const int>;
 
 /// Non-owning view of a run of int64 ids.
-struct I64Span {
-    const int64_t* data = nullptr;
-    int            n    = 0;
-    constexpr const int64_t* begin() const noexcept { return data; }
-    constexpr const int64_t* end()   const noexcept { return data + n; }
-    constexpr bool           empty() const noexcept { return n == 0; }
-    constexpr int64_t        operator[](int64_t i) const noexcept { return data[i]; }
-};
+using I64Span = std::span<const int64_t>;
 
 /// Rows per frame-of-reference block, a power of two; f_j(r) reads block r >> kForShift.
 inline constexpr int kForShift = [] {
@@ -344,8 +328,7 @@ struct PairDepsView {
 
 inline ConfigDepView resolve_config_dep(const uint8_t* base, const ConfigDep& d) {
     auto span = [base](uint64_t off, uint64_t n) {
-        return IntSpan{ n ? reinterpret_cast<const int*>(base + off) : nullptr,
-                        static_cast<int>(n) };
+        return IntSpan(n ? reinterpret_cast<const int*>(base + off) : nullptr, n);
     };
     ConfigDepView v;
     v.microstate_writes = span(d.microstate_off, d.microstate_n);
@@ -1262,20 +1245,21 @@ struct CatalogFile {
     BlockPools block_pools() const {
         const CatalogData& h = hdr;
         return BlockPools{
-            cell_index(),
-            for_pool(h.off_cell_window, h.offb_cell_window, h.based_cell_window,
-                     {h.w_cell_window}),
-            for_pool(h.off_cell_ref, h.offb_cell_ref, h.based_cell_ref,
-                     {h.w_cell_ref_window, h.w_cell_ref_cell_index}),
-            coeff_palette(),
-            for_pool(h.off_term_window, h.offb_term_window, h.based_term_window,
-                     {h.w_term_window}),
-            for_pool(h.off_term_ref, h.offb_term_ref, h.based_term_ref,
-                     {h.w_term_ref_window, h.w_term_ref_coeff}),
-            factor(), fon_value(),
-            for_pool(h.off_diag_factor_ref, h.offb_diag_factor_ref, h.based_diag_factor_ref,
-                     {h.w_diag_factor_ref}),
-            fon_value_ref()};
+            .cell_index = cell_index(),
+            .cell_window = for_pool(h.off_cell_window, h.offb_cell_window, h.based_cell_window,
+                                    {h.w_cell_window}),
+            .cell_ref = for_pool(h.off_cell_ref, h.offb_cell_ref, h.based_cell_ref,
+                                 {h.w_cell_ref_window, h.w_cell_ref_cell_index}),
+            .coeff_palette = coeff_palette(),
+            .term_window = for_pool(h.off_term_window, h.offb_term_window, h.based_term_window,
+                                    {h.w_term_window}),
+            .term_ref = for_pool(h.off_term_ref, h.offb_term_ref, h.based_term_ref,
+                                 {h.w_term_ref_window, h.w_term_ref_coeff}),
+            .factor = factor(),
+            .fon_value = fon_value(),
+            .diag_factor_ref = for_pool(h.off_diag_factor_ref, h.offb_diag_factor_ref, h.based_diag_factor_ref,
+                                        {h.w_diag_factor_ref}),
+            .fon_value_ref = fon_value_ref()};
     }
 
     /// Every coupling table of file sector se (see coupling::CouplingPools). The pair
@@ -1795,10 +1779,6 @@ std::vector<int> expand_config_token(const Catalog& s, const std::string& token)
 /// vector when n <= 0.
 std::vector<double> uniform_weights(int n);
 
-/// Active-orbital ERI (r,s) tiles the cassette's pairs read, canonical r <= s and
-/// sorted lexicographically. Empty when the cassette reads no tile.
-std::vector<std::pair<int,int>> collect_eri_pairs(const Cassette&   cassette);
-
 
 // Compile-time ABI lock: fixed-stride struct geometry + semantic constants must equal the
 // reks_layout.json single source (drives the runtime layout fingerprint; a drift breaks the
@@ -1854,3 +1834,5 @@ static_assert(kFactorLinear == 0 && kFactorRadical == 1 && kFactorInterp == 2, "
 }  // namespace studio
 }  // namespace reks
 }  // namespace psi
+
+#endif  // REKS_ARCH_H

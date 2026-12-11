@@ -30,6 +30,7 @@
 #include "reks_fon_relax.h"
 #include "reks_fon_solver.h"
 #include "reks_math.h"
+#include "reks_population.h"
 #include "reks_report.h"
 #include "reks_report_level.h"
 #include "reks_si.h"
@@ -87,7 +88,7 @@ inline void add_config_weights(const studio::Cassette& cassette, const SIHamilto
                                int i, double scale, std::vector<double>& W_L) {
     const studio::IntSpan Ls = cassette.config_microstate_writes(cassette.K_indices[i]);
     const double* Ci = H.cfg_C.data() + H.cfg_off[i];
-    for (int k = 0; k < Ls.n; ++k) W_L[Ls[k]] += scale * Ci[k];
+    for (int k = 0; k < std::ssize(Ls); ++k) W_L[Ls[k]] += scale * Ci[k];
 }
 
 // Slot rows of a composite target (GradTarget n_slot > 0), n x ns configuration-major; ns = 0 otherwise.
@@ -1372,7 +1373,7 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
                 fb.for_unit_vars(p, fons, index, [&](int ku, int comp, int v) {
                     const std::vector<double> dUt = fb.rotation_t_deriv(p, ku, comp, fons, T);
                     for (int ch = 0; ch < n_ch; ++ch) {
-                        const double g = C_DDOT(gsz, const_cast<double*>(dUt.data()), 1, G.data() + ch * gsz, 1);
+                        const double g = C_DDOT(gsz, dUt.data(), 1, G.data() + ch * gsz, 1);
                         if (ch < n_y)
                             Y_t[static_cast<size_t>(ch) * y_stride + v] += g;
                         else
@@ -2371,7 +2372,7 @@ std::vector<double> pattern_weights(const FockPatternBook& book, const PatternCo
     for (const auto& [p, c] : coef) {
         if (static_cast<int>(book.W[p].size()) < n)
             throw PSIEXCEPTION("REKS cpreks::pattern_weights: the pattern is shorter than the requested span.");
-        C_DAXPY(n, c, const_cast<double*>(book.W[p].data()), 1, out.data(), 1);
+        C_DAXPY(n, c, book.W[p].data(), 1, out.data(), 1);
     }
     return out;
 }
@@ -2446,16 +2447,6 @@ SharedMatrix full_fock(const FockCacheMO& cache,
 
 namespace {
 
-// Column block [first, first + ncol) of M (nso x *) as its own nso x ncol matrix.
-SharedMatrix column_block(const SharedMatrix& M, int first, int ncol) {
-    const int nso = M->rowspi()[0];
-    const int ld = M->colspi()[0];
-    auto blk = std::make_shared<Matrix>("cols", nso, ncol);
-    for (int o = 0; o < ncol; ++o)
-        C_DCOPY(nso, &M->pointer(0)[0][first + o], ld, &blk->pointer(0)[0][o], ncol);
-    return blk;
-}
-
 /// RowJK on jk.compute(): the class and pair densities go through the SCF's
 /// JK object as C_left / C_right factor pairs (C_left != C_right, no
 /// symmetry), and the rows follow as Cocc^T J Ca and Cocc^T X Ca with
@@ -2483,11 +2474,11 @@ class GenericRowJK final : public RowJK {
                 throw PSIEXCEPTION(
                     "REKS cpreks::GenericRowJK: active orbitals must be the contiguous "
                     "window [Ncore, Ncore + n_active).");
-        Cocc_ = column_block(Ca, 0, Ncore + n_active_);
+        Cocc_ = pop::column_block(*Ca, 0, Ncore + n_active_);
         // Right factors of the class densities, shared by every column.
-        if (Ncore_ > 0) cr_core_ = column_block(Ca, 0, Ncore_);
+        if (Ncore_ > 0) cr_core_ = pop::column_block(*Ca, 0, Ncore_);
         cr_act_.resize(static_cast<size_t>(n_active_));
-        for (int i = 0; i < n_active_; ++i) cr_act_[i] = column_block(Ca, active_mo_[i], 1);
+        for (int i = 0; i < n_active_; ++i) cr_act_[i] = pop::column_block(*Ca, active_mo_[i], 1);
     }
 
     void column_rows(const std::vector<SharedMatrix>& CYs,
@@ -2501,11 +2492,11 @@ class GenericRowJK final : public RowJK {
         C_right.clear();
         for (int c = 0; c < nY; ++c) {
             if (Ncore_ > 0) {
-                C_left.push_back(column_block(CYs[c], 0, Ncore_));
+                C_left.push_back(pop::column_block(*CYs[c], 0, Ncore_));
                 C_right.push_back(cr_core_);
             }
             for (int i = 0; i < n_active_; ++i) {
-                C_left.push_back(column_block(CYs[c], Ncore_ + i, 1));
+                C_left.push_back(pop::column_block(*CYs[c], Ncore_ + i, 1));
                 C_right.push_back(cr_act_[i]);
             }
         }
@@ -2666,7 +2657,7 @@ class DfRowJK final : public RowJK {
 #ifdef _OPENMP
         nth_ = omp_get_max_threads();
 #endif
-        Cocc_ = column_block(Ca, 0, Ncore + n_active_);
+        Cocc_ = pop::column_block(*Ca, 0, Ncore + n_active_);
         debug_ = Process::environment.options.get_int("DEBUG");
         hold_windows();
 
@@ -3519,7 +3510,7 @@ std::vector<std::vector<double>> AEffEngine::apply_block(
             const std::vector<double> hy =
                 fon_solve(fold_ ? fon_rows(Ys[c], span[c]) : omega_dot(Ys[c]));
             for (int v = 0; v < fsys_.n_sa(); ++v)
-                C_DAXPY(rot_.n(), -hy[v], const_cast<double*>(omega_left(v).data()), 1, AY.data(), 1);
+                C_DAXPY(rot_.n(), -hy[v], omega_left(v).data(), 1, AY.data(), 1);
         }
         out[c] = std::move(AY);
     }
@@ -4390,9 +4381,9 @@ void add_carriers(CarrierAggregates& dst, const CarrierAggregates& src, double a
             blk.A.assign(na2, 0.0);
             it = dst.fock.insert(it, std::move(blk));
         }
-        C_DAXPY(na2, a, const_cast<double*>(car.A.data()), 1, it->A.data(), 1);
+        C_DAXPY(na2, a, car.A.data(), 1, it->A.data(), 1);
     }
-    if (src.any_eri()) C_DAXPY(dst.eri_W.size(), a, const_cast<double*>(src.eri_W.data()), 1, dst.eri_W.data(), 1);
+    if (src.any_eri()) C_DAXPY(dst.eri_W.size(), a, src.eri_W.data(), 1, dst.eri_W.data(), 1);
 }
 
 // Span coordinates of a symmetric active block: v[b(p, q)] = G_pq.
@@ -4416,10 +4407,10 @@ std::vector<double> env_source_block(const studio::Cassette& sa_cassette, const 
     if (frame.pol.diagonal) {
         for (int i = 0; i < na; ++i) G[static_cast<size_t>(i) * na + i] -= s * frame.pol.G[static_cast<size_t>(i) * na + i];
     } else {
-        C_DAXPY(na2, -s, const_cast<double*>(frame.pol.G.data()), 1, G.data(), 1);
+        C_DAXPY(na2, -s, frame.pol.G.data(), 1, G.data(), 1);
     }
     if (carriers)
-        for (const auto& car : carriers->fock) C_DAXPY(na2, 0.5, const_cast<double*>(car.A.data()), 1, G.data(), 1);
+        for (const auto& car : carriers->fock) C_DAXPY(na2, 0.5, car.A.data(), 1, G.data(), 1);
     return G;
 }
 
@@ -4703,8 +4694,8 @@ PolarizerFoldInput polarizer_setup(const studio::grad::GradDeck& deck,
             col.M_value = crew.make("M_value");
             std::vector<double> yf(static_cast<size_t>(n_sa), 0.0), y1f(static_cast<size_t>(n_rx), 0.0);
             auto add_x = [&](const XResult& x, double a) {
-                C_DAXPY(col.X.size(), a, const_cast<double*>(x.X.data()), 1, col.X.data(), 1);
-                C_DAXPY(col.W_L.size(), a, const_cast<double*>(x.W_L.data()), 1, col.W_L.data(), 1);
+                C_DAXPY(col.X.size(), a, x.X.data(), 1, col.X.data(), 1);
+                C_DAXPY(col.W_L.size(), a, x.W_L.data(), 1, col.W_L.data(), 1);
                 col.M_value->axpy(a, x.M_value);
                 add_carriers(col.carriers, x.carriers, a);
             };
@@ -4990,7 +4981,7 @@ std::vector<TargetSolution> solve_targets(
     std::vector<double> RHS = xr.X;
     const std::vector<double> hinv_Y = A.fon_solve(rhs[ti].Y);
     for (int v = 0; v < n_sa; ++v)
-        C_DAXPY(rot.n(), -hinv_Y[v], const_cast<double*>(A.omega_left(v).data()), 1, RHS.data(), 1);
+        C_DAXPY(rot.n(), -hinv_Y[v], A.omega_left(v).data(), 1, RHS.data(), 1);
 
     double rn = 0.0;
     for (double x : RHS) rn += x * x;
@@ -5082,7 +5073,7 @@ std::vector<TargetSolution> solve_targets(
                 // coef += {(fold column l pattern, a)}
                 sol.coef.emplace_back(book.fold[l], a);
                 if (!fold->y1.empty())
-                    C_DAXPY(sol.y1.size(), a, const_cast<double*>(fold->y1[l].data()), 1, sol.y1.data(), 1);
+                    C_DAXPY(sol.y1.size(), a, fold->y1[l].data(), 1, sol.y1.data(), 1);
                 add_carriers(sol.carriers, col.carriers, a);
                 sol.M_value->axpy(a, col.M_value);
                 if (fold->M_kernel[l]) {

@@ -26,7 +26,8 @@
  * @END LICENSE
  */
 
-#pragma once
+#ifndef REKS_ENV_RESPONSE_H
+#define REKS_ENV_RESPONSE_H
 
 #include "psi4/libmints/environment.h"
 #include "psi4/libmints/typedefs.h"
@@ -165,3 +166,5 @@ EnvRows kernel_images(const EnvFrame& frame, const KernelBasis& basis, bool span
 
 }  // namespace reks
 }  // namespace psi
+
+#endif  // REKS_ENV_RESPONSE_H

@@ -26,7 +26,8 @@
  * @END LICENSE
  */
 
-#pragma once
+#ifndef REKS_GVB_DRIVER_H
+#define REKS_GVB_DRIVER_H
 
 #include "reks_cassette.h"
 #include "reks_diis_adapters.h"
@@ -216,3 +217,5 @@ class GvbDiisDriver {
 
 }  // namespace reks
 }  // namespace psi
+
+#endif  // REKS_GVB_DRIVER_H

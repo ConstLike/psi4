@@ -26,8 +26,8 @@
  * @END LICENSE
  */
 
-#ifndef PSI4_LIBREKS_REKS_HEFF_H
-#define PSI4_LIBREKS_REKS_HEFF_H
+#ifndef REKS_HEFF_H
+#define REKS_HEFF_H
 
 // Effective correction to the SI Hamiltonian of each SI cassette, channel ActiveCells (reks_dress.h), second order
 // (canonical van Vleck), per zero-order source of the cassette:
@@ -239,4 +239,4 @@ ExportedH exported_hamiltonian(const SIResult& sir, const HeffResult* heff, bool
 }  // namespace reks
 }  // namespace psi
 
-#endif
+#endif  // REKS_HEFF_H

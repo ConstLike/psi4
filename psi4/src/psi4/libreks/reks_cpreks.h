@@ -26,7 +26,8 @@
  * @END LICENSE
  */
 
-#pragma once
+#ifndef REKS_CPREKS_H
+#define REKS_CPREKS_H
 
 #include "reks_arch.h"
 #include "reks_cassette.h"
@@ -1055,3 +1056,5 @@ std::vector<TargetSolution> solve_targets(
 }  // namespace cpreks
 }  // namespace reks
 }  // namespace psi
+
+#endif  // REKS_CPREKS_H

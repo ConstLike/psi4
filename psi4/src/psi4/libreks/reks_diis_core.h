@@ -282,8 +282,7 @@ class DiisCore {
 
     /// <e_i, e_j>.
     double gram_dot(int i, int j) const {
-        return C_DDOT(err_size_, const_cast<double*>(hist_[i].error.data()), 1,
-                      const_cast<double*>(hist_[j].error.data()), 1);
+        return C_DDOT(err_size_, hist_[i].error.data(), 1, hist_[j].error.data(), 1);
     }
 
     void rebuild_gram() const {
@@ -332,6 +331,51 @@ class DiisCore {
 
     /// Column-major residual matrix of the last solve; the ladder shortens it in place.
     mutable std::vector<double> fcol_scratch_;
+};
+
+/// DiisCore with a payload ring keyed by the core slot; extrapolate_payload(combine) calls
+/// combine(payloads, c) with the slot-indexed coefficients c.
+template <class Payload>
+class PayloadDiis {
+   public:
+    explicit PayloadDiis(const DiisConfig& cfg)
+        : config_(cfg), core_(cfg.max_vectors), chain_(assemble_conditioning_chain(cfg)) {}
+
+    /// Store the payload and its error in the slot the core ring wrote (append, or in-place
+    /// overwrite once the ring is full); takes ownership of both.
+    void store(Payload payload, std::vector<double> error) {
+        DiisCore::StoreResult sr = core_.store(std::move(error));
+        if (sr.wrote == static_cast<int>(payload_.size()))
+            payload_.push_back(std::move(payload));
+        else
+            payload_[sr.wrote] = std::move(payload);
+    }
+
+    /// Clear DIIS history and the payload ring.
+    void reset() {
+        core_.reset();
+        payload_.clear();
+    }
+
+    int count() const { return core_.count(); }
+    double last_max_error() const { return core_.last_max_error(); }
+    double last_c_norm_sq() const { return core_.last_c_norm_sq(); }
+
+    /// DIIS coefficients c_i from the last extrapolate() call, slot-indexed.
+    std::vector<double> last_coefficients() const { return core_.last_coefficients(); }
+
+   protected:
+    template <class CombineFn>
+    auto extrapolate_payload(CombineFn&& combine) {
+        return core_.extrapolate(chain_, [&](const std::vector<double>& c) { return combine(payload_, c); });
+    }
+
+    DiisConfig config_;
+
+   private:
+    DiisCore core_;
+    ConditioningChain chain_;
+    std::vector<Payload> payload_;
 };
 
 }  // namespace reks

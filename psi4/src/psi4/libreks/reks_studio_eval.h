@@ -26,7 +26,8 @@
  * @END LICENSE
  */
 
-#pragma once
+#ifndef REKS_STUDIO_EVAL_H
+#define REKS_STUDIO_EVAL_H
 
 #include <cmath>
 #include <cstddef>
@@ -37,13 +38,11 @@
 
 #include "reks_arch.h"
 #include "reks_math.h"
+#include "reks_si_types.h"
 #include "psi4/libmints/typedefs.h"   // SharedMatrix
 
 namespace psi {
 namespace reks {
-
-class ActiveEriTiles;
-
 namespace studio {
 
 // FonsT reads symbol (gen, g) at cell fon_cell_id(fons, gen, g): a FONSnapshot at slot g, a FamilyFons at its
@@ -435,18 +434,18 @@ inline void for_each_pair_H_term(const PairValues& win, const CouplingPools& cp,
     auto fonp = [&](int64_t off, int n) {
         return fon_product(cp.factor, cp.fon_value, cp.factor_ref, cp.fon_value_ref, off, n, fons, ctx);
     };
-    const int n_e = win.msenergy_ref.n / 2;  // (L, value id) per element
+    const int n_e = static_cast<int>(win.msenergy_ref.size() / 2);  // (L, value id) per element
     for (int t = 0; t < n_e; ++t) {
         const ValTerm e = cp.val(cp.msenergy_value, win.msenergy_ref[2 * t + 1]);
         on_e(e.coeff * fonp(e.fon_off, e.fon_n), win.msenergy_ref[2 * t], e);
     }
-    for (int t = 0; t < win.threeorb_ref.n; ++t) {
-        const ThreeOrbTerm f = gather_threeorb(cp, packs.threeorb, win.threeorb_ref[t]);
+    for (int64_t id : win.threeorb_ref) {
+        const ThreeOrbTerm f = gather_threeorb(cp, packs.threeorb, id);
         on_3(f.coeff * fonp(f.fon_off, f.fon_n), f);
     }
     if constexpr (!std::is_same_v<std::decay_t<On4>, std::nullptr_t>) {
-        for (int t = 0; t < win.fourorb_ref.n; ++t) {
-            const FourOrbTerm g = gather_fourorb(cp, packs.fourorb, win.fourorb_ref[t]);
+        for (int64_t id : win.fourorb_ref) {
+            const FourOrbTerm g = gather_fourorb(cp, packs.fourorb, id);
             on_4(g.coeff * fonp(g.fon_off, g.fon_n), g);
         }
     }
@@ -459,23 +458,40 @@ inline void for_each_pair_H_term(const PairValues& win, const CouplingPools& cp,
 /// index row (threeorb_values). E_L is indexed by the microstate ids of the pools' file.
 /// FonsT: FONSnapshot or FamilyFons.
 template <typename FonsT>
-double eval_pair_H(const PairValues& win,
-                   const CouplingPools& cp,
-                   const SelectorPacks& packs,
-                   const FonsT& fons,
-                   const double* E_L,
-                   const double* x3,
-                   const reks::ActiveEriTiles& active_eri,
-                   const EvalCtx& ctx);
+inline double eval_pair_H(const PairValues& win,
+                          const CouplingPools& cp,
+                          const SelectorPacks& packs,
+                          const FonsT& fons,
+                          const double* E_L,
+                          const double* x3,
+                          const reks::ActiveEriTiles& active_eri,
+                          const EvalCtx& ctx) {
+    double v = 0.0;
+    for_each_pair_H_term(
+        win, cp, packs, fons, ctx, [&](double w, int64_t L, const ValTerm&) { v += w * E_L[L]; },
+        [&](double w, const ThreeOrbTerm& f) { v += w * x3[f.index]; },
+        [&](double w, const FourOrbTerm& g) { v += w * active_eri.at(g.p, g.q, g.r, g.s); });
+    return v;
+}
 
 /// S_ij = <K_i|K_j> pure-FON SI overlap over the pair's overlap channel. A null
 /// ctx.fac == nullptr evaluates each FON factor directly. FonsT: FONSnapshot or FamilyFons.
 template <typename FonsT>
-double eval_pair_S(const I64Span& overlap_ref, const CouplingPools& cp,
-                   const FonsT& fons, const EvalCtx& ctx);
+inline double eval_pair_S(I64Span overlap_ref, const CouplingPools& cp,
+                          const FonsT& fons, const EvalCtx& ctx) {
+    double v = 0.0;
+    for (int64_t id : overlap_ref) {
+        const ValTerm s = cp.val(cp.overlap_value, id);
+        v += s.coeff * fon_product(cp.factor, cp.fon_value, cp.factor_ref,
+                                   cp.fon_value_ref, s.fon_off, s.fon_n, fons, ctx);
+    }
+    return v;
+}
 
 }  // namespace coupling
 
 }  // namespace studio
 }  // namespace reks
 }  // namespace psi
+
+#endif  // REKS_STUDIO_EVAL_H

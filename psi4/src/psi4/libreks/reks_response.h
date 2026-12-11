@@ -26,7 +26,8 @@
  * @END LICENSE
  */
 
-#pragma once
+#ifndef REKS_RESPONSE_H
+#define REKS_RESPONSE_H
 
 #include "reks_cpreks.h"
 
@@ -71,3 +72,5 @@ TargetDensities build_target_densities(
 }  // namespace response
 }  // namespace reks
 }  // namespace psi
+
+#endif  // REKS_RESPONSE_H

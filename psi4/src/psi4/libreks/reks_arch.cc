@@ -29,13 +29,10 @@
 #include "reks_arch.h"
 #include "reks_layout_hash.h"  // generated: constexpr uint64_t REKS_LAYOUT_FINGERPRINT
 
-#include "reks_cassette.h"
-#include "reks_report.h"
-#include "reks_studio_eval.h"
-#include "reks_si_types.h"
-#include "reks_math.h"
+#include "reks_report_level.h"
 
 #include "psi4/libpsi4util/exception.h"
+#include "psi4/libpsi4util/libpsi4util.h"
 #include "psi4/libpsi4util/process.h"
 
 #include <algorithm>
@@ -1432,7 +1429,7 @@ bool PairRowCursor::next() {
         auto dep = [&](int kind, uint32_t n) {
             const int* d = ring_window<WindowCodec::kDelta>(
                 base_, off, static_cast<int>(n), sh.dep_mode[kind], dep_ring_[kind], nullptr);
-            return IntSpan{d, static_cast<int>(n)};
+            return IntSpan(d, n);
         };
         deps_.microstate_dep = dep(0, sh.deps.microstate_n);
         for (int g = 0; g < n_gen_; ++g) deps_.geminal_dep[g] = dep(1 + g, sh.deps.geminal_n[g]);
@@ -1443,7 +1440,7 @@ bool PairRowCursor::next() {
         auto val = [&](auto codec, int kind, int n) {
             const int64_t* d = ring_window<decltype(codec)::value>(
                 base_, off, n, sh.value_mode[kind], val_ring_[kind], &fresh_[kind]);
-            return I64Span{d, n};
+            return I64Span(d, n);
         };
         using Delta = std::integral_constant<WindowCodec, WindowCodec::kDelta>;
         using Ms    = std::integral_constant<WindowCodec, WindowCodec::kMsEnergy>;
@@ -1917,11 +1914,6 @@ static std::pair<int, int> name_scan_range(const Catalog& s) {
 // geminal wider than 2 orbitals carries lowercase sub-pair letters, OSSa1/OSSb1/...).
 static char fold(char c) { return static_cast<char>(std::toupper(static_cast<unsigned char>(c))); }
 
-static std::string folded(std::string t) {
-    std::transform(t.begin(), t.end(), t.begin(), fold);
-    return t;
-}
-
 // upper (already folded) == fold(nm).
 static bool fold_equal(const std::string& upper, const char* nm) {
     size_t i = 0;
@@ -1932,7 +1924,7 @@ static bool fold_equal(const std::string& upper, const char* nm) {
 
 // Config index in the bound sector's block whose label equals name (case-insensitive), -1 if none.
 int find_config_index(const Catalog& s, const std::string& name) {
-    const std::string upper = folded(name);
+    const std::string upper = to_upper_copy(name);
     const auto [begin, end] = name_scan_range(s);
     for (int K = begin; K < end; ++K) {
         const char* nm = s.config_label(K);
@@ -2236,7 +2228,7 @@ static std::map<int, std::vector<int>> scheme_cycle_types(const Catalog& s,
 }
 
 std::vector<int> expand_config_token(const Catalog& s, const std::string& token) {
-    const std::string up = folded(token);
+    const std::string up = to_upper_copy(token);
 
     // The spin-projected base, and name patterns.
     const bool is_pattern =
@@ -2319,60 +2311,6 @@ std::vector<int> expand_config_token(const Catalog& s, const std::string& token)
     }
     return out;
 }
-
-std::vector<std::pair<int,int>> collect_eri_pairs(const Cassette&  cassette) {
-    std::set<std::pair<int,int>> pairs;
-    for (int t : cassette.tiles_active) {
-        const Tile& tile = cassette.tile(t);
-        pairs.emplace(std::min(tile.r, tile.s), std::max(tile.r, tile.s));
-    }
-    return {pairs.begin(), pairs.end()};
-}
-
-namespace coupling {
-
-// H_{KL} for one SI coupling pair: sum over the msenergy/threeorb/fourorb channels, each
-// term c_t * prod(FONs_t) * X_t, X_t in {E_L, F^spin_L(p,q), (pq|rs)}.
-template <typename FonsT>
-double eval_pair_H(const PairValues& win,
-                   const CouplingPools& cp,
-                   const SelectorPacks& packs,
-                   const FonsT& fons,
-                   const double* E_L,
-                   const double* x3,
-                   const reks::ActiveEriTiles& active_eri,
-                   const EvalCtx& ctx) {
-    double v = 0.0;
-    for_each_pair_H_term(
-        win, cp, packs, fons, ctx, [&](double w, int64_t L, const ValTerm&) { v += w * E_L[L]; },
-        [&](double w, const ThreeOrbTerm& f) { v += w * x3[f.index]; },
-        [&](double w, const FourOrbTerm& g) { v += w * active_eri.at(g.p, g.q, g.r, g.s); });
-    return v;
-}
-
-// S_{KL} for one SI overlap pair: sum over pure-FON terms, each term c_t * prod(FONs_t).
-template <typename FonsT>
-double eval_pair_S(const I64Span& overlap_ref, const CouplingPools& cp,
-                   const FonsT& fons, const EvalCtx& ctx) {
-    double v = 0.0;
-    for (int t = 0; t < overlap_ref.n; ++t) {
-        const ValTerm s = cp.val(cp.overlap_value, overlap_ref[t]);
-        v += s.coeff * studio::fon_product(cp.factor, cp.fon_value, cp.factor_ref,
-                                           cp.fon_value_ref, s.fon_off, s.fon_n, fons, ctx);
-    }
-    return v;
-}
-
-template double eval_pair_H<FONSnapshot>(const PairValues&, const CouplingPools&, const SelectorPacks&,
-                                         const FONSnapshot&, const double*, const double*,
-                                         const reks::ActiveEriTiles&, const EvalCtx&);
-template double eval_pair_H<FamilyFons>(const PairValues&, const CouplingPools&, const SelectorPacks&,
-                                        const FamilyFons&, const double*, const double*,
-                                        const reks::ActiveEriTiles&, const EvalCtx&);
-template double eval_pair_S<FONSnapshot>(const I64Span&, const CouplingPools&, const FONSnapshot&, const EvalCtx&);
-template double eval_pair_S<FamilyFons>(const I64Span&, const CouplingPools&, const FamilyFons&, const EvalCtx&);
-
-}  // namespace coupling
 
 }  // namespace studio
 }  // namespace reks

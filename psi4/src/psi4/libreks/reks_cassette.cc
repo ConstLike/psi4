@@ -131,9 +131,9 @@ Cassette::ConfigRecord Cassette::record_(int K) const {
     auto it = miss_->records.find(K);
     if (it != miss_->records.end()) return it->second;
     std::vector<int>& w = miss_->writes[K];
-    w.resize(static_cast<size_t>(r.dep.microstate_writes.n));
-    translate_writes(l_run, r.dep.microstate_writes.data, r.dep.microstate_writes.n, w.data());
-    r.dep.microstate_writes = IntSpan{w.empty() ? nullptr : w.data(), static_cast<int>(w.size())};
+    w.resize(r.dep.microstate_writes.size());
+    translate_writes(l_run, r.dep.microstate_writes.data(), static_cast<int>(w.size()), w.data());
+    r.dep.microstate_writes = IntSpan(w);
     miss_->records.emplace(K, r);
     return r;
 }
@@ -445,16 +445,16 @@ Cassette make_cassette(Catalog                 catalog,
     // L and ascending, in one buffer the cassette owns.
     size_t n_translated = 0;
     for (const Cassette::ConfigRecord& r : c.records_)
-        if (files[r.file].l_run_map() != nullptr) n_translated += r.dep.microstate_writes.n;
+        if (files[r.file].l_run_map() != nullptr) n_translated += r.dep.microstate_writes.size();
     if (n_translated > 0) {
         auto buf = std::make_shared<std::vector<int>>(n_translated);
         int* at = buf->data();
         for (Cassette::ConfigRecord& r : c.records_) {
             const int* l_run = files[r.file].l_run_map();
             if (l_run == nullptr) continue;
-            const int n_w = r.dep.microstate_writes.n;
-            translate_writes(l_run, r.dep.microstate_writes.data, n_w, at);
-            r.dep.microstate_writes = IntSpan{at, n_w};
+            const int n_w = static_cast<int>(r.dep.microstate_writes.size());
+            translate_writes(l_run, r.dep.microstate_writes.data(), n_w, at);
+            r.dep.microstate_writes = IntSpan(at, n_w);
             at += n_w;
         }
         c.writes_run_ = std::move(buf);
@@ -469,8 +469,7 @@ Cassette make_cassette(Catalog                 catalog,
             at[i + 1] = buf->size();
         }
         for (size_t i = 0; i < c.records_.size(); ++i)
-            c.records_[i].overlap_rows =
-                I64Span{buf->data() + at[i], static_cast<int>(at[i + 1] - at[i])};
+            c.records_[i].overlap_rows = I64Span(buf->data() + at[i], at[i + 1] - at[i]);
         c.overlap_rows_ = std::move(buf);
     }
 
@@ -874,13 +873,13 @@ std::vector<LagrangianPair> Cassette::lagrangian_pairs() const {
     std::vector<LagrangianPair> pairs;
     auto add = [&](int x, int y) { pairs.push_back({std::min(x, y), std::max(x, y)}); };
     for (const IntSpan& u : units)
-        for (int a = 0; a < u.n; ++a)
-            for (int b = a + 1; b < u.n; ++b) add(u[a], u[b]);
+        for (int a = 0; a < std::ssize(u); ++a)
+            for (int b = a + 1; b < std::ssize(u); ++b) add(u[a], u[b]);
     for (size_t i = 0; i < units.size(); ++i)
         for (size_t j = i + 1; j < units.size(); ++j)
             for (bool same_slot : {false, true})
-                for (int a = 0; a < units[i].n; ++a)
-                    for (int b = 0; b < units[j].n; ++b)
+                for (int a = 0; a < std::ssize(units[i]); ++a)
+                    for (int b = 0; b < std::ssize(units[j]); ++b)
                         if ((a == b) == same_slot) add(units[i][a], units[j][b]);
     return pairs;
 }
@@ -919,7 +918,7 @@ int Cassette::doublet_aufbau_slot(int scheme) const {
 IntSpan Cassette::doublet_orbitals(int scheme) const {
     const DoubletTemplate* d = doublet(scheme);
     if (d == nullptr) return IntSpan{};
-    return IntSpan{catalog_.geminal_orbitals() + d->orb_off, d->orb_n};
+    return IntSpan(catalog_.geminal_orbitals() + d->orb_off, d->orb_n);
 }
 
 void Cassette::prefetch(CatalogFile::Need need) const {
@@ -987,10 +986,13 @@ CallSheet build_call_sheet(const Cassette&              sa_cassette,
     for (int p : bm_set)
         if (!sa_bm_set.count(p)) plan.si_only_bitmask.push_back(p);
 
+    // Active-orbital ERI (r, s) tiles the SI cassettes read, canonical r <= s.
     std::set<std::pair<int,int>> eri_set;
-    for (const Cassette& e : si_cassettes) {
-        for (const std::pair<int,int>& p : collect_eri_pairs(e)) eri_set.insert(p);
-    }
+    for (const Cassette& e : si_cassettes)
+        for (int t : e.tiles_active) {
+            const Tile& tile = e.tile(t);
+            eri_set.emplace(std::min(tile.r, tile.s), std::max(tile.r, tile.s));
+        }
     plan.eri_pairs  = std::vector<std::pair<int,int>>(eri_set.begin(), eri_set.end());
 
     return plan;

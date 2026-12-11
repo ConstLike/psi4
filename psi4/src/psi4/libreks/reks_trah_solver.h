@@ -274,8 +274,8 @@ class TrustRegionSolver {
         std::vector<double> Hs(N, 0.0);
         C_DGEMV('N', N, N, 1.0, const_cast<double*>(H), N, const_cast<double*>(step), 1, 0.0,
                 Hs.data(), 1);
-        const double gs  = C_DDOT(N, const_cast<double*>(g), 1, const_cast<double*>(step), 1);
-        const double sHs = C_DDOT(N, const_cast<double*>(step), 1, Hs.data(), 1);
+        const double gs  = C_DDOT(N, g, 1, step, 1);
+        const double sHs = C_DDOT(N, step, 1, Hs.data(), 1);
         return -(gs + 0.5 * sHs);
     }
 
@@ -326,6 +326,8 @@ class TrustRegionSolver {
             }
             return std::sqrt(norm_sq);
         };
+        // Damped eigenvalue d_i = lambda[i] + sgn(lambda[i]) mu.
+        auto shifted = [&mu](double l) { return l + ((l < 0.0) ? -1.0 : 1.0) * mu; };
 
         // Pure Newton step when every mode is resolved and the step fits.
         constexpr double lambda_singular = 1e-10;
@@ -334,7 +336,7 @@ class TrustRegionSolver {
             if (std::abs(lambda[i]) <= lambda_singular && std::abs(gt[i]) > 1e-14) singular = true;
         if (!singular && step_norm_at(0.0) <= h) {
             mu = 0.0;
-            build_step_from_eigdecomp(gt, lambda, V, N, 0.0, step);
+            eigen_step(gt, lambda, V, N, shifted, step);
             return;
         }
 
@@ -359,22 +361,7 @@ class TrustRegionSolver {
             }
         }
 
-        build_step_from_eigdecomp(gt, lambda, V, N, mu, step);
-    }
-
-    /// Compute step from H eigendecomposition and damping shift:
-    ///   s = -sum_i gt[i] / (lambda[i] + sgn(lambda[i]) mu) * V[:,i]
-    static void build_step_from_eigdecomp(const std::vector<double>& gt, const std::vector<double>& lambda,
-                                          const std::vector<double>& V, int N, double mu, double* step) {
-        std::vector<double> coeff(N);
-        for (int i = 0; i < N; ++i) {
-            const double sgn = (lambda[i] < 0.0) ? -1.0 : 1.0;
-            const double d = lambda[i] + sgn * mu;
-            coeff[i] = (d != 0.0) ? -gt[i] / d : 0.0;
-        }
-        // s = V coeff; transa='N' since eigenvector i is column i of row-major V.
-        // beta = 0 overwrites every entry of step.
-        C_DGEMV('N', N, N, 1.0, const_cast<double*>(V.data()), N, coeff.data(), 1, 0.0, step, 1);
+        eigen_step(gt, lambda, V, N, shifted, step);
     }
 };
 

@@ -294,7 +294,7 @@ PropertyIntegralCache build_property_integral_cache(const PropertyContext& ctx,
     auto mints = std::make_shared<MintsHelper>(ctx.basisset);
 
     // MOs: reel.Ca_fock_transform, the set the active MO indices refer to.
-    auto C = ctx.frame.reel.Ca_fock_transform ? ctx.frame.reel.Ca_fock_transform : ctx.frame.Ca;
+    auto C = studio::fock_frame_C(ctx.frame.reel, ctx.frame.Ca);
     int nso = C->rowspi()[0];
     int nmo = C->colspi()[0];
 
@@ -1117,7 +1117,7 @@ void register_si_wfn_variables(Wavefunction& wfn, const PropertyContext& ctx, in
 
     // MOs (reel.Ca_fock_transform) and Ncore.
     {
-        auto C_path_b = ctx.frame.reel.Ca_fock_transform ? ctx.frame.reel.Ca_fock_transform : ctx.frame.Ca;
+        auto C_path_b = studio::fock_frame_C(ctx.frame.reel, ctx.frame.Ca);
         record("REKS C PATH B", C_path_b);
         auto ncore_mat = std::make_shared<Matrix>("REKS NCORE" + suf, 1, 1);
         ncore_mat->set(0, 0, 0, static_cast<double>(ctx.frame.Ncore));

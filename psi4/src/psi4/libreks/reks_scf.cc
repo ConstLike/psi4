@@ -413,28 +413,22 @@ void build_jk_cache(
     }
 
     if (build_c_occ) {
-        const double alpha = functional.x_alpha();
         J_at_c_occ = J_ref[c_occ_slot];
         if (have_K) K_at_c_occ = jk.K()[c_occ_slot];
         else        K_at_c_occ.reset();
         if (have_wK) wK_at_c_occ = jk.wK()[c_occ_slot];
         else         wK_at_c_occ.reset();
-
-        // G_out = 2 J - alpha K - beta wK, K/wK terms present only where the
-        // functional needs them; wcombine folds K into wK at coefficient -1,
-        // skipping the separate K term.
-        G_out->zero();
-        G_out->axpy(2.0, J_at_c_occ);
-        if (functional.is_x_hybrid() && !(have_wK && jk.get_wcombine())) {
-            G_out->axpy(-alpha, K_at_c_occ);
-        }
-        if (have_wK) {
-            const double beta = functional.x_beta();
-            if (jk.get_wcombine()) G_out->axpy(-1.0, wK_at_c_occ);
-            else                   G_out->axpy(-beta, wK_at_c_occ);
-        }
+        form_closed_shell_G(G_out, J_at_c_occ, K_at_c_occ, wK_at_c_occ, functional, jk.get_wcombine());
     }
     timer_off("REKS: build_jk_cache");
+}
+
+void form_closed_shell_G(const SharedMatrix& G, const SharedMatrix& J, const SharedMatrix& K,
+                         const SharedMatrix& wK, const psi::SuperFunctional& functional, bool wcombine) {
+    G->zero();
+    G->axpy(2.0, J);
+    if (functional.is_x_hybrid() && !(wK && wcombine)) G->axpy(-functional.x_alpha(), K);
+    if (wK) G->axpy(wcombine ? -1.0 : -functional.x_beta(), wK);
 }
 
 FockExchangePolicy fock_exchange_policy(const studio::Reel& reel,
@@ -1031,16 +1025,7 @@ void assemble_F_reks_MO(studio::Reel&                        reel,
                 F[i][j] += 0.5 * Facc[i][j];
     }
 
-    // Symmetrize F (lower triangle from upper) in kTile x kTile blocks.
-    constexpr int kTile = 64;
-    for (int i0 = 0; i0 < N; i0 += kTile) {
-        const int i1 = std::min(i0 + kTile, N);
-        for (int j0 = i0; j0 < N; j0 += kTile) {
-            const int j1 = std::min(j0 + kTile, N);
-            for (int i = i0; i < i1; ++i)
-                for (int j = std::max(j0, i + 1); j < j1; ++j) F[j][i] = F[i][j];
-        }
-    }
+    mirror_upper_to_lower(F, N);
 }
 
 void compute_gamma_vectors(int                        Ncore,

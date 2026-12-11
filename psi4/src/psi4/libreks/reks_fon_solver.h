@@ -32,13 +32,11 @@
 #include "reks_report_level.h"
 #include "reks_math.h"
 #include "reks_simplex.h"
-#include "psi4/libpsi4util/exception.h"
 #include "psi4/libqt/qt.h"
 
 #include <functional>
 #include <cmath>
 #include <algorithm>
-#include <string>
 #include <vector>
 
 namespace psi {
@@ -413,22 +411,13 @@ private:
             const double h = std::max(std::abs(H[0]), min_eigenvalue);
             d[0] = -g[0] / h;
         } else {
-            std::vector<double> w(n);
-            const int lwork = std::max(3 * n - 1, 1);
-            std::vector<double> work(lwork);
-            const int info = C_DSYEV('V', 'L', n, H.data(), n, w.data(), work.data(), lwork);
-            if (info != 0)
-                throw PSIEXCEPTION("REKS FONMicroSolver: DSYEV on the " + std::to_string(n) +
-                                         "x" + std::to_string(n) + " FON Hessian failed, info = " +
-                                         std::to_string(info));
-            // d = V diag(-1/|w|) V^T g; V column-major in H after DSYEV.
-            std::fill(d.begin(), d.end(), 0.0);
-            for (int e = 0; e < n; ++e) {
-                double ge = 0.0;
-                for (int j = 0; j < n; ++j) ge += H[j + e * n] * g[j];
-                const double coef = -ge / std::max(std::abs(w[e]), min_eigenvalue);
-                for (int i = 0; i < n; ++i) d[i] += H[i + e * n] * coef;
-            }
+            // d = -V diag(1 / max(|w|, min_eigenvalue)) V^T g.
+            std::vector<double> w, V;
+            lapack_diagonalize_consume(std::move(H), n, w, V);
+            std::vector<double> ge(n);
+            C_DGEMV('T', n, n, 1.0, V.data(), n, g.data(), 1, 0.0, ge.data(), 1);
+            eigen_step(ge, w, V, n, [min_eigenvalue](double l) { return std::max(std::abs(l), min_eigenvalue); },
+                       d.data());
         }
 
         // Back onto the face: roundoff of the frozen rows and of the sum-facet

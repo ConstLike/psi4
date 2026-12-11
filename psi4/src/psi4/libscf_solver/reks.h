@@ -145,9 +145,6 @@ class REKS : public HF {
     /// blob_to_run_sector_ over declared sectors). Size = number of declared run sectors.
     std::vector<int> run_to_blob_;
 
-    /// Build fon_blocks_ from the SA cassette. Idempotent.
-    void build_fon_blocks();
-
     /// 2S of the spin manifold a cassette lives in.
     [[nodiscard]] int cassette_spin2(const reks::studio::Cassette& c) const {
         return catalog_.sector_entry(run_to_blob_[c.sector()]).spin2;

@@ -26,7 +26,8 @@
  * @END LICENSE
  */
 
-#pragma once
+#ifndef REKS_REPORT_H
+#define REKS_REPORT_H
 
 #include "reks_report_level.h"
 #include "reks_si_types.h"
@@ -154,11 +155,6 @@ void print_memory_footprint(const std::string& tag, const ReportFrame& frame, in
 
 /// REKS input templates for the Python API and the PSithon (.dat) front-ends.
 std::string input_usage_examples();
-
-/// Print detail to outfile in a framed banner, then throw PsiException; never
-/// returns. show_usage appends input_usage_examples(); set false when the fix is
-/// unrelated to the active space / config pool (symmetry, scalar option ranges).
-[[noreturn]] void input_error(const std::string& detail, bool show_usage = true);
 
 /// Consume the next table tag "[tagN]" and advance the counter.
 std::string next_table_tag();
@@ -470,3 +466,5 @@ void print_si_pool(const std::vector<studio::Cassette>& si_cassettes,
 }  // namespace report
 }  // namespace reks
 }  // namespace psi
+
+#endif  // REKS_REPORT_H

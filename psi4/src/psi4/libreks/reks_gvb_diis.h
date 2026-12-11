@@ -52,13 +52,10 @@ namespace reks {
 /// from Muller, R. P. et al. J. Chem. Phys. 1994, 100, 1226.
 ///
 /// Each active orbital is its own shell. Core = 1 shell, virtual = 1 shell.
-class GVBDIISEngine {
+class GVBDIISEngine : public PayloadDiis<SharedMatrix> {
    public:
     GVBDIISEngine() : GVBDIISEngine(DiisConfig{}) {}
-    explicit GVBDIISEngine(DiisConfig cfg)
-        : config_(cfg),
-          core_(cfg.max_vectors),
-          chain_(assemble_conditioning_chain(cfg)) {}
+    explicit GVBDIISEngine(DiisConfig cfg) : PayloadDiis(cfg) {}
 
     /// Build multishell Fock F^g in MO basis.
     ///
@@ -92,37 +89,24 @@ class GVBDIISEngine {
         double** Fg = F_g->pointer(0);
         double** Fgen = F_gen->pointer(0);
 
-        int n_act = static_cast<int>(active_mo_indices.size());
+        const RotationBlocks rs(active_mo_indices, Ncore, nmo);
+        const int n_act = rs.n_act;
+        const int first_virt = rs.first_virt;
 
         double ls = config_.level_shift;
         for (int i = 0; i < nmo; ++i) {
             Fg[i][i] = static_cast<double>(i) * ls;
         }
 
-        int first_virt = (n_act > 0) ? active_mo_indices.back() + 1 : Ncore;
-        int n_virt = nmo - first_virt;
-
-        CurvatureInputs cin;
-        cin.curv_diag = &curv_diag;
-        cin.active_mo_indices = &active_mo_indices;
-        cin.Ncore = Ncore;
-        cin.nmo = nmo;
-        cin.n_act = n_act;
-        cin.first_virt = first_virt;
-        cin.n_virt = n_virt;
-
-        Composite1eProvider curvature;
-        curvature.prepare(cin);
-
-        BAssemblyInputs corr;
-        corr.gamma_aa = &gamma_aa;
-        corr.gamma_ca = &gamma_ca;
-
-        const DenominatorPolicy denom_policy(config_);
+        const RotationNewton newton(rs, Fgen, curv_diag, gamma_aa, gamma_ca, config_);
         // Model energy decrease of the Newton step, sum_i |A_i raw_i| = sum_i A_i^2 / |denom_i|.
         last_model_decrease_ = 0.0;
-        auto step_term = [this](double A, double denom) {
-            return raw_step(A, denom, last_model_decrease_);
+        // Fg[p][q] = Fg[q][p] = x_pq (q - p) ls.
+        auto fill = [&](Block b, int idx, int p, int q) {
+            const RotationStep s = newton.step(b, idx, p, q, last_model_decrease_);
+            Fg[p][q] = s.x * (static_cast<double>(q - p) * ls);
+            Fg[q][p] = Fg[p][q];
+            return s;
         };
 
         // Active-active off-diag (Eq. 3.15b').
@@ -133,95 +117,45 @@ class GVBDIISEngine {
                                 "i", "j", "F_gen[j,i]", "F_gen[i,j]", "A_ij",
                                 "B_1e", "gamma", "B_total", "denom", "clamped?");
             }
-            int idx = 0;
-            for (int i = 0; i < n_act; ++i) {
-                for (int j = i + 1; j < n_act; ++j) {
-                    int ai = active_mo_indices[i];
-                    int aj = active_mo_indices[j];
-
-                    double A = Fgen[aj][ai] - Fgen[ai][aj];
-
-                    double B_1e = -curvature.aa(idx) / 2.0;
-                    double B = assemble_B(Block::AA, idx, curvature.aa(idx), corr);
-
-                    double denom = denom_policy.shape(B);
-                    bool clamped = denom_policy.clamped(B);
-
+            rs.for_each(Block::AA, [&](int idx, int ai, int aj) {
+                const RotationStep s = fill(Block::AA, idx, ai, aj);
+                if (report::reports(4)) {
                     double gap = static_cast<double>(aj - ai) * ls;
-                    Fg[ai][aj] = step_term(A, denom) * gap;
-                    Fg[aj][ai] = Fg[ai][aj];
-
-                    if (report::reports(4)) {
-                        double gamma = (!gamma_aa.empty() && idx < static_cast<int>(gamma_aa.size()))
-                                           ? gamma_aa[idx] : 0.0;
-                        outfile->Printf("  %4d %4d  %12.6e  %12.6e  %12.6e  %12.6e  %12.6e  %12.6e  %12.6e  %s\n",
-                                        ai, aj, Fgen[aj][ai], Fgen[ai][aj], A,
-                                        B_1e, gamma, B, denom, clamped ? "YES" : "no");
-                        outfile->Printf("           gap=%.4f  Fg[%d,%d]=%.6e\n", gap, ai, aj, Fg[ai][aj]);
-                    }
-
-                    ++idx;
+                    double gamma = (!gamma_aa.empty() && idx < static_cast<int>(gamma_aa.size()))
+                                       ? gamma_aa[idx] : 0.0;
+                    outfile->Printf("  %4d %4d  %12.6e  %12.6e  %12.6e  %12.6e  %12.6e  %12.6e  %12.6e  %s\n",
+                                    ai, aj, Fgen[aj][ai], Fgen[ai][aj], s.A,
+                                    -s.h / 2.0, gamma, s.B, s.denom, s.clamped ? "YES" : "no");
+                    outfile->Printf("           gap=%.4f  Fg[%d,%d]=%.6e\n", gap, ai, aj, Fg[ai][aj]);
                 }
-            }
+            });
         }
 
         if (report::reports(5)) {
             outfile->Printf("  [Fg-DBG] iter=%d core-active rotations:\n", iteration);
         }
         // Core-active off-diag (Eq. 3.15b').
-        for (int c = 0; c < Ncore; ++c) {
-            for (int k = 0; k < n_act; ++k) {
-                int a = active_mo_indices[k];
-                int idx = c * n_act + k;
-
-                double A = Fgen[a][c] - Fgen[c][a];
-
-                double B_1e = -curvature.ca(idx) / 2.0;
-                double B = assemble_B(Block::CA, idx, curvature.ca(idx), corr);
-
-                double denom = denom_policy.shape(B);
-                bool clamped = denom_policy.clamped(B);
-
-                double gap = static_cast<double>(a - c) * ls;
-                Fg[c][a] = step_term(A, denom) * gap;
-                Fg[a][c] = Fg[c][a];
-
-                if (report::reports(5)) {
-                    double gamma = (!gamma_ca.empty()) ? gamma_ca[idx] : 0.0;
-                    outfile->Printf("    c=%d a=%d: A=%.6e B_1e=%.6e gamma=%.6e B=%.6e denom=%.6e Fg=%.6e %s\n",
-                                    c, a, A, B_1e, gamma, B, denom, Fg[c][a], clamped ? "CLAMPED" : "");
-                }
+        rs.for_each(Block::CA, [&](int idx, int c, int a) {
+            const RotationStep s = fill(Block::CA, idx, c, a);
+            if (report::reports(5)) {
+                double gamma = (!gamma_ca.empty()) ? gamma_ca[idx] : 0.0;
+                outfile->Printf("    c=%d a=%d: A=%.6e B_1e=%.6e gamma=%.6e B=%.6e denom=%.6e Fg=%.6e %s\n",
+                                c, a, s.A, -s.h / 2.0, gamma, s.B, s.denom, Fg[c][a], s.clamped ? "CLAMPED" : "");
             }
-        }
+        });
 
         // Core-virtual off-diag (Eq. 3.15b').
         {
             if (report::reports(5)) {
                 outfile->Printf("  [Fg-DBG] iter=%d core-virtual rotations:\n", iteration);
             }
-            int idx = 0;
-            for (int c = 0; c < Ncore; ++c) {
-                for (int v = first_virt; v < nmo; ++v) {
-                    // A_cv = F_gen[v][c] - F_gen[c][v]; F_gen[v][c] = 0 for virtual rows
-                    double A = -Fgen[c][v];
-
-                    double B_1e = -curvature.cv(idx) / 2.0;
-                    double B = assemble_B(Block::CV, idx, curvature.cv(idx), corr);
-
-                    double denom = denom_policy.shape(B);
-                    bool clamped = denom_policy.clamped(B);
-
-                    double gap = static_cast<double>(v - c) * ls;
-                    Fg[c][v] = step_term(A, denom) * gap;
-                    Fg[v][c] = Fg[c][v];
-
-                    if (report::reports(5)) {
-                        outfile->Printf("    c=%d v=%d: A=%.6e B_1e=%.6e denom=%.6e Fg=%.6e %s\n",
-                                        c, v, A, B_1e, denom, Fg[c][v], clamped ? "CLAMPED" : "");
-                    }
-                    ++idx;
+            rs.for_each(Block::CV, [&](int idx, int c, int v) {
+                const RotationStep s = fill(Block::CV, idx, c, v);
+                if (report::reports(5)) {
+                    outfile->Printf("    c=%d v=%d: A=%.6e B_1e=%.6e denom=%.6e Fg=%.6e %s\n",
+                                    c, v, s.A, -s.h / 2.0, s.denom, Fg[c][v], s.clamped ? "CLAMPED" : "");
                 }
-            }
+            });
         }
 
         // Active-virtual off-diag (Eq. 3.15b').
@@ -229,30 +163,13 @@ class GVBDIISEngine {
             if (report::reports(5)) {
                 outfile->Printf("  [Fg-DBG] iter=%d active-virtual rotations:\n", iteration);
             }
-            int idx = 0;
-            for (int k = 0; k < n_act; ++k) {
-                int a = active_mo_indices[k];
-                for (int v = first_virt; v < nmo; ++v) {
-                    // A_av = F_gen[v][a] - F_gen[a][v]; F_gen[v][a] = 0 for virtual rows
-                    double A = -Fgen[a][v];
-
-                    double B_1e = -curvature.av(idx) / 2.0;
-                    double B = assemble_B(Block::AV, idx, curvature.av(idx), corr);
-
-                    double denom = denom_policy.shape(B);
-                    bool clamped = denom_policy.clamped(B);
-
-                    double gap = static_cast<double>(v - a) * ls;
-                    Fg[a][v] = step_term(A, denom) * gap;
-                    Fg[v][a] = Fg[a][v];
-
-                    if (report::reports(5)) {
-                        outfile->Printf("    a=%d v=%d: A=%.6e B_1e=%.6e denom=%.6e Fg=%.6e %s\n",
-                                        a, v, A, B_1e, denom, Fg[a][v], clamped ? "CLAMPED" : "");
-                    }
-                    ++idx;
+            rs.for_each(Block::AV, [&](int idx, int a, int v) {
+                const RotationStep s = fill(Block::AV, idx, a, v);
+                if (report::reports(5)) {
+                    outfile->Printf("    a=%d v=%d: A=%.6e B_1e=%.6e denom=%.6e Fg=%.6e %s\n",
+                                    a, v, s.A, -s.h / 2.0, s.denom, Fg[a][v], s.clamped ? "CLAMPED" : "");
                 }
-            }
+            });
         }
 
         if (report::reports(4)) {
@@ -315,54 +232,23 @@ class GVBDIISEngine {
         return v;
     }
 
-    /// Store F^g (AO) payload with its error vector; the payload mirrors the core ring on the
-    /// slot the store wrote (append, or in-place overwrite once the ring is full).
-    /// Takes ownership of F_g_AO and of error_AO; caller must not write through either afterward.
-    void store(SharedMatrix F_g_AO, std::vector<double> error_AO) {
-        DiisCore::StoreResult sr = core_.store(std::move(error_AO));
-        if (sr.wrote == static_cast<int>(F_AO_.size()))
-            F_AO_.push_back(std::move(F_g_AO));
-        else
-            F_AO_[sr.wrote] = std::move(F_g_AO);
-    }
-
     /// DIIS extrapolation over the stored F^g (AO) payloads:
     ///   F^opt = sum_i c_i F^g_AO_i,  c slot-indexed (slots the chain pruned carry c_i = 0).
     /// Returns nullptr when the core declines to extrapolate: < 2 vectors, < 2 survivors left by
     /// the conditioning chain, or the coeff-norm guard still trips after the ladder floor.
     SharedMatrix extrapolate() {
-        auto combine = [this](const std::vector<double>& c) -> SharedMatrix {
-            const int n = core_.count();
-            auto F_opt = std::make_shared<Matrix>("F^opt AO", F_AO_[0]->rowspi(),
-                                                  F_AO_[0]->colspi());
-            for (int i = 0; i < n; ++i)
-                if (c[i] != 0.0) F_opt->axpy(c[i], F_AO_[i]);
+        return extrapolate_payload([](const std::vector<SharedMatrix>& F_AO, const std::vector<double>& c) {
+            auto F_opt = std::make_shared<Matrix>("F^opt AO", F_AO[0]->rowspi(), F_AO[0]->colspi());
+            for (size_t i = 0; i < c.size(); ++i)
+                if (c[i] != 0.0) F_opt->axpy(c[i], F_AO[i]);
             return F_opt;
-        };
-        return core_.extrapolate(chain_, combine);
+        });
     }
-
-    /// Clear DIIS history and the payload ring.
-    void reset() {
-        core_.reset();
-        F_AO_.clear();
-    }
-
-    int count() const { return core_.count(); }
-    double last_max_error() const { return core_.last_max_error(); }
-    double last_c_norm_sq() const { return core_.last_c_norm_sq(); }
-
-    /// DIIS coefficients c_i from the last extrapolate() call, slot-indexed.
-    std::vector<double> last_coefficients() const { return core_.last_coefficients(); }
 
     /// Model energy decrease of the Newton step of the last build_multishell_fock().
     double last_model_decrease() const { return last_model_decrease_; }
 
    private:
-    DiisConfig config_;
-    DiisCore core_;
-    ConditioningChain chain_;
-    std::vector<SharedMatrix> F_AO_;       ///< F^g (AO) payload, keyed by core slot
     mutable double last_model_decrease_ = 0.0;
 };
 

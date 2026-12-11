@@ -26,7 +26,8 @@
  * @END LICENSE
  */
 
-#pragma once
+#ifndef REKS_TRAH_H
+#define REKS_TRAH_H
 
 #include "reks_arch.h"
 #include "reks_cassette.h"
@@ -51,7 +52,6 @@ struct TrahStepContext {
     const std::vector<int>& active;                        ///< active MO indices (absolute, 0-based)
     const studio::Cassette& sa_cassette;
     studio::Reel& reel;                                    ///< E_L, C_L, F_MO_arows_*_L read; fon_state, trah_K, trah_Ca_act_rot written
-    const std::vector<studio::FonBlock>& fon_blocks;       ///< (sector, gen) blocks; offsets reassigned on a local copy
     const std::array<double, studio::kMaxGen>& fon_lower;  ///< REKS_<G>_FON per generation, < 0 = unset
     double fon_margin;                                     ///< FON box [fon_lower or margin, 2 - margin]
     SharedMatrix Ca;                                       ///< MO coefficients; active columns rotated in place
@@ -125,3 +125,5 @@ class TrahDriver {
 
 }  // namespace reks
 }  // namespace psi
+
+#endif  // REKS_TRAH_H

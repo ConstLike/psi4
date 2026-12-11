@@ -26,7 +26,8 @@
  * @END LICENSE
  */
 
-#pragma once
+#ifndef REKS_ANALYSIS_H
+#define REKS_ANALYSIS_H
 
 #include <array>
 #include <string>
@@ -140,3 +141,5 @@ MoldenRequest parse_molden_for(Options& options);
 }  // namespace analysis
 }  // namespace reks
 }  // namespace psi
+
+#endif  // REKS_ANALYSIS_H

@@ -26,7 +26,8 @@
  * @END LICENSE
  */
 
-#pragma once
+#ifndef REKS_FON_STEP_H
+#define REKS_FON_STEP_H
 
 #include "reks_arch.h"
 #include "reks_cassette.h"
@@ -220,3 +221,5 @@ class FonStep {
 
 }  // namespace reks
 }  // namespace psi
+
+#endif  // REKS_FON_STEP_H

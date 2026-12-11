@@ -26,7 +26,10 @@
  * @END LICENSE
  */
 
-#pragma once
+#ifndef REKS_REPORT_LEVEL_H
+#define REKS_REPORT_LEVEL_H
+
+#include <string>
 
 namespace psi {
 namespace reks {
@@ -50,6 +53,13 @@ inline int level() { return detail::current; }
 
 inline bool reports(int lvl) { return detail::current >= lvl; }
 
+/// Print detail to outfile in a framed banner, then throw PsiException; never
+/// returns. show_usage appends input_usage_examples(); set false when the fix is
+/// unrelated to the active space / config pool (symmetry, scalar option ranges).
+[[noreturn]] void input_error(const std::string& detail, bool show_usage = true);
+
 }  // namespace report
 }  // namespace reks
 }  // namespace psi
+
+#endif  // REKS_REPORT_LEVEL_H

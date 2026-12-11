@@ -987,7 +987,7 @@ void PatternGradient::combine(const std::vector<std::pair<int, double>>& coef, S
             I_t.assign(total_points, 0.0);
         }
         G_t->axpy(c, G[p]);
-        C_DAXPY(total_points, c, const_cast<double*>(integrand.data()) + (size_t)row[p] * total_points, 1, I_t.data(),
+        C_DAXPY(total_points, c, integrand.data() + (size_t)row[p] * total_points, 1, I_t.data(),
                 1);
     }
 }

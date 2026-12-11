@@ -26,8 +26,8 @@
  * @END LICENSE
  */
 
-#ifndef LIBREKS_REKS_XC_KERNELS_H
-#define LIBREKS_REKS_XC_KERNELS_H
+#ifndef REKS_XC_KERNELS_H
+#define REKS_XC_KERNELS_H
 
 /// Grid-block helpers shared by the sweeps of reks::xc::MicrostateXC: MO values on the
 /// block, per-string channel densities, stacked functional inputs, the batched
@@ -1551,4 +1551,5 @@ inline void response_gradient_coefficients(int npoints, int ansatz, double rho_c
 
 }  // namespace vmicro
 }  // namespace psi
-#endif
+
+#endif  // REKS_XC_KERNELS_H

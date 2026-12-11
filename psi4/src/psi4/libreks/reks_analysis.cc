@@ -31,6 +31,7 @@
 #include "reks_report.h"
 
 #include "psi4/liboptions/liboptions.h"
+#include "psi4/libpsi4util/libpsi4util.h"
 
 #include <algorithm>
 #include <cctype>
@@ -116,9 +117,7 @@ std::string entry_name(Data& list, size_t i) {
     std::string name = list[i].to_string();
     name.erase(std::remove_if(name.begin(), name.end(), [](unsigned char ch) { return std::isspace(ch); }),
                name.end());
-    std::transform(name.begin(), name.end(), name.begin(),
-                   [](unsigned char ch) { return static_cast<char>(std::toupper(ch)); });
-    return name;
+    return to_upper_copy(name);
 }
 
 [[noreturn]] void unknown_name(const std::string& option, const std::string& what, const std::string& name,

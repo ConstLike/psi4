@@ -26,7 +26,8 @@
  * @END LICENSE
  */
 
-#pragma once
+#ifndef REKS_SCF_H
+#define REKS_SCF_H
 
 #include "reks_arch.h"
 #include "reks_cassette.h"
@@ -190,6 +191,11 @@ void build_jk_cache(
     SharedMatrix&                 wK_at_c_occ,
     SharedMatrix                  G_out,
     bool                          pair_k_demand);
+
+/// G = 2 J - alpha K - beta wK: the K term for an x-hybrid functional when K is given, the wK term
+/// when wK is given. Under wcombine wK holds alpha K + beta wK: K is skipped and wK enters at -1.
+void form_closed_shell_G(const SharedMatrix& G, const SharedMatrix& J, const SharedMatrix& K,
+                         const SharedMatrix& wK, const psi::SuperFunctional& functional, bool wcombine);
 
 /// Per-L grid-direct microstate XC, without forming a per-L AO V_xc:
 ///   reel.Vxc_arows_a/b_L = active rows of C^T V_xc^L C
@@ -382,3 +388,5 @@ void compute_gamma_vectors(int                        Ncore,
 }  // namespace scf
 }  // namespace reks
 }  // namespace psi
+
+#endif  // REKS_SCF_H

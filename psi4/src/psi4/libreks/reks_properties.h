@@ -26,7 +26,8 @@
  * @END LICENSE
  */
 
-#pragma once
+#ifndef REKS_PROPERTIES_H
+#define REKS_PROPERTIES_H
 
 #include "reks_analysis.h"
 #include "reks_cassette.h"
@@ -385,3 +386,5 @@ void register_coupling_wfn_variables(Wavefunction& wfn, int K, int s,
 }  // namespace properties
 }  // namespace reks
 }  // namespace psi
+
+#endif  // REKS_PROPERTIES_H

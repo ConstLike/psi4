@@ -26,7 +26,8 @@
  * @END LICENSE
  */
 
-#pragma once
+#ifndef REKS_CASSETTE_H
+#define REKS_CASSETTE_H
 
 #include "reks_arch.h"
 
@@ -404,7 +405,7 @@ struct Cassette {
     /// Active-orbital indices of geminal slot g: its window in the geminal_orbitals pool.
     IntSpan geminal_orbital_span(int g) const {
         const GeminalTemplate& t = catalog_.geminal_templates()[g];
-        return IntSpan{ catalog_.geminal_orbitals() + t.orb_off, t.orb_n };
+        return IntSpan(catalog_.geminal_orbitals() + t.orb_off, t.orb_n);
     }
     int geminal_orbital(int g, int j) const { return geminal_orbital_span(g)[j]; }
 
@@ -552,3 +553,5 @@ CallSheet build_call_sheet(const Cassette&              sa_cassette,
 }  // namespace studio
 }  // namespace reks
 }  // namespace psi
+
+#endif  // REKS_CASSETTE_H

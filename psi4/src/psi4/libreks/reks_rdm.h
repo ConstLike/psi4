@@ -26,7 +26,8 @@
  * @END LICENSE
  */
 
-#pragma once
+#ifndef REKS_RDM_H
+#define REKS_RDM_H
 
 #include "reks_si_types.h"
 #include "reks_cassette.h"
@@ -97,3 +98,5 @@ std::vector<double> adiabatic(const DiabaticRdm&       rho_diab,
 }  // namespace rdm
 }  // namespace reks
 }  // namespace psi
+
+#endif  // REKS_RDM_H

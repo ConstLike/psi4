@@ -82,34 +82,32 @@ void eval_pair_dH_dn_all(const coupling::PairValues& win,
                          const double* fon_cache,
                          const FonDerivCache& fon_deriv,
                          FonDerivAcc& acc) {
-    const int n_e = win.msenergy_ref.n / 2;        // msenergy_ref holds (L, value id) pairs
+    const int n_e = static_cast<int>(win.msenergy_ref.size() / 2);  // msenergy_ref holds (L, value id) pairs
     for (int t = 0; t < n_e; ++t) {
         const int64_t L = win.msenergy_ref[2 * t];
         const ValTerm e = cp.val(cp.msenergy_value, win.msenergy_ref[2 * t + 1]);
         grad_fon_product_deriv_all(cp.factor_ref, e.fon_off, e.fon_n, fon_cache, fon_deriv,
                                    e.coeff, E_L[L], acc);
     }
-    for (int t = 0; t < win.threeorb_ref.n; ++t) {
-        const coupling::ThreeOrbTerm f =
-            coupling::gather_threeorb(cp, packs.threeorb, win.threeorb_ref[t]);
+    for (int64_t id : win.threeorb_ref) {
+        const coupling::ThreeOrbTerm f = coupling::gather_threeorb(cp, packs.threeorb, id);
         grad_fon_product_deriv_all(cp.factor_ref, f.fon_off, f.fon_n, fon_cache, fon_deriv,
                                    f.coeff, x3[f.index], acc);
     }
-    for (int t = 0; t < win.fourorb_ref.n; ++t) {
-        const coupling::FourOrbTerm g =
-            coupling::gather_fourorb(cp, packs.fourorb, win.fourorb_ref[t]);
+    for (int64_t id : win.fourorb_ref) {
+        const coupling::FourOrbTerm g = coupling::gather_fourorb(cp, packs.fourorb, id);
         grad_fon_product_deriv_all(cp.factor_ref, g.fon_off, g.fon_n, fon_cache, fon_deriv,
                                    g.coeff, active_eri.at(g.p, g.q, g.r, g.s), acc);
     }
 }
 
-void eval_pair_dS_dn_all(const I64Span& overlap_ref,
+void eval_pair_dS_dn_all(I64Span overlap_ref,
                          const coupling::CouplingPools& cp,
                          const double* fon_cache,
                          const FonDerivCache& fon_deriv,
                          FonDerivAcc& acc) {
-    for (int t = 0; t < overlap_ref.n; ++t) {
-        const ValTerm s = cp.val(cp.overlap_value, overlap_ref[t]);
+    for (int64_t id : overlap_ref) {
+        const ValTerm s = cp.val(cp.overlap_value, id);
         grad_fon_product_deriv_all(cp.factor_ref, s.fon_off, s.fon_n, fon_cache, fon_deriv,
                                    s.coeff, 1.0, acc);
     }

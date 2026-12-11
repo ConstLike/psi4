@@ -26,7 +26,8 @@
  * @END LICENSE
  */
 
-#pragma once
+#ifndef REKS_REEL_H
+#define REKS_REEL_H
 
 #include "reks_arch.h"
 
@@ -170,6 +171,11 @@ struct Reel {
     SharedMatrix trah_Ca_act_rot;  ///< rotated active columns Ca_act * U (nso x n_act)
 };
 
+/// MOs of the Fock frame: reel.Ca_fock_transform when set, else Ca.
+inline const SharedMatrix& fock_frame_C(const Reel& reel, const SharedMatrix& Ca) {
+    return reel.Ca_fock_transform ? reel.Ca_fock_transform : Ca;
+}
+
 /// n_extra extends every per-L array to n_microstates + n_extra; L >= n_microstates
 /// are the runtime SA extra determinants. Catalog-derived sizes (base_density_e1,
 /// lagrangians) are unchanged. MO-sized objects (F_MO_diag/arows, Vxc_arows,
@@ -202,3 +208,5 @@ void release_workspace(Reel& reel);
 }  // namespace studio
 }  // namespace reks
 }  // namespace psi
+
+#endif  // REKS_REEL_H

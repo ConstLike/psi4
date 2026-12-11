@@ -336,6 +336,34 @@ inline void lapack_diagonalize(const double* A, int n,
                                n, eigenvalues, eigenvectors);
 }
 
+/// s = -sum_i gt[i] / d_i V[:, i], d_i = denom(lambda[i]) (d_i = 0 drops mode i), gt = V^T g,
+/// V row-major eigenvectors from lapack_diagonalize.
+template <class Denom>
+inline void eigen_step(const std::vector<double>& gt, const std::vector<double>& lambda,
+                       const std::vector<double>& V, int N, Denom&& denom, double* step) {
+    std::vector<double> coeff(N);
+    for (int i = 0; i < N; ++i) {
+        const double d = denom(lambda[i]);
+        coeff[i] = (d != 0.0) ? -gt[i] / d : 0.0;
+    }
+    // s = V coeff (transa='N': eigenvector i is column i of row-major V).
+    C_DGEMV('N', N, N, 1.0, const_cast<double*>(V.data()), N, coeff.data(), 1, 0.0, step, 1);
+}
+
+/// M[j][i] = sign M[i][j] for i < j < n (sign = 1 symmetric, -1 skew), in 64 x 64 tiles so the
+/// transposed writes stay inside one tile's cache lines.
+inline void mirror_upper_to_lower(double** M, int n, double sign = 1.0) {
+    constexpr int kTile = 64;
+    for (int i0 = 0; i0 < n; i0 += kTile) {
+        const int i1 = std::min(i0 + kTile, n);
+        for (int j0 = i0; j0 < n; j0 += kTile) {
+            const int j1 = std::min(j0 + kTile, n);
+            for (int i = i0; i < i1; ++i)
+                for (int j = std::max(j0, i + 1); j < j1; ++j) M[j][i] = sign * M[i][j];
+        }
+    }
+}
+
 /// Canonical orthonormal basis of the span of columns [c0, c0 + m) of V (n x n, row-major,
 /// V[i*n + c] = component i of vector c), overwritten in place. With P' the projector onto the
 /// part of the span not yet covered, the next vector is P' e_j / |P' e_j| for the first j with
@@ -463,10 +491,7 @@ inline void diis_angle_filter(const double* const* E, const long* seq, int n, in
 
     // norm2[i] = |e_i|^2; enew2 is the anchor's, used by the stale-drop test below.
     std::vector<double> norm2(n);
-    for (int i = 0; i < n; ++i) {
-        const double* ei = E[i];
-        norm2[i] = C_DDOT(err_size, const_cast<double*>(ei), 1, const_cast<double*>(ei), 1);
-    }
+    for (int i = 0; i < n; ++i) norm2[i] = C_DDOT(err_size, E[i], 1, E[i], 1);
     const double enew2 = norm2[anchor];
 
     // Orthonormal residuals of the kept differences, n x err_size, sized once so the row pointers
@@ -491,9 +516,8 @@ inline void diis_angle_filter(const double* const* E, const long* seq, int n, in
             continue;
         }
 
-        const double* ei = E[idx];
-        C_DCOPY(err_size, const_cast<double*>(ei), 1, r.data(), 1);
-        C_DAXPY(err_size, -1.0, const_cast<double*>(E[anchor]), 1, r.data(), 1);
+        std::copy_n(E[idx], err_size, r.data());
+        C_DAXPY(err_size, -1.0, E[anchor], 1, r.data(), 1);
         const double dnorm2 = C_DDOT(err_size, r.data(), 1, r.data(), 1);
         if (coeff_norm_max * dnorm2 <= enew2) continue;  // short-difference drop
         const double dnorm = std::sqrt(dnorm2);

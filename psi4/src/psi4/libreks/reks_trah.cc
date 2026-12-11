@@ -194,9 +194,8 @@ void TrahDriver::step(TrahStepContext& ctx) {
     // spans [blk.offset, blk.offset + blk.count), and blk.count = sum_g (width_g - 1)
     // over the block's active geminals: the free occupations, geminal-major and
     // component-ascending, the dependent n[width-1] = 2 - sum not being a DOF.
-    std::vector<studio::FonBlock> blocks = ctx.fon_blocks;
-    int N = n_rot;
-    for (auto& blk : blocks) { blk.offset = N; N += blk.count; }
+    const std::vector<studio::FonBlock> blocks = fon_blocks_of(cass, n_rot);
+    const int N = fon_blocks_end(blocks, n_rot);
     // FON box [fon_floor(gen), fon_ceiling]: floor = fon_lower_bound(REKS_<G>_FON, margin);
     // ceiling = 2 - margin. Floors depend on generation only.
     auto fon_floor = [&](int gen) { return fon_lower_bound(ctx.fon_lower[gen], ctx.fon_margin); };

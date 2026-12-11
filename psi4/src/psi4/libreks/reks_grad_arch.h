@@ -26,7 +26,8 @@
  * @END LICENSE
  */
 
-#pragma once
+#ifndef REKS_GRAD_ARCH_H
+#define REKS_GRAD_ARCH_H
 
 #include "reks_arch.h"
 #include "reks_studio_eval.h"
@@ -287,7 +288,7 @@ void eval_pair_dH_dn_all(const coupling::PairValues& win,
 
 /// d(S_{K_i,K_j})/dx_v for every response variable v, accumulated into acc: the
 /// pair's overlap channel, pure-FON product rule.
-void eval_pair_dS_dn_all(const I64Span& overlap_ref,
+void eval_pair_dS_dn_all(I64Span overlap_ref,
                          const coupling::CouplingPools& cp,
                          const double* fon_cache,
                          const FonDerivCache& fon_deriv,
@@ -500,3 +501,5 @@ GradDeck make_grad_deck(const Catalog& catalog,
 }  // namespace studio
 }  // namespace reks
 }  // namespace psi
+
+#endif  // REKS_GRAD_ARCH_H

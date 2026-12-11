@@ -115,6 +115,25 @@ def _apply_mo_swaps(C: core.Matrix, swaps: List[Tuple[int, int]]) -> None:
             C.set(0, mu, j, tmp)
 
 
+def _sym_lowdin(block, S):
+    """Symmetric Lowdin orthonormalization in metric S: C -> C (C^T S C)^{-1/2}."""
+    T = block.T @ S @ block
+    w, V = np.linalg.eigh(T)
+    w = np.maximum(w, 1e-10)
+    return block @ ((V * (1.0 / np.sqrt(w))) @ V.T)
+
+
+def _project_out(C_low, block, S):
+    """X = block - C_low (C_low^T S block), applied twice, then in-block Lowdin in metric S (C_low orthonormal in S).
+
+    The second pass keeps C_low^T S X = 0 to machine precision before the Lowdin rescales a near-dependent X.
+    """
+    L = C_low.T @ S
+    X = block - C_low @ (L @ block)
+    X -= C_low @ (L @ X)
+    return _sym_lowdin(X, S)
+
+
 def _reks_block_basis_projection(Ca_in, old_wfn, scf_wfn):
     """Block-wise Werner-Knowles projection preserving REKS orbital pair structure.
 
@@ -154,6 +173,11 @@ def _reks_block_basis_projection(Ca_in, old_wfn, scf_wfn):
     Ca_np = np.asarray(Ca_in)
     active_cols = list(range(Ncore, Ncore + n_act))
 
+    def werner(cols):
+        """Columns cols of Ca_in Werner-projected onto the new basis (nso_new x len(cols))."""
+        block_mat = core.Matrix.from_array(Ca_np[:, cols].copy())
+        return np.asarray(scf_wfn.basis_projection(block_mat, core.Dimension([len(cols)]), old_basis, new_basis))
+
     _report(f"  REKS block projection: Ncore={Ncore} n_active={n_act} n_pairs={n_pairs} n_virtual={n_virt}\n", 4)
 
     # Per-block Werner projection (core / active / virtual) through
@@ -169,11 +193,7 @@ def _reks_block_basis_projection(Ca_in, old_wfn, scf_wfn):
 
     C_proj = np.zeros((nso_new, nmo))
     for cols in blocks:
-        ncol = len(cols)
-        block_mat = core.Matrix.from_array(Ca_np[:, cols].copy())
-        dim_col = core.Dimension([ncol])
-        pblock = scf_wfn.basis_projection(block_mat, dim_col, old_basis, new_basis)
-        C_proj[:, cols] = np.asarray(pblock)
+        C_proj[:, cols] = werner(cols)
 
     # Hierarchical Gram-Schmidt + within-block Lowdin (Werner, H.-J.; Knowles, P. J.
     # J. Chem. Phys. 1985, 82, 5053, Sec. II.B): successive symmetric orthogonalization
@@ -183,32 +203,11 @@ def _reks_block_basis_projection(Ca_in, old_wfn, scf_wfn):
     mints = core.MintsHelper(new_basis)
     S_new = np.asarray(mints.ao_overlap())
 
-    # Active <- project out core, then in-block Lowdin.
+    # Active <- project out core, then in-block Lowdin; virtual <- project out (core + active), likewise.
     if Ncore > 0:
-        core_cols = list(range(0, Ncore))
-        C_core = C_proj[:, core_cols]
-        overlap = C_core.T @ S_new @ C_proj[:, active_cols]
-        C_proj[:, active_cols] -= C_core @ overlap
-        C_blk = C_proj[:, active_cols].copy()
-        T_blk = C_blk.T @ S_new @ C_blk
-        eigvals, eigvecs = np.linalg.eigh(T_blk)
-        eigvals = np.maximum(eigvals, 1e-10)
-        T_mhalf = eigvecs @ np.diag(1.0 / np.sqrt(eigvals)) @ eigvecs.T
-        C_proj[:, active_cols] = C_blk @ T_mhalf
-
-    # Virtual <- project out (core + active), then in-block Lowdin.
+        C_proj[:, active_cols] = _project_out(C_proj[:, :Ncore], C_proj[:, active_cols], S_new)
     if n_virt > 0:
-        occ_act_cols = list(range(0, Ncore + n_act))
-        virt_cols = list(range(Ncore + n_act, nmo))
-        C_oa = C_proj[:, occ_act_cols]
-        overlap = C_oa.T @ S_new @ C_proj[:, virt_cols]
-        C_proj[:, virt_cols] -= C_oa @ overlap
-        C_blk = C_proj[:, virt_cols].copy()
-        T_blk = C_blk.T @ S_new @ C_blk
-        eigvals, eigvecs = np.linalg.eigh(T_blk)
-        eigvals = np.maximum(eigvals, 1e-10)
-        T_mhalf = eigvecs @ np.diag(1.0 / np.sqrt(eigvals)) @ eigvecs.T
-        C_proj[:, virt_cols] = C_blk @ T_mhalf
+        C_proj[:, Ncore + n_act:] = _project_out(C_proj[:, :Ncore + n_act], C_proj[:, Ncore + n_act:], S_new)
 
     # Procrustes within the active block. Orthonormalizing the active block as a
     # whole (n_act x n_act) mixes orbitals across GVB pairs, so the reference is
@@ -221,9 +220,7 @@ def _reks_block_basis_projection(Ca_in, old_wfn, scf_wfn):
         i_bond = Ncore + p
         i_anti = Ncore + (n_act - 1 - p)
         cols = [i_bond] if i_bond == i_anti else [i_bond, i_anti]
-        block_mat = core.Matrix.from_array(Ca_np[:, cols].copy())
-        dim_col = core.Dimension([len(cols)])
-        pblock = np.asarray(scf_wfn.basis_projection(block_mat, dim_col, old_basis, new_basis))
+        pblock = werner(cols)
         for k, c in enumerate(cols):
             C_ref_act[:, c - Ncore] = pblock[:, k]
 
@@ -262,18 +259,10 @@ def _geometry_follow_projection(Ca_in, target_wfn, n_low=None):
     if n_low is None or n_low <= 0 or n_low >= nmo:
         n_low = nmo
 
-    def _sym_lowdin(block):
-        T = block.T @ S_new @ block
-        w, V = np.linalg.eigh(T)
-        w = np.maximum(w, 1e-10)
-        return block @ (V @ np.diag(1.0 / np.sqrt(w)) @ V.T)
-
-    C_low = _sym_lowdin(C[:, :n_low])
+    C_low = _sym_lowdin(C[:, :n_low], S_new)
     if n_low >= nmo:
         return core.Matrix.from_array(C_low)
-    C_virt = C[:, n_low:]
-    C_virt = C_virt - C_low @ (C_low.T @ S_new @ C_virt)
-    C_virt = _sym_lowdin(C_virt)
+    C_virt = _project_out(C_low, C[:, n_low:], S_new)
     return core.Matrix.from_array(np.hstack([C_low, C_virt]))
 
 

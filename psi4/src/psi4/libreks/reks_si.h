@@ -26,7 +26,8 @@
  * @END LICENSE
  */
 
-#pragma once
+#ifndef REKS_SI_H
+#define REKS_SI_H
 
 #include "reks_si_types.h"
 #include "reks_davidson.h"
@@ -376,3 +377,5 @@ std::vector<double> state_weights(const reks::SIResult& sir);
 }  // namespace si
 }  // namespace reks
 }  // namespace psi
+
+#endif  // REKS_SI_H

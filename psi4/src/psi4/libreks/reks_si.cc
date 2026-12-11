@@ -118,7 +118,7 @@ ConfigWeights config_weights(const studio::Cassette& cassette, const studio::FON
     ConfigWeights cw;
     cw.off.assign(static_cast<size_t>(n) + 1, 0);
     for (int i = 0; i < n; ++i)
-        cw.off[i + 1] = cw.off[i] + cassette.config_microstate_writes(cassette.K_indices[i]).n;
+        cw.off[i + 1] = cw.off[i] + cassette.config_microstate_writes(cassette.K_indices[i]).size();
     cw.C.assign(cw.off[n], 0.0);
     cw.Hdiag.assign(static_cast<size_t>(n), 0.0);
     if (cp) {
@@ -135,7 +135,7 @@ ConfigWeights config_weights(const studio::Cassette& cassette, const studio::FON
         const studio::IntSpan Ls = cassette.config_microstate_writes(K);
         double* Ci = cw.C.data() + cw.off[i];
         double E = 0.0;
-        for (int k = 0; k < Ls.n; ++k) {
+        for (int k = 0; k < std::ssize(Ls); ++k) {
             Ci[k] = C_K[Ls[k]];
             E += Ci[k] * E_L[Ls[k]];
         }
@@ -340,6 +340,8 @@ PolarizerTables polarizer_walk(const studio::Reel&          reel,
         tab.dQ.assign(static_cast<size_t>(n_var) * n_b, 0.0);
         tab.X.assign(static_cast<size_t>(n_b) * n_b, 0.0);
         tab.Dr.assign(static_cast<size_t>(n) * na, 0.0);
+        tab.inv_S.assign(static_cast<size_t>(n), 0.0);
+        tab.e_cfg.assign(static_cast<size_t>(n), 0.0);
     }
     if (n == 0 || na == 0) return tab;
     si_cassette.prefetch(studio::CatalogFile::Need::couplings);
@@ -403,7 +405,7 @@ PolarizerTables polarizer_walk(const studio::Reel&          reel,
         const studio::IntSpan Ls = si_cassette.config_microstate_writes(si_cassette.K_indices[i]);
         const double* const Ci = cfg_C + cfg_off[i];
         double* r = Rd.data() + static_cast<size_t>(i) * na;
-        for (int k = 0; k < Ls.n; ++k) {
+        for (int k = 0; k < std::ssize(Ls); ++k) {
             const double w = Ci[k];
             if (w == 0.0) continue;
             const studio::Microstate& m = occ_cassette.microstate(Ls[k]);
@@ -413,8 +415,8 @@ PolarizerTables polarizer_walk(const studio::Reel&          reel,
     const double* const e_cfg = own_diag ? cw.e_cfg.data() : H.e_cfg.data();
     const double* const inv_S = own_diag ? cw.inv_S.data() : H.inv_S.data();
     if (final_form) {
-        tab.inv_S.assign(inv_S, inv_S + n);
-        tab.e_cfg.assign(e_cfg, e_cfg + n);
+        std::copy_n(inv_S, n, tab.inv_S.begin());
+        std::copy_n(e_cfg, n, tab.e_cfg.begin());
     }
     const bool b50 = b50_live(hf_exchange_fraction);
 
@@ -1121,7 +1123,7 @@ HamiltonianStats hamiltonian_stats(const studio::Cassette& si_cassette,
     constexpr int kC = HamiltonianStats::kChannels;
     const int n = static_cast<int>(si_cassette.K_indices.size());
     HamiltonianStats st;
-    for (int K : si_cassette.K_indices) st.diag_terms += si_cassette.config_microstate_writes(K).n;
+    for (int K : si_cassette.K_indices) st.diag_terms += si_cassette.config_microstate_writes(K).size();
 
     const cp::CouplingPools pools = si_cassette.coupling_pools();
 
@@ -1165,8 +1167,9 @@ HamiltonianStats hamiltonian_stats(const studio::Cassette& si_cassette,
                     s.overlap_terms += sh.n_overlap_ref;
                 }
                 const cp::PairValues& win = cur.values();
-                const int n_ms = win.msenergy_ref.n / 2;
-                const int counts[kC] = {n_ms, win.threeorb_ref.n, win.fourorb_ref.n};
+                const int n_ms = static_cast<int>(win.msenergy_ref.size() / 2);
+                const int counts[kC] = {n_ms, static_cast<int>(win.threeorb_ref.size()),
+                                        static_cast<int>(win.fourorb_ref.size())};
                 for (int c = 0; c < kC; ++c) {
                     if (counts[c] == 0) continue;
                     ++s.pairs[c];
@@ -1176,15 +1179,13 @@ HamiltonianStats hamiltonian_stats(const studio::Cassette& si_cassette,
                     hit(0, win.msenergy_ref[2 * t]);
                     s.fon_factors += pools.val(pools.msenergy_value, win.msenergy_ref[2 * t + 1]).fon_n;
                 }
-                for (int t = 0; t < win.threeorb_ref.n; ++t) {
-                    const cp::ThreeOrbTerm f =
-                        cp::gather_threeorb(pools, packs.threeorb, win.threeorb_ref[t]);
+                for (int64_t id : win.threeorb_ref) {
+                    const cp::ThreeOrbTerm f = cp::gather_threeorb(pools, packs.threeorb, id);
                     hit(1, f.index);
                     s.fon_factors += f.fon_n;
                 }
-                for (int t = 0; t < win.fourorb_ref.n; ++t) {
-                    const cp::FourOrbTerm g =
-                        cp::gather_fourorb(pools, packs.fourorb, win.fourorb_ref[t]);
+                for (int64_t id : win.fourorb_ref) {
+                    const cp::FourOrbTerm g = cp::gather_fourorb(pools, packs.fourorb, id);
                     hit(2, g.index);
                     s.fon_factors += g.fon_n;
                 }
@@ -1370,7 +1371,7 @@ PolarizerResponse polarizer_response(const SIRootView& v, int e0, int ne, const 
             sir.overlap.multiply(CE + static_cast<size_t>(a) * n, SC.data() + static_cast<size_t>(a) * n, n);
         C_DGEMM('N', 'N', ne, n_b, n, 1.0, SC.data(), n, out.lambda0.data(), n_b, 0.0, T.data(), n_b);
         for (int a = 0; a < ne; ++a) {
-            const double cSc = C_DDOT(n, const_cast<double*>(CE + static_cast<size_t>(a) * n), 1,
+            const double cSc = C_DDOT(n, CE + static_cast<size_t>(a) * n, 1,
                                       SC.data() + static_cast<size_t>(a) * n, 1);
             double* const Ta = T.data() + static_cast<size_t>(a) * n_b;
             for (int b = 0; b < n_b; ++b) {

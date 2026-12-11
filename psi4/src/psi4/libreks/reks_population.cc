@@ -56,6 +56,18 @@ SharedMatrix column_block(const Matrix& C, int c0, int n) {
     return B;
 }
 
+SharedMatrix column_gather(const Matrix& C, const std::vector<int>& cols) {
+    const int nso = C.rowdim(0);
+    const int n = static_cast<int>(cols.size());
+    auto B = std::make_shared<Matrix>(nso, n);
+    if (n == 0) return B;
+    double** src = C.pointer(0);
+    double** dst = B->pointer(0);
+    for (int mu = 0; mu < nso; ++mu)
+        for (int k = 0; k < n; ++k) dst[mu][k] = src[mu][cols[k]];
+    return B;
+}
+
 namespace {
 
 // Two-state denominator sqrt((D_mm - D_nn)^2 + 4 D_mn^2) below which V_mn is undefined (NaN),

@@ -26,7 +26,8 @@
  * @END LICENSE
  */
 
-#pragma once
+#ifndef REKS_DAVIDSON_H
+#define REKS_DAVIDSON_H
 
 #include "reks_si_types.h"
 
@@ -112,3 +113,5 @@ int cluster_cut(const double* ev, int len, int n0, int cap, int lo, double tol);
 }  // namespace si
 }  // namespace reks
 }  // namespace psi
+
+#endif  // REKS_DAVIDSON_H

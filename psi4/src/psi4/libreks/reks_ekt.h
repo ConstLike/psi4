@@ -26,7 +26,8 @@
  * @END LICENSE
  */
 
-#pragma once
+#ifndef REKS_EKT_H
+#define REKS_EKT_H
 
 #include "psi4/libmints/typedefs.h"
 
@@ -105,3 +106,5 @@ void print_section(const std::vector<EktState>& states, const std::vector<std::s
 }  // namespace ekt
 }  // namespace reks
 }  // namespace psi
+
+#endif  // REKS_EKT_H
