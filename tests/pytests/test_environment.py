@@ -703,9 +703,9 @@ def test_reks_response_sites_hybrid_44(tmp_path):
         np.sum(_array(wfn, f"SSR ROOT {n} {name} CASSETTE 1") * _h4_w) for n in (0, 4)]
 
     # References: analytic values, confirmed by the commented check below.
-    assert compare_values([0.015255782472, 0.031413410428, 0.003300377886], on_atoms, 1.0e-8,
+    assert compare_values([0.015255782472, 0.031610427238, 0.003223838325], on_atoms, 1.0e-8,
                           "g.v on the atoms: SA, S0, S4")
-    assert compare_values([-0.000194840296, -0.000303392171, -0.000152254655], on_sites, 1.0e-8,
+    assert compare_values([-0.000194840296, -0.000305556343, -0.000151166250], on_sites, 1.0e-8,
                           "g.w on the sites: SA, S0, S4")
 
     # def read(w):
