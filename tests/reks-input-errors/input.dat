@@ -243,6 +243,7 @@ DRIVER_CASES = [
     ("vv10", {}, ["VV10", "WB97X-V"], reks_call('wb97x-v')),
     ("laplacian", {}, ["Laplacian-dependent meta-GGA", "ZLP"], reks_call('zlp')),
     ("grac", {'dft_grac_shift': 0.1}, ["DFT_GRAC_SHIFT"], reks_call('pbe')),
+    ("diis_max_vecs", {'reks_use_trah': False, 'diis_max_vecs': 0}, ["DIIS_MAX_VECS", "got 0"], reks_call()),
     # refused driver requests, raised before the SCF
     ("basis_guess", {'basis_guess': True}, ["BASIS_GUESS"], reks_call()),
     ("read_missing", {'guess': 'read'}, ["GUESS=READ", "no saved orbitals"], reks_call()),

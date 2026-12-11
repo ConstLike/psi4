@@ -8538,6 +8538,10 @@ void REKS::build_orbital_solvers() {
     if (!use_gvb_diis_) return;
     reks::DiisConfig dcfg;
     dcfg.max_vectors       = options_.get_int("DIIS_MAX_VECS");
+    if (dcfg.max_vectors < 1)
+        reks::report::input_error("DIIS_MAX_VECS must be >= 1 for the REKS GVB-DIIS solver, got " +
+                                      std::to_string(dcfg.max_vectors) + ".",
+                                  false);
     dcfg.level_shift       = options_.get_double("REKS_GVB_LEVEL_SHIFT");
     dcfg.cond_angle_filter = options_.get_bool("REKS_DIIS_COND_ANGLE_FILTER");
     dcfg.angle_tol         = options_.get_double("REKS_DIIS_COND_ANGLE_CUTOFF");
