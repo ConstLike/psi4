@@ -450,24 +450,6 @@ void print_si_pool(const std::vector<studio::Cassette>& si_cassettes,
                    const std::vector<int>& print_order, const studio::Cassette& sa_cassette,
                    const std::vector<int>& sector_2S);
 
-/// Print (nsi x nsi) row-major matrix `M`. When K_indices.size() == nsi, row/col
-/// labels are si_config_name(cassette, K_indices[i]); otherwise (including the
-/// empty default) labels are si_config_name(cassette, i) for i in [0..nsi).
-/// Reports from level 2, or from level 4 when nsi exceeds kSIMatrixReportDim; below
-/// the level it needs, a wide matrix leaves one line naming the level that shows it.
-void print_si_matrix(const studio::Cassette&      cassette,
-                     const char*                title,
-                     const std::vector<double>& M,
-                     int                        nsi,
-                     const std::vector<int>&    K_indices = {});
-
-/// Same table for a matrix kept by its blocks; entries outside a block print as zero.
-void print_si_matrix(const studio::Cassette&   cassette,
-                     const char*             title,
-                     const BlockedMatrix&    M,
-                     int                     nsi,
-                     const std::vector<int>& K_indices = {});
-
 }  // namespace report
 }  // namespace reks
 }  // namespace psi

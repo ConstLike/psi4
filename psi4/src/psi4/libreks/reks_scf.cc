@@ -325,7 +325,6 @@ void build_jk_cache(
 
     const int core_present = (Ncore > 0) ? 1 : 0;
     const int c_occ_slot   = core_present + n_active;
-    const int n_pushed     = c_occ_slot + (build_c_occ ? 1 : 0);
 
     // clone() on first use, copy() thereafter: copy() deep-copies so the next
     // jk.compute() cannot alias the cache.
@@ -372,13 +371,6 @@ void build_jk_cache(
         jk.set_do_K(true);
         jk.set_do_wK(false);
         jk.compute();
-        // JK::allocate_JK sizes its outputs off J_ alone, so a K task can come back
-        // unallocated; reading it would be an out-of-bounds shared_ptr.
-        if (static_cast<int>(jk.K().size()) < n_active)
-            throw PSIEXCEPTION(
-                "scf::build_jk_cache: the pair-ERI pass returned " +
-                std::to_string(jk.K().size()) + " exchange matrices for " +
-                std::to_string(n_active) + " densities.");
         refresh_vec(reel.K_act, jk.K(), 0, n_active);
         jk.set_do_K(false);
         jk.set_do_J(true);
@@ -392,27 +384,11 @@ void build_jk_cache(
     if (build_c_occ) C_left.push_back(C_occ_cache);
     jk.compute();
 
-    // JK::compute allocates K_/wK_ only for tasks requested via set_do_K/set_do_wK;
-    // indexing an unset one reads past the end of an empty vector.
+    // JK::compute allocates K_/wK_ only for tasks requested via set_do_K/set_do_wK.
     const bool have_wK = jk.get_do_wK();
-    if (functional.is_x_hybrid() && !jk.get_do_K())
-        throw PSIEXCEPTION(
-            "scf::build_jk_cache: the functional carries exact exchange but the JK object "
-            "was not asked for K. set_do_K must follow SuperFunctional::is_x_hybrid().");
-    if (functional.is_x_lrc() && !have_wK)
-        throw PSIEXCEPTION(
-            "scf::build_jk_cache: the functional is range-separated but the JK object was "
-            "not asked for wK. set_do_wK must follow SuperFunctional::is_x_lrc().");
 
     // Clone JK output into reel per-orbital cache.
     const auto& J_ref = jk.J();
-    if (static_cast<int>(J_ref.size()) != n_pushed) {
-        timer_off("REKS: build_jk_cache");
-        throw PSIEXCEPTION(
-            "scf::build_jk_cache: jk J size " +
-            std::to_string(J_ref.size()) + " != pushed density count " +
-            std::to_string(n_pushed));
-    }
     if (Ncore > 0) refresh_one(reel.J_core, J_ref[0]);
     else           reel.J_core.reset();
     refresh_vec(reel.J_act, J_ref, core_present, n_active);
@@ -504,7 +480,6 @@ void build_microstate_xc(
     psi::SuperFunctional&         functional,
     xc::MicrostateXC*             xc,
     const SharedMatrix&           Ca_full,
-    const std::vector<int>&       active_mo,
     const std::vector<double>&    C_L,
     int                           mo_lo,
     int                           mo_width,
@@ -568,7 +543,7 @@ void build_microstate_xc(
 
     // Closed-shell microstates (alpha==beta) go through the same unrestricted call.
     xc->compute_mo(
-        Ca_full, Ncore, n_active, active_mo, occ_a, occ_b, cl,
+        Ca_full, Ncore, n_active, occ_a, occ_b, cl,
         ar_a, ar_b, tra, trb, exc, acc, mo_lo);
 
     for (int idx = 0; idx < n_L; ++idx) {
@@ -886,7 +861,6 @@ void fill_missing_si_focks(
     psi::SuperFunctional&              functional,
     xc::MicrostateXC*                  xc,
     const SharedMatrix&                Ca_full,
-    const std::vector<int>&            active_mo,
     psi::JK&                           jk,
     const SharedMatrix&                H) {
     // L_to_build: union of the SI cassettes' missing L; per-L outputs are independent.
@@ -908,7 +882,7 @@ void fill_missing_si_focks(
 
     // AO back-projections are skipped; the C_L weights do not enter the per-L MO outputs.
     build_microstate_xc(reel, sa_cassette, L_to_build, Ncore, functional,
-                              xc, Ca_full, active_mo, reel.C_L,
+                              xc, Ca_full, reel.C_L,
                               mo_lo, mo_width, /*want_v_acc=*/false, /*want_R_acc=*/false);
 
     // D_core = C_core C_core^T over Ca_full, held in temp_buffer.
@@ -962,11 +936,6 @@ void assemble_F_reks_MO(studio::Reel&                        reel,
                         int                                Ncore,
                         int                                N,
                         SharedMatrix                       F_reks_MO) {
-    if (reel.post_scf_frozen) {
-        throw PSIEXCEPTION(
-            "scf::assemble_F_reks_MO called after the SCF: the coupling Fock of the "
-            "state of record is not rebuilt post-SCF.");
-    }
     F_reks_MO->zero();
 
     const int n_active       = sa_cassette.n_active_orbitals();
@@ -1093,10 +1062,6 @@ void compute_gamma_vectors(int                        Ncore,
         throw PSIEXCEPTION(
             "compute_gamma_vectors: no plain (pk|pk) available. A wcombine JK folds "
             "exact exchange into wK, leaving no K to read; set WCOMBINE false.");
-    if (n_p != Ncore + n_act)
-        throw PSIEXCEPTION(
-            "compute_gamma_vectors: the SA Fock MO transform formed no curvature this "
-            "iteration, so no slot diagonals cover the core+active MOs.");
     auto J_pk = [&](int p, int k) {
         return reel.slot_diag[static_cast<size_t>(reel.slot_diag_J + k) * n_p + p];
     };

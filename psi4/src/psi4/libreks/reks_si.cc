@@ -342,10 +342,6 @@ PolarizerTables polarizer_walk(const studio::Reel&          reel,
         tab.Dr.assign(static_cast<size_t>(n) * na, 0.0);
     }
     if (n == 0 || na == 0) return tab;
-    if (static_cast<int>(si_cassette.K_indices.size()) != n || !H.has_pairs() ||
-        H.cfg_off.size() != static_cast<size_t>(n) + 1)
-        throw PSIEXCEPTION("reks::si::polarizer_walk: H is not the SI Hamiltonian of the cassette with its pair "
-                           "slots.");
     si_cassette.prefetch(studio::CatalogFile::Need::couplings);
     const studio::FamilyBlocks& fb = si_cassette.family_blocks();
     const int n_x = fb.n_x;
@@ -1085,29 +1081,12 @@ reks::SIResult diagonalize(SIHamiltonian H, BlockedMatrix S, double overlap_cuto
 
     result.energies = std::move(evals);
 
-    // Invariant: physical roots occupy the prefix [0, n_physical); the suffix carries
-    // the sentinel energy.
-    {
-        constexpr double kSentinelFloor = 0.1 * constants::SI_SENTINEL_ENERGY;  // physical SI energies ~ -2 Ha
-        for (int i = 0; i < result.n_physical; ++i)
-            if (!(result.energies[i] < kSentinelFloor))
-                throw PSIEXCEPTION("reks::si::diagonalize: physical state " +
-                    std::to_string(i) + " carries sentinel energy -- ordering invariant broken");
-        for (int i = result.n_physical; i < static_cast<int>(result.energies.size()); ++i)
-            if (!(result.energies[i] > kSentinelFloor))
-                throw PSIEXCEPTION("reks::si::diagonalize: null-space state " +
-                    std::to_string(i) + " lacks sentinel energy -- ordering invariant broken");
-    }
-
     // coeffs holds the first n_vec states as rows.
     resolve_counts(states, result.n_physical, result.iterative, result);
     if (result.iterative) {
         if (solver.all_vectors)
             result.n_vec = std::max(result.n_vec,
                                     std::min(result.n_physical, static_cast<int>(evec_rows.size() / static_cast<size_t>(n))));
-        if (evec_rows.size() < static_cast<size_t>(result.n_vec) * n)
-            throw PSIEXCEPTION("reks::si::diagonalize: the Davidson solver returned fewer eigenvectors "
-                               "than the resolved state count");
         evec_rows.resize(static_cast<size_t>(result.n_vec) * n);
         result.coeffs = std::move(evec_rows);
     } else {
@@ -1267,12 +1246,6 @@ PolarizerResponse polarizer_response(const SIRootView& v, int e0, int ne, const 
     if (e0 < 0 || ne < 1 || e0 + ne > v.n_rows)
         throw PSIEXCEPTION("reks::si::polarizer_response: roots [" + std::to_string(e0) + ", " +
                            std::to_string(e0 + ne) + ") have no kept eigenvectors.");
-    if (single && ne != 1)
-        throw PSIEXCEPTION("reks::si::polarizer_response: one energy for all columns needs one excluded root.");
-    if (!single && M != nullptr)
-        throw PSIEXCEPTION("reks::si::polarizer_response: column energies take no kernel.");
-    if (Q.size() != static_cast<size_t>(n) * n_b)
-        throw PSIEXCEPTION("reks::si::polarizer_response: Q is not n x n_b.");
     const int root = single ? e0 : -1;
     const double E_P = single ? v.E[root] : 0.0;
     const int n_ghost = v.n_ghost;

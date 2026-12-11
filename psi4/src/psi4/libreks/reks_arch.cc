@@ -1467,9 +1467,6 @@ bool PairRowCursor::find(int K_j) {
 
 char generation_letter(int gen) {
     static const char letters[kMaxGen] = {'n', 'm', 'u', 'v', 'w', 'x', 'y', 'z'};
-    if (gen < 0 || gen >= kMaxGen)
-        throw PSIEXCEPTION("generation_letter: gen " + std::to_string(gen) +
-                           " out of range [0," + std::to_string(kMaxGen) + ")");
     return letters[gen];
 }
 
@@ -1616,9 +1613,9 @@ FONSnapshot reference_snapshot(std::shared_ptr<const FonFamilies> families, cons
 
 namespace {
 
-// Maps and decodes the catalog file at `path` of the (N, M) active space.
+// Maps and decodes the catalog file at `path`.
 // dress: the dressing record and tails are read when the file has them.
-CatalogFile load_file(const std::filesystem::path& path, int N, int M, bool dress) {
+CatalogFile load_file(const std::filesystem::path& path, bool dress) {
     CatalogFile f;
     f.path = path.string();
     const std::string what = "REKS catalog blob " + f.path + ": ";
@@ -1631,16 +1628,6 @@ CatalogFile load_file(const std::filesystem::path& path, int N, int M, bool dres
     f.dressed           = dress && h.dress_present != 0;
     f.n_file_microstates = h.n_microstates + (f.dressed ? h.n_dress_ms : 0);
     f.n_file_tiles       = h.n_tile_palette + (f.dressed ? h.n_dress_tile : 0);
-    // The filename is the only binding of bytes to (N,M); cross-check the active-space
-    // identity against the header.
-    if (h.n_electrons != N)
-        throw PSIEXCEPTION("REKS catalog blob: electron-count mismatch for " + f.path +
-                           " (header n_electrons=" + std::to_string(h.n_electrons) +
-                           ", requested N=" + std::to_string(N) + ")");
-    if (h.n_active_orbitals != M)
-        throw PSIEXCEPTION("REKS catalog blob: active-space mismatch for " + f.path +
-                           " (header n_active_orbitals=" + std::to_string(h.n_active_orbitals) +
-                           ", requested M=" + std::to_string(M) + ")");
     // decode_records widens into fixed [kMaxGen] / [kMaxActiveOrb] arrays.
     if (h.n_generations > kMaxGen) throw PSIEXCEPTION(what + "n_generations exceeds kMaxGen");
     if (h.n_active_orbitals > kMaxActiveOrb)
@@ -1688,8 +1675,9 @@ CatalogFile load_file(const std::filesystem::path& path, int N, int M, bool dres
 }
 
 // The shelf of the stem's installed files. One whole file stem.bin, or the per-manifold
-// files stem_2spin{2S}.bin, each holding the one sector its name gives. dress: files are loaded with their dressing tails.
-std::unique_ptr<CatalogShelf> build_shelf(const std::string& stem, int N, int M, bool dress) {
+// files stem_2spin{2S}.bin, each holding the one sector its name gives.
+// dress: files are loaded with their dressing tails.
+std::unique_ptr<CatalogShelf> build_shelf(const std::string& stem, int M, bool dress) {
     const std::vector<CatalogFileName> names = catalog_files(stem);
     if (names.empty())
         throw PSIEXCEPTION("REKS catalog blob not found: " +
@@ -1711,7 +1699,7 @@ std::unique_ptr<CatalogShelf> build_shelf(const std::string& stem, int N, int M,
                                " both name the 2S=" + std::to_string(names[i].spin2) + " manifold.");
 
     auto shelf = std::make_unique<CatalogShelf>();
-    for (const CatalogFileName& n : names) shelf->files.push_back(load_file(n.path, N, M, dress));
+    for (const CatalogFileName& n : names) shelf->files.push_back(load_file(n.path, dress));
     std::vector<CatalogFile>& files = shelf->files;
 
     // Run numbering: files in ascending 2S, each file's configs after the ones before.
@@ -1844,7 +1832,7 @@ const CatalogShelf& load_shelf(int N, int M, const UnitSpec& units, bool dress) 
     const std::string key = (catalog_dir() / stem).string() + (dress ? "|dress" : "");
     auto it = registry.find(key);
     // A throw in build_shelf caches nothing.
-    if (it == registry.end()) it = registry.emplace(key, build_shelf(stem, N, M, dress)).first;
+    if (it == registry.end()) it = registry.emplace(key, build_shelf(stem, M, dress)).first;
     return *it->second;
 }
 
@@ -2227,38 +2215,18 @@ static std::map<int, std::vector<int>> scheme_cycle_types(const Catalog& s,
             partners[gems[g].scheme][lo] = hi;
         }
     }
-    const auto ref = partners.find(0);
-    if (ref == partners.end())
-        throw PSIEXCEPTION("REKS config token '" + token + "': the catalog carries no geminal "
-                           "of scheme 0, the reference of the scheme classes.");
     std::map<int, std::vector<int>> types;
+    // A catalog without geminals has no scheme classes.
+    if (partners.empty()) return types;
+    const std::map<int, int>& ref = partners.find(0)->second;
     for (const auto& [scheme, own] : partners) {
         std::map<int, int> tau;
-        for (const auto& [b, a0] : ref->second) {
-            const auto it = own.find(b);
-            if (it == own.end() || own.size() != ref->second.size())
-                throw PSIEXCEPTION("REKS config token '" + token + "': scheme " +
-                                   std::to_string(scheme) +
-                                   " pairs other bonding orbitals than scheme 0.");
-            tau[a0] = it->second;
-        }
-        std::set<int> images;
-        for (const auto& [a0, a] : tau) images.insert(a);
-        if (images.size() != tau.size())
-            throw PSIEXCEPTION("REKS config token '" + token + "': scheme " + std::to_string(scheme) +
-                               " pairs two bonding orbitals with one antibonding orbital.");
+        for (const auto& [b, a0] : ref) tau[a0] = own.find(b)->second;
         std::vector<int> lengths;
         std::set<int> seen;
         for (const auto& [start, unused] : tau) {
             int length = 0;
-            for (int a = start; seen.insert(a).second; ++length) {
-                const auto next = tau.find(a);
-                if (next == tau.end())
-                    throw PSIEXCEPTION("REKS config token '" + token + "': scheme " +
-                                       std::to_string(scheme) +
-                                       " pairs other antibonding orbitals than scheme 0.");
-                a = next->second;
-            }
+            for (int a = start; seen.insert(a).second; ++length) a = tau.find(a)->second;
             if (length >= 2) lengths.push_back(length);
         }
         std::sort(lengths.begin(), lengths.end());
@@ -2350,10 +2318,6 @@ std::vector<int> expand_config_token(const Catalog& s, const std::string& token)
         if (nm != nullptr && fold_equal(up, nm)) out.push_back(K);
     }
     return out;
-}
-
-bool has_diabatic_rdm(const Catalog& cat) {
-    return cat.loaded() && cat.has_gamma();
 }
 
 std::vector<std::pair<int,int>> collect_eri_pairs(const Cassette&  cassette) {

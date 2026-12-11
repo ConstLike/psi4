@@ -853,13 +853,7 @@ ConfigDepView Cassette::config_dep(int K) const {
     return record_(K).dep;
 }
 
-I64Span Cassette::config_overlap_rows(int K) const {
-    const int i = local_index(K);
-    if (i < 0)
-        throw PSIEXCEPTION("Cassette::config_overlap_rows: config " + std::to_string(K) +
-                           " is not in the cassette.");
-    return records_[i].overlap_rows;
-}
+I64Span Cassette::config_overlap_rows(int K) const { return records_[local_index(K)].overlap_rows; }
 
 const Microstate& Cassette::microstate(int L) const {
     const int n_catalog = catalog_.n_microstates();
@@ -966,12 +960,12 @@ CallSheet build_call_sheet(const Cassette&              sa_cassette,
     const int n_active = sa_cassette.n_active_orbitals();
 
     CallSheet plan;
-    plan.sa_active = sa_cassette.microstates_active;
+    const std::vector<int>& sa_active = sa_cassette.microstates_active;
 
     // Each cassette already folds its pairs' microstate_dep windows (the F_MO carriers of
     // the three-orbital channel) into microstates_active, so the plain union covers
     // every dereferenced microstate.
-    std::set<int> union_set(plan.sa_active.begin(), plan.sa_active.end());
+    std::set<int> union_set(sa_active.begin(), sa_active.end());
     for (const Cassette& e : si_cassettes)
         union_set.insert(e.microstates_active.begin(),
                          e.microstates_active.end());
@@ -984,7 +978,7 @@ CallSheet build_call_sheet(const Cassette&              sa_cassette,
     }
 
     std::set<int> sa_bm_set;
-    for (int L : plan.sa_active) {
+    for (int L : sa_active) {
         const auto& m = sa_cassette.microstate(L);
         sa_bm_set.insert(base_density_index(m, n_active, /*beta=*/false));
         sa_bm_set.insert(base_density_index(m, n_active, /*beta=*/true));

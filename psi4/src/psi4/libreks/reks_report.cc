@@ -1923,13 +1923,15 @@ bool si_matrix_reports(const char* title, int nsi) {
     return false;
 }
 
-/// Body of print_si_matrix over any element accessor elem(i, j).
+/// nsi x nsi table labelled by si_config_name(cassette, K_indices[i]) when K_indices.size() == nsi, else
+/// by si_config_name(cassette, i); elem(i, j) supplies each entry. Gated by si_matrix_reports.
 template <class Elem>
-void print_si_matrix_body(const studio::Cassette&   cassette,
-                          const char*             title,
-                          Elem                    elem,
-                          int                     nsi,
-                          const std::vector<int>& K_indices) {
+void print_si_matrix(const studio::Cassette&   cassette,
+                     const char*             title,
+                     Elem                    elem,
+                     int                     nsi,
+                     const std::vector<int>& K_indices) {
+    if (!si_matrix_reports(title, nsi)) return;
     const int ncol = std::max(1, kSIBlockColumns);
     const int nblocks = (nsi + ncol - 1) / ncol;
     const bool use_slice = static_cast<int>(K_indices.size()) == nsi;
@@ -1979,29 +1981,6 @@ void print_si_matrix_body(const studio::Cassette&   cassette,
 
 }  // namespace
 
-void print_si_matrix(const studio::Cassette&      cassette,
-                     const char*                title,
-                     const std::vector<double>& M,
-                     int                        nsi,
-                     const std::vector<int>&    K_indices) {
-    if (nsi <= 0 || M.size() < static_cast<size_t>(nsi) * nsi) return;
-    if (!si_matrix_reports(title, nsi)) return;
-    print_si_matrix_body(cassette, title, [&](int i, int j) {
-        return M[static_cast<size_t>(i) * nsi + j];
-    }, nsi, K_indices);
-}
-
-void print_si_matrix(const studio::Cassette&   cassette,
-                     const char*             title,
-                     const BlockedMatrix&    M,
-                     int                     nsi,
-                     const std::vector<int>& K_indices) {
-    if (nsi <= 0 || M.n != nsi) return;
-    if (!si_matrix_reports(title, nsi)) return;
-    print_si_matrix_body(cassette, title, [&](int i, int j) { return M.at(i, j); },
-                         nsi, K_indices);
-}
-
 std::string sector_psivar_name(int s, const std::string& name) {
     if (s == 0) return name;
     const std::string reks_prefix = "REKS ";
@@ -2044,7 +2023,7 @@ std::vector<std::string> mo_labels(const ReportFrame& frame) {
 void print_sa_diagnostics(const ReportFrame& frame, int iteration, ConvergenceTrace& trace) {
     const int n_sa = static_cast<int>(frame.sa_cassette.microstates().size());
     if (n_sa < 2) return;
-    if (!frame.catalog.loaded() || frame.reel.E_L.empty()) return;
+    if (frame.reel.E_L.empty()) return;
 
     const double E_SA = scf::compute_E_SA(frame.sa_cassette, frame.reel.E_L, frame.reel.C_L);
 
@@ -2308,12 +2287,14 @@ void print_si_hamiltonian_overlap(const ReportFrame& frame, const studio::Casset
 
     // Spectral H_eff source: the solved operator is H_SI; the correction acts on its roots after the solve.
     const bool spectral = cassette.heff_source == studio::HeffSource::Spectral;
+    const std::vector<double> H = sir.hamiltonian.dense();
     print_si_matrix(frame.sa_cassette,
                     spectral ? "Pre-diagonalization SI Hamiltonian (H_SI; Spectral H_eff on its roots)"
                              : "Pre-diagonalization SI Hamiltonian",
-                    sir.hamiltonian.dense(), nsi, K_indices);
+                    [&](int i, int j) { return H[static_cast<size_t>(i) * nsi + j]; }, nsi, K_indices);
     if (!sir.overlap.empty())
-        print_si_matrix(frame.sa_cassette, "SI Overlap S", sir.overlap, nsi, K_indices);
+        print_si_matrix(frame.sa_cassette, "SI Overlap S", [&](int i, int j) { return sir.overlap.at(i, j); },
+                        nsi, K_indices);
 }
 
 void print_memory_footprint(const std::string& tag, const ReportFrame& frame, int nso,

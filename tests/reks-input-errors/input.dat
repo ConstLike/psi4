@@ -507,10 +507,3 @@ compare_integers(1, int("Filatov, M.; Shaik, S. Chem. Phys. Lett. 1999, 304, 429
                  "references_block: REKS and SSR")  #TEST
 compare_integers(1, int("NAC" not in refs and "Filatov, M.; Min, S. K.; Kim, K. S." in refs_nac),  #TEST
                  "references_block: NAC on request")  #TEST
-
-# c1_deep_copy keeps REKS type, n_configs, Ca, H
-copy = wfn.c1_deep_copy(wfn.basisset())
-compare_integers(1, int(isinstance(copy, psi4.core.REKS)), "c1_deep_copy returns REKS")  #TEST
-compare_integers(wfn.n_configs(), copy.n_configs(), "c1_deep_copy n_configs")  #TEST
-compare_matrices(wfn.Ca(), copy.Ca(), 12, "c1_deep_copy Ca")  #TEST
-compare_matrices(wfn.H(), copy.H(), 12, "c1_deep_copy H")  #TEST

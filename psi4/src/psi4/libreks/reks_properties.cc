@@ -1091,7 +1091,7 @@ void register_si_wfn_variables(Wavefunction& wfn, const PropertyContext& ctx, in
     // [flat index (K*n + L)*N_act^2 + p*N_act + q, value], exact in double up to 2^53
     // (far above n^2*N_act^2). Exported nonzeros only; the catalog's declared cells can
     // vanish exactly at a given FON snapshot.
-    if (export_config_space && reks::studio::has_diabatic_rdm(ctx.frame.catalog)) {
+    if (export_config_space && ctx.frame.catalog.has_gamma()) {
         const size_t N2 = static_cast<size_t>(rho_diab.n_active) * rho_diab.n_active;
         size_t nnz = 0;
         for (double v : rho_diab.val)
@@ -1168,11 +1168,7 @@ StateNaturalOrbitals compute_state_natural(const PropertyContext& ctx,
                                            const std::vector<double>& rho_adiab) {
     timer_on("REKS: compute_state_natural");
     ScopedStage _ss_csn(ctx.stage, "state_natural");
-    if (sir.n_states < 1 || !ctx.frame.catalog.loaded()) {
-        timer_off("REKS: compute_state_natural");
-        return {};
-    }
-    if (!reks::studio::has_diabatic_rdm(ctx.frame.catalog) || rho_adiab.empty()) {
+    if (sir.n_states < 1 || !ctx.frame.catalog.has_gamma() || rho_adiab.empty()) {
         timer_off("REKS: compute_state_natural");
         return {};
     }

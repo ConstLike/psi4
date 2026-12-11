@@ -95,17 +95,9 @@ def _window_to_swaps(window: List, dest: List[int], n_alpha: int, nmo: int) -> L
 
 
 def _apply_mo_swaps(C: core.Matrix, swaps: List[Tuple[int, int]]) -> None:
-    """Swap MO columns in-place. nirrep=1 only."""
-    if C.nirrep() != 1:
-        raise ValidationError("MO column swap: nirrep>1 not supported")
-    nmo = C.coldim()[0]
+    """Swap MO columns of the single irrep in-place."""
     nso = C.rowdim()[0]
     for i, j in swaps:
-        if not (0 <= i < nmo and 0 <= j < nmo):
-            raise ValidationError(
-                f"MO column swap index out of range: ({i},{j}), nmo={nmo}")
-        if i == j:
-            continue
         for mu in range(nso):
             tmp = C.get(0, mu, i)
             C.set(0, mu, i, C.get(0, mu, j))

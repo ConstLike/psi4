@@ -531,15 +531,14 @@ class FileLView {
     const T*       p_ = nullptr;
 };
 
-/// Run-wide active set. Indices are GLOBAL catalog L; no remap.
+/// Run-wide active set. Indices are GLOBAL catalog L; no remap. With
+/// sa_active = sa_cassette.microstates_active:
 ///
-///   sa_active             = sa_cassette.microstates_active
 ///   sa_referenced_bitmask = sort_unique{ alpha_bitmask(L), beta_bitmask(L)
 ///                                        : L in sa_active }                 (<= 2^M)
 ///   si_only_bitmask       = the same set over sa_active U_e si_cassettes[e]
 ///                           .microstates_active, minus sa_referenced_bitmask
 struct CallSheet {
-    std::vector<int>  sa_active;
     std::vector<int>  sa_referenced_bitmask;
     std::vector<int>  si_only_bitmask;
     /// Active-orbital ERI pairs: union over SI cassettes, canonical k<=l, sorted-unique.

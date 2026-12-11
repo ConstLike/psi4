@@ -38,15 +38,12 @@
 #include "psi4/libfunctional/superfunctional.h"
 #include "psi4/libmints/matrix.h"
 #include "psi4/libmints/vector.h"
-#include "psi4/libpsi4util/exception.h"
 #include "psi4/libqt/qt.h"
 
 #include <algorithm>
 #include <chrono>
-#include <cmath>
 #include <mutex>
 #include <numeric>
-#include <string>
 #include <vector>
 
 #ifdef _OPENMP
@@ -85,7 +82,7 @@ constexpr int kTapRowsMaxFunctions = 32;
 constexpr size_t kMicrostatePassBytes = 64ull << 20;
 }  // namespace
 
-void MicrostateXC::compute_mo(SharedMatrix Ca_full, int Ncore, int n_active, const std::vector<int>& active_mo,
+void MicrostateXC::compute_mo(SharedMatrix Ca_full, int Ncore, int n_active,
                               const std::vector<std::vector<double>>& occ_alpha,
                               const std::vector<std::vector<double>>& occ_beta, const std::vector<double>& C_L,
                               std::vector<SharedMatrix>& arows_a, std::vector<SharedMatrix>& arows_b,
@@ -95,8 +92,6 @@ void MicrostateXC::compute_mo(SharedMatrix Ca_full, int Ncore, int n_active, con
 
     const int n_micro = static_cast<int>(occ_alpha.size());
     if (n_micro == 0) { timer_off("REKS: xc mo sweep"); return; }
-    if (Ca_full->nirrep() != 1) throw PSIEXCEPTION("MicrostateXC::compute_mo: symmetry not supported; REKS runs C1.");
-    if (functional_->needs_grac()) throw PSIEXCEPTION("MicrostateXC::compute_mo: GRAC not supported.");
 
     const int nmo   = Ca_full->colspi()[0];
     const int n_p   = Ncore + n_active;        // occupied+active columns participating in rho
@@ -104,24 +99,12 @@ void MicrostateXC::compute_mo(SharedMatrix Ca_full, int Ncore, int n_active, con
     const int ansatz = functional_->ansatz();
     const int max_functions = grid_->max_functions();
     const int max_points = grid_->max_points();
-    if (Ca_full->rowspi()[0] != nbf_)
-        throw PSIEXCEPTION("MicrostateXC::compute_mo: Ca_full row count must equal nbf.");
-    // The accumulators are shared nbf x nbf AO back-projections; an empty list drops the
-    // whole E1 chain.
+    // The accumulators are shared nbf x nbf AO back-projections, weights one per microstate;
+    // an empty list drops the whole E1 chain.
     const int n_acc = static_cast<int>(acc.size());
     const bool want_e1 = n_acc > 0;
-    for (const MicrostateAccumulator& a : acc) {
-        if (!a.V || a.V->rowspi()[0] != nbf_ || a.V->colspi()[0] != nbf_)
-            throw PSIEXCEPTION("MicrostateXC::compute_mo: every accumulator needs an nbf x nbf matrix.");
-        if ((int)a.W_a.size() != n_micro || (int)a.W_b.size() != n_micro)
-            throw PSIEXCEPTION("MicrostateXC::compute_mo: accumulator weights must be one per microstate.");
-    }
-    // Projection window: the arows carry MO columns [mo_lo, mo_lo + mo_width).
-    const int mo_width = n_micro > 0 ? arows_a[0]->colspi()[0] : 0;
-    if (mo_lo < 0 || mo_width < 0 || mo_lo + mo_width > nmo)
-        throw PSIEXCEPTION("MicrostateXC::compute_mo: MO window [" + std::to_string(mo_lo) +
-                           ", " + std::to_string(mo_lo + mo_width) + ") outside [0, " +
-                           std::to_string(nmo) + ").");
+    // Projection window: the arows (n_active x mo_width) carry MO columns [mo_lo, mo_lo + mo_width).
+    const int mo_width = arows_a[0]->colspi()[0];
     // project_in_block: the MO window equals the active block, so the weighted-AO rows
     // accumulate directly in the nact-wide active basis instead of the nbf_-wide AO buffer.
     const bool project_in_block = (mo_lo == Ncore && mo_width == nact);
@@ -138,21 +121,6 @@ void MicrostateXC::compute_mo(SharedMatrix Ca_full, int Ncore, int n_active, con
     const int slice_ansatz = std::min(ansatz, 1);
     // Coefficient path with a wide row window: two-product form of project_core_rows.
     const bool shared_rows = !project_in_block && !tap_rows && vmicro::shared_core_rows(nrow, slice_ansatz);
-    for (int L = 0; L < n_micro; ++L) {
-        if ((int)occ_alpha[L].size() != n_p || (int)occ_beta[L].size() != n_p)
-            throw PSIEXCEPTION("MicrostateXC::compute_mo: occupation length must equal Ncore+n_active.");
-        // arows are overwritten wholesale by the MO projection; they must match this shape
-        // exactly.
-        if (arows_a[L]->rowspi()[0] != nact || arows_a[L]->colspi()[0] != mo_width ||
-            arows_b[L]->rowspi()[0] != nact || arows_b[L]->colspi()[0] != mo_width)
-            throw PSIEXCEPTION("MicrostateXC::compute_mo: every arows must be "
-                               "n_active x mo_width.");
-    }
-    // The active-row contraction reads chi columns [Ncore, Ncore+n_active); that requires
-    // the active MOs to be exactly the contiguous block after the core.
-    for (int i = 0; i < n_active; ++i)
-        if (active_mo[i] != Ncore + i)
-            throw PSIEXCEPTION("MicrostateXC::compute_mo: active MOs must be contiguous (active_mo[i]==Ncore+i).");
 
     // Distinct spin strings: a channel density depends only on its occupation vector.
     // Each string's density is accumulated once per block and shared by every microstate
@@ -163,11 +131,7 @@ void MicrostateXC::compute_mo(SharedMatrix Ca_full, int Ncore, int n_active, con
     const int n_strings = static_cast<int>(string_occ.size());
 
     // The core columns carry the same partial sum in every string, accumulated once per block
-    // and seeded into each string; that requires unit core occupations.
-    for (int s = 0; s < n_strings; ++s)
-        for (int i = 0; i < Ncore; ++i)
-            if (string_occ[s][i] != 1.0)
-                throw PSIEXCEPTION("MicrostateXC::compute_mo: core occupations must be 1.0.");
+    // and seeded into each string (core occupations are 1).
     const std::vector<double> core_occ(Ncore, 1.0);
 
     // Closed-shell microstate (occ_alpha==occ_beta): beta XC channel equals alpha. Compute alpha
@@ -941,10 +905,6 @@ void MicrostateXC::compute_mo(SharedMatrix Ca_full, int Ncore, int n_active, con
         if (!closed_ms[L]) continue;
         arows_b[L]->copy(arows_a[L]);
     }
-
-    for (int L = 0; L < n_micro; ++L)
-        if (std::isnan(E_xc[L]))
-            throw PSIEXCEPTION("MicrostateXC::compute_mo: XC energy NaN.");
 
     timer_off("REKS: xc mo sweep");
 }

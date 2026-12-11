@@ -68,7 +68,7 @@ class OrbitalGuard {
 
     /// Apply staircase shift to F_MO active/virt diag in place; record the per-position shifts applied.
     /// units[u][j] = position of geminal u's orbital j in active_indices, not an MO index.
-    inline double pre_diag(double** F_MO, int N, int Ncore, const std::vector<int>& active_indices,
+    inline double pre_diag(double** F_MO, int N, const std::vector<int>& active_indices,
                            const std::vector<std::vector<int>>& units, int iteration,
                            double user_shift = 0.0) {
         double shift = compute_adaptive_shift(iteration, user_shift);

@@ -203,7 +203,7 @@ void build_jk_cache(
 /// n_total_microstates; only the cassette-listed slots are filled per call.
 ///
 /// Pre:
-///   Ca_full: Fock-basis MOs (reel.Ca_fock_transform); active_mo contiguous (Ncore+i).
+///   Ca_full: Fock-basis MOs (reel.Ca_fock_transform); active columns [Ncore, Ncore + n_active).
 ///   microstate_Ls: work set in the run-wide (global) L numbering (catalog
 ///     records, then extras tail).
 /// Post:
@@ -222,7 +222,6 @@ void build_microstate_xc(
     psi::SuperFunctional&         functional,
     xc::MicrostateXC*             xc,
     const SharedMatrix&           Ca_full,
-    const std::vector<int>&       active_mo,
     const std::vector<double>&    C_L,
     int                           mo_lo,
     int                           mo_width,
@@ -327,7 +326,6 @@ void fill_missing_si_focks(
     psi::SuperFunctional&              functional,
     xc::MicrostateXC*                  xc,
     const SharedMatrix&                Ca_full,
-    const std::vector<int>&            active_mo,
     psi::JK&                           jk,
     const SharedMatrix&                H);
 

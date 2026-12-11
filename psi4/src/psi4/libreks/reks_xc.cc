@@ -171,26 +171,18 @@ struct RunRows {
 };
 
 /// Resolves the set for the microstates flagged in use (every one when use is null).
-SetView view_set(const MicrostateSet& set, int nbf, const std::vector<char>* use, const char* who) {
+SetView view_set(const MicrostateSet& set, const std::vector<char>* use) {
     SetView v;
     v.n_micro = static_cast<int>(set.occ_a.size());
     v.Ncore = set.Ncore;
     v.nact = set.nact;
     v.n_p = set.Ncore + set.nact;
-    if (!set.Ca) throw PSIEXCEPTION(std::string(who) + ": the set carries no MO basis.");
-    if (set.Ca->rowspi()[0] != nbf) throw PSIEXCEPTION(std::string(who) + ": Ca row count must equal nbf.");
-    if (set.Ncore < 0 || set.nact < 0 || v.n_p > set.Ca->colspi()[0])
-        throw PSIEXCEPTION(std::string(who) + ": occupied window [0, Ncore+nact) exceeds nmo.");
-    if (set.occ_b.size() != set.occ_a.size())
-        throw PSIEXCEPTION(std::string(who) + ": occ_a and occ_b must list the same microstates.");
     for (int L = 0; L < v.n_micro; ++L)
         if (!use || (*use)[L]) v.L_use.push_back(L);
     const int n_use = static_cast<int>(v.L_use.size());
     std::vector<std::vector<double>> occ_a(n_use), occ_b(n_use);
     for (int j = 0; j < n_use; ++j) {
         const int L = v.L_use[j];
-        if ((int)set.occ_a[L].size() != set.nact || (int)set.occ_b[L].size() != set.nact)
-            throw PSIEXCEPTION(std::string(who) + ": every occupation string must have nact entries.");
         occ_a[j].assign(v.n_p, 1.0);
         occ_b[j].assign(v.n_p, 1.0);
         std::copy(set.occ_a[L].begin(), set.occ_a[L].end(), occ_a[j].begin() + set.Ncore);
@@ -227,14 +219,6 @@ SetView view_set(const MicrostateSet& set, int nbf, const std::vector<char>* use
     return v;
 }
 
-/// Preconditions of every microstate sweep: C1 symmetry of the MO basis, no VV10, no GRAC
-/// (its shift enters the first derivatives of a deriv-1 call only).
-void check_functional(const SuperFunctional& functional, const SharedMatrix& Ca, const char* who) {
-    if (Ca && Ca->nirrep() != 1) throw PSIEXCEPTION(std::string(who) + ": symmetry not supported; REKS runs C1.");
-    if (functional.needs_vv10()) throw PSIEXCEPTION(std::string(who) + ": VV10 not supported.");
-    if (functional.needs_grac()) throw PSIEXCEPTION(std::string(who) + ": GRAC not supported.");
-}
-
 /// First derivatives of a functional call per (alpha, beta) pair, in eval slab order.
 std::vector<const char*> potential_names(int ansatz) {
     std::vector<const char*> names = {"V", "V_RHO_A", "V_RHO_B"};
@@ -246,41 +230,15 @@ std::vector<const char*> potential_names(int ansatz) {
 /// Values of potential_names: 3 (LDA), 6 (GGA), 8 (meta-GGA).
 int potential_value_count(int ansatz) { return (ansatz >= 2) ? 8 : (ansatz >= 1) ? 6 : 3; }
 
-/// A memo handed to a sweep must have been built on this grid and functional: its table
-/// laid out over every block at one of the functional's record widths.
-void check_memo(const MicrostateKernelMemo* memo, size_t nblocks, int ansatz, const char* who) {
-    if (!memo) return;
-    if (memo->kernel.block_offset.size() != nblocks)
-        throw PSIEXCEPTION(std::string(who) + ": the memo does not match this grid.");
-    if (memo->kernel.width != memo_record_width(ansatz, false) && memo->kernel.width != memo_record_width(ansatz, true))
-        throw PSIEXCEPTION(std::string(who) + ": the memo does not match this functional.");
-}
-
 /// Payload of one response column: whether it carries the rank-structured part (w, CY_occ),
 /// the carrier aggregates A^{L,s} by slot 2L + s, and the microstates it touches (a pair
 /// with neither contributes nothing); L_on accumulates the touched microstates over columns.
-void resolve_response_column(const ResponseColumn& col, int n_micro, int nbf, int n_p, int nact, const char* who,
-                             std::vector<const double*>& A_of, std::vector<char>& pair_on, std::vector<char>& L_on,
-                             char& has_Z) {
-    if (!col.w.empty() && (int)col.w.size() != n_micro)
-        throw PSIEXCEPTION(std::string(who) + ": column weights must be empty or one per set microstate.");
-    if (col.CY_occ && (col.CY_occ->rowspi()[0] != nbf || col.CY_occ->colspi()[0] < n_p))
-        throw PSIEXCEPTION(std::string(who) + ": CY_occ must be nbf x (>= Ncore+nact).");
+void resolve_response_column(const ResponseColumn& col, int n_micro, std::vector<const double*>& A_of,
+                             std::vector<char>& pair_on, std::vector<char>& L_on, char& has_Z) {
     has_Z = (!col.w.empty() && col.CY_occ) ? 1 : 0;
     A_of.assign(2 * (size_t)n_micro, nullptr);
     pair_on.assign(n_micro, 0);
-    for (const auto& car : col.carriers) {
-        if (car.L < 0 || car.L >= n_micro || car.spin < 0 || car.spin > 1 || (int)car.A.size() != nact * nact)
-            throw PSIEXCEPTION(std::string(who) + ": carrier must name a set microstate, a spin, "
-                               "and a nact x nact block.");
-        const size_t slot = 2 * (size_t)car.L + car.spin;
-        if (A_of[slot]) throw PSIEXCEPTION(std::string(who) + ": one carrier aggregate per (column, L, spin).");
-        for (int p = 0; p < nact; ++p)
-            for (int q = p + 1; q < nact; ++q)
-                if (car.A[(size_t)p * nact + q] != car.A[(size_t)q * nact + p])
-                    throw PSIEXCEPTION(std::string(who) + ": a carrier aggregate must be symmetric.");
-        A_of[slot] = car.A.data();
-    }
+    for (const auto& car : col.carriers) A_of[2 * (size_t)car.L + car.spin] = car.A.data();
     for (int L = 0; L < n_micro; ++L) {
         const bool z = has_Z && col.w[L] != 0.0;
         pair_on[L] = (z || A_of[2 * L] || A_of[2 * L + 1]) ? 1 : 0;
@@ -464,7 +422,7 @@ struct KeyRef {
 
 /// Resolves every key of the view against the memo (null: nothing memoized); keys without
 /// a slab share on-the-fly slots by canonical pair, listed in eval_pairs.
-std::vector<KeyRef> resolve_keys(const SetView& v, const MicrostateKernelMemo* memo, const char* who,
+std::vector<KeyRef> resolve_keys(const SetView& v, const MicrostateKernelMemo* memo,
                                  std::vector<std::pair<int, int>>& eval_pairs) {
     std::vector<KeyRef> key_ref(v.keys.size());
     eval_pairs.clear();
@@ -477,8 +435,6 @@ std::vector<KeyRef> resolve_keys(const SetView& v, const MicrostateKernelMemo* m
         if (memo) {
             bool mirror = false;
             key_ref[k].slab = memo->kernel.find(v.string_occ[c.first], v.string_occ[c.second], mirror);
-            if (key_ref[k].slab >= 0 && mirror)
-                throw PSIEXCEPTION(std::string(who) + ": memo key orientation is not canonical.");
         }
         if (key_ref[k].slab < 0) {
             const auto [it, added] = slot_of.try_emplace(v.pair_code(c), static_cast<int>(eval_pairs.size()));
@@ -1076,9 +1032,6 @@ int MemoTable::find(const std::vector<double>& occ_a, const std::vector<double>&
 PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std::vector<FockPattern>& patterns,
                                              const std::vector<char>& memo_key_of_L, size_t memo_budget_doubles,
                                              size_t key_budget_doubles) {
-    const char* who = "MicrostateXC::compute_patterns";
-    check_functional(*functional_, set.Ca, who);
-    if (!set.Ca) throw PSIEXCEPTION(std::string(who) + ": the set carries no MO basis.");
     const int npat = static_cast<int>(patterns.size());
     const int nmo = set.Ca->colspi()[0];
     const int Ncore = set.Ncore;
@@ -1095,8 +1048,6 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
     const int max_points = grid_->max_points();
     const size_t nblocks = grid_->blocks().size();
     const int natom = primary_->molecule()->natom();
-    if ((int)memo_key_of_L.size() != n_micro)
-        throw PSIEXCEPTION(std::string(who) + ": memo_key_of_L must flag every set microstate.");
 
     // Outputs per pattern; pairs[p]: the active sets are the symmetric pairs (a pattern
     // with carriers), nset[p]: the coefficient sets (core, then active classes or pairs,
@@ -1117,11 +1068,7 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
     int n_grad = 0;
     for (int p = 0; p < npat; ++p) {
         const FockPattern& pat = patterns[p];
-        if ((int)pat.W.size() != n_micro)
-            throw PSIEXCEPTION(std::string(who) + ": pattern weights must be one per set microstate.");
         const bool has_carriers = pat.carriers && !pat.carriers->empty();
-        if (pat.output != FockPattern::Output::Rows && has_carriers)
-            throw PSIEXCEPTION(std::string(who) + ": only a Rows pattern carries carriers.");
         if (pat.output == FockPattern::Output::Ao) {
             out.ao[p].resize(1 + nact);
             for (auto& m : out.ao[p]) m = std::make_shared<Matrix>("pattern AO XC", nbf_, nbf_);
@@ -1144,9 +1091,6 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
             if (pat.W[L] != 0.0) L_on[L] = 1;
         if (!has_carriers) continue;
         for (const ResponseColumn::Carrier& car : *pat.carriers) {
-            if (car.L < 0 || car.L >= n_micro || car.spin < 0 || car.spin > 1 || (int)car.A.size() != nact * nact)
-                throw PSIEXCEPTION(std::string(who) + ": carrier must name a set microstate, a spin, "
-                                   "and a nact x nact block.");
             L_on[car.L] = 1;
             ++out.carriers;
             if (pat.W[car.L] == 0.0) ++n_car_unweighted;
@@ -1165,12 +1109,8 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
     }
     energy.integrand.assign((size_t)n_grad * energy.total_points, 0.0);
     if (npat == 0 || n_micro == 0) return out;
-    const SetView v = view_set(set, nbf_, &L_on, who);
+    const SetView v = view_set(set, &L_on);
     if (v.L_use.empty()) return out;
-    if (n_grad)
-        for (size_t Q = 0; Q < nblocks; ++Q)
-            if (!grid_->blocks()[Q]->parent())
-                throw PSIEXCEPTION(std::string(who) + ": the grid blocks carry no per-point parent atom.");
 
     // Memo: the canonical keys of the flagged microstates by rank (a key takes the highest
     // memo_key_of_L of its microstates; higher rank first, set order within a rank), as many
@@ -1222,7 +1162,7 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
     // first those of a microstate that a pattern without carriers or with energy_gradient
     // weights or the memo flags.
     std::vector<std::pair<int, int>> eval_pairs;
-    std::vector<KeyRef> key_ref = resolve_keys(v, out.memo.get(), who, eval_pairs);
+    std::vector<KeyRef> key_ref = resolve_keys(v, out.memo.get(), eval_pairs);
     int n_lead = 0;
     {
         std::vector<char> lead(eval_pairs.size(), 0);
@@ -1874,10 +1814,7 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
 void MicrostateXC::compute_response(const MicrostateSet& set, const std::vector<ResponseColumn>& cols,
                                     const MicrostateKernelMemo* memo, std::vector<SharedMatrix>& rows,
                                     OccupiedWindow window) {
-    const char* who = "MicrostateXC::compute_response";
-    check_functional(*functional_, set.Ca, who);
     const int ncols = static_cast<int>(cols.size());
-    if (!set.Ca) throw PSIEXCEPTION(std::string(who) + ": the set carries no MO basis.");
     const int nmo = set.Ca->colspi()[0];
     const int n_p = set.Ncore + set.nact;
     const int nact = set.nact;
@@ -1888,12 +1825,7 @@ void MicrostateXC::compute_response(const MicrostateSet& set, const std::vector<
     const int win_lo = window.lo;
     const int win_n = (window.n < 0) ? n_p - win_lo : window.n;
     // The row projection numbers the active classes from the first active row of the
-    // window, so a window starts in the core or at the first active MO.
-    if (win_lo < 0 || win_n < 0 || win_lo + win_n > n_p || win_lo > Ncore)
-        throw PSIEXCEPTION(std::string(who) + ": occupied window [" + std::to_string(win_lo) + ", " +
-                           std::to_string(win_lo + win_n) + ") must lie within the n_p = " + std::to_string(n_p) +
-                           " occupied MOs and start at or before the first active MO " + std::to_string(Ncore) +
-                           ".");
+    // window, so a window starts in the core or at the first active MO and ends within n_p.
     const int win_core = std::max(0, std::min(Ncore, win_lo + win_n) - win_lo);
     const bool shared_core = shared_core_rows(win_core, ansatz);
     const int nslices = kernel_slice_count(ansatz);
@@ -1905,7 +1837,6 @@ void MicrostateXC::compute_response(const MicrostateSet& set, const std::vector<
     rows.assign(ncols, nullptr);
     for (int c = 0; c < ncols; ++c) rows[c] = std::make_shared<Matrix>("Vx rows", win_n, nmo);
     if (ncols == 0 || n_micro == 0) return;
-    check_memo(memo, nblocks, ansatz, who);
 
     // Column payloads; only the microstates some column uses are resolved and visited.
     std::vector<char> has_Z(ncols, 0);
@@ -1913,14 +1844,14 @@ void MicrostateXC::compute_response(const MicrostateSet& set, const std::vector<
     std::vector<std::vector<char>> pair_on(ncols);
     std::vector<char> L_on(n_micro, 0);
     for (int c = 0; c < ncols; ++c)
-        resolve_response_column(cols[c], n_micro, nbf_, n_p, nact, who, A_of[c], pair_on[c], L_on, has_Z[c]);
-    const SetView v = view_set(set, nbf_, &L_on, who);
+        resolve_response_column(cols[c], n_micro, A_of[c], pair_on[c], L_on, has_Z[c]);
+    const SetView v = view_set(set, &L_on);
     if (v.L_use.empty()) return;
     const CarrierSweep carriers(v, A_of);
     const int n_slots = carriers.n_slots;
 
     std::vector<std::pair<int, int>> eval_pairs;
-    const std::vector<KeyRef> key_ref = resolve_keys(v, memo, who, eval_pairs);
+    const std::vector<KeyRef> key_ref = resolve_keys(v, memo, eval_pairs);
     const int n_eval = static_cast<int>(eval_pairs.size());
     const int chunk = batch_chunk(n_eval, max_points);
     // The strings of the on-the-fly keys, the only rows of the exchange table they read.
@@ -2257,9 +2188,6 @@ void MicrostateXC::compute_response(const MicrostateSet& set, const std::vector<
 std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& set,
                                                          const std::vector<GradientTarget>& targets,
                                                          const MicrostateKernelMemo* memo) {
-    const char* who = "MicrostateXC::compute_gradient";
-    check_functional(*functional_, set.Ca, who);
-    if (!set.Ca) throw PSIEXCEPTION(std::string(who) + ": the set carries no MO basis.");
     const int ansatz = functional_->ansatz();
     const int ntargets = static_cast<int>(targets.size());
     const int nmo = set.Ca->colspi()[0];
@@ -2276,9 +2204,6 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
     std::vector<const double*> integrands(ntargets);
     for (int t = 0; t < ntargets; ++t) integrands[t] = targets[t].integrand;
     if (ntargets == 0 || n_micro == 0) return weight_gradient(integrands);
-    for (size_t Q = 0; Q < nblocks; ++Q)
-        if (!grid_->blocks()[Q]->parent())
-            throw PSIEXCEPTION(std::string(who) + ": the grid blocks carry no per-point parent atom.");
 
     // Target payloads: the rank-structured response part (w, CY_occ) and the carrier
     // aggregates A^{t,L,s}. A microstate is visited when some target responds on it.
@@ -2291,10 +2216,10 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
     for (int t = 0; t < ntargets; ++t) {
         const GradientTarget& tg = targets[t];
         if (!tg.resp) continue;
-        resolve_response_column(*tg.resp, n_micro, nbf_, n_p, nact, who, A_of[t], pair_on[t], L_on, has_Z[t]);
+        resolve_response_column(*tg.resp, n_micro, A_of[t], pair_on[t], L_on, has_Z[t]);
         if (std::find(pair_on[t].begin(), pair_on[t].end(), 1) != pair_on[t].end()) resp_index[t] = n_resp++;
     }
-    const SetView v = view_set(set, nbf_, &L_on, who);
+    const SetView v = view_set(set, &L_on);
     if (v.L_use.empty()) return weight_gradient(integrands);
     std::vector<SharedMatrix> G(ntargets);
     for (int t = 0; t < ntargets; ++t) G[t] = std::make_shared<Matrix>("XC Gradient", natom, 3);
@@ -2323,7 +2248,6 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
     const int nslices = kernel_slice_count(ansatz);
     const int nval = memo_record_width(ansatz, true);
     const int npot = nval - nslices;
-    check_memo(memo, nblocks, ansatz, who);
     const bool rec_potentials = memo && memo->kernel.width == nval;
 
     // Canonical pairs (every one some target responds on): a pair without a memo record is
@@ -2332,7 +2256,7 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
     // region in vals1 or vals2, its memo record, and whether it is the mirror of the
     // canonical orientation.
     std::vector<std::pair<int, int>> eval_pairs;
-    const std::vector<KeyRef> key_ref = resolve_keys(v, memo, who, eval_pairs);
+    const std::vector<KeyRef> key_ref = resolve_keys(v, memo, eval_pairs);
     const int n_keys = static_cast<int>(v.keys.size());
     struct KeySource {
         int d1 = -1;
@@ -2963,8 +2887,6 @@ std::vector<SharedMatrix> MicrostateXC::weight_gradient(const std::vector<const 
     std::vector<size_t> point_off(nblocks);
     size_t total = 0;
     for (size_t Q = 0; Q < nblocks; ++Q) {
-        if (!grid_->blocks()[Q]->parent())
-            throw PSIEXCEPTION("MicrostateXC::weight_gradient: the grid blocks carry no per-point parent atom.");
         point_off[Q] = total;
         total += static_cast<size_t>(grid_->blocks()[Q]->npoints());
     }

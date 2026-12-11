@@ -257,7 +257,7 @@ struct MicrostateChiCache {
 /// Grid-direct spin-polarized XC of REKS microstates over a host RV potential: the grid
 /// (one reference held here, so it outlives the host's finalize), the host's point
 /// workers with their collocation cache, the host functional's spin-polarized twin and
-/// its exchange/correlation split. C1 only; GRAC and VV10 are refused.
+/// its exchange/correlation split. C1, no GRAC and no VV10 (REKS refuses them at setup).
 class MicrostateXC {
    public:
     /// host: an initialized RV. v2_rho_cutoff from DFT_V2_RHO_CUTOFF when set, else the
@@ -279,8 +279,8 @@ class MicrostateXC {
     ///     chain;
     ///   - grid_electrons() = quadrature integral of the C_L-weighted total density.
     /// occ_alpha/occ_beta cover the first n_p = Ncore+n_active columns; the active orbitals
-    /// are contiguous (active_mo[i] = Ncore+i). Adds its phases to mo_sweep_split().
-    void compute_mo(SharedMatrix Ca_full, int Ncore, int n_active, const std::vector<int>& active_mo,
+    /// are the contiguous columns [Ncore, Ncore + n_active). Adds its phases to mo_sweep_split().
+    void compute_mo(SharedMatrix Ca_full, int Ncore, int n_active,
                     const std::vector<std::vector<double>>& occ_alpha,
                     const std::vector<std::vector<double>>& occ_beta, const std::vector<double>& C_L,
                     std::vector<SharedMatrix>& arows_a, std::vector<SharedMatrix>& arows_b,
@@ -324,8 +324,7 @@ class MicrostateXC {
     /// first-derivative level only. The energy_gradient patterns get their energy
     /// gradients (PatternResult::energy) from the same class coefficients, the sweep's
     /// collocation then at hessian level (GGA / meta-GGA; gradient level for LDA).
-    /// LDA/GGA/MGGA; throws for VV10 and GRAC. Prints one summary line for the memo and
-    /// the batches.
+    /// LDA/GGA/MGGA. Prints one summary line for the memo and the batches.
     PatternResult compute_patterns(const MicrostateSet& set, const std::vector<FockPattern>& patterns,
                                    const std::vector<char>& memo_key_of_L, size_t memo_budget_doubles,
                                    size_t key_budget_doubles);
@@ -354,8 +353,7 @@ class MicrostateXC {
     /// integrand. Only the keys some target responds on are visited: a key without a memo
     /// record is evaluated at deriv 2 per block; a key with one reads its kernel slices
     /// there and its first derivatives too from an extended record, from a deriv-1 call
-    /// otherwise (memo may be null or partial). Throws for VV10, GRAC and non-C1
-    /// symmetry. Fills gradient_split().
+    /// otherwise (memo may be null or partial). Fills gradient_split().
     std::vector<SharedMatrix> compute_gradient(const MicrostateSet& set, const std::vector<GradientTarget>& targets,
                                                const MicrostateKernelMemo* memo);
 
@@ -384,7 +382,7 @@ class MicrostateXC {
     /// window.n x nmo, its row r the occupied MO window.lo + r, and only the CY_occ columns
     /// of the window enter the trial densities (the caller keeps the others zero). Kernel
     /// slices come from memo (may be null or partial); the rest are evaluated per block.
-    /// LDA/GGA/MGGA; throws for VV10. Adds its phases to response_split().
+    /// LDA/GGA/MGGA. Adds its phases to response_split().
     void compute_response(const MicrostateSet& set, const std::vector<ResponseColumn>& cols,
                           const MicrostateKernelMemo* memo, std::vector<SharedMatrix>& rows,
                           OccupiedWindow window = {0, -1});

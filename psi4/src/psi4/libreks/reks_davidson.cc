@@ -429,8 +429,6 @@ class LowdinOperator {
         std::vector<int> p_cnt(nb, 0), p_off(nb + 1, 0);
         for (int a = 0, c = 0; a < m; ++a) {
             while (sel[a] >= col_off_[c + 1]) ++c;
-            if (sel[a] != col_off_[c] + p_cnt[c])
-                throw PSIEXCEPTION("reks::si::davidson: P columns of a block are not a prefix of its columns");
             ++p_cnt[c];
         }
         for (int c = 0; c < nb; ++c) p_off[c + 1] = p_off[c] + p_cnt[c];
@@ -2013,9 +2011,6 @@ ComplementSolution complement_solve(const SIHamiltonian& H, const BlockedMatrix&
                                     const std::vector<double>& rhs) {
     const int n = H.n;
     const int nrhs = static_cast<int>(rhs.size() / static_cast<size_t>(n));
-    if (energy.size() != static_cast<size_t>(nrhs))
-        throw PSIEXCEPTION("reks::si::complement_solve: " + std::to_string(energy.size()) + " column energies for " +
-                           std::to_string(nrhs) + " right-hand sides.");
     timer_on("REKS: si_complement_solve");
     ComplementSolution out;
     out.x.assign(static_cast<size_t>(nrhs) * n, 0.0);

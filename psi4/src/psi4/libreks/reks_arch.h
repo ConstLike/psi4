@@ -1433,7 +1433,7 @@ struct CatalogShelf {
 
 /// The view of a shelf a consumer holds, bound to one shelf sector. Run-numbered accessors
 /// read the shelf or route a run config K to its file; bound-sector accessors read the bound
-/// sector's file in that file's numbering. A default-constructed Catalog is not loaded.
+/// sector's file in that file's numbering. A default-constructed Catalog holds no shelf.
 struct Catalog {
     Catalog() = default;
     Catalog(const CatalogShelf* shelf, int b) : shelf_(shelf) { bind(b); }
@@ -1445,9 +1445,8 @@ struct Catalog {
         file_          = &shelf_->files[s.file];
         file_sector_   = s.file_sector;
     }
-    bool                loaded()        const { return shelf_ != nullptr; }
     const CatalogShelf& shelf()         const { return *shelf_; }
-    bool                dress()        const { return shelf_ != nullptr && shelf_->dress; }
+    bool                dress()         const { return shelf_->dress; }
     const CatalogFile&  file()          const { return *file_; }
     int                 active_sector() const { return active_sector_; }
     int                 file_sector()   const { return file_sector_; }
@@ -1694,9 +1693,8 @@ std::string catalog_stem(int N, int M, const UnitSpec& units);
 /// unit order when some token is not "2"; it is installed as stem.bin or as per-manifold
 /// files stem_2spin{2S}.bin. Throws if no file is installed, the whole and per-manifold
 /// forms are installed together or repeat a 2S, a file fails the preamble (magic,
-/// version, endian, fingerprint, size) or its (N, M) differs from the request, or no
-/// manifold has 2S = spin. dress: the shelf of a dressed SI run (SI_REKS_DH), cached
-/// apart from the undressed one.
+/// version, endian, fingerprint, size), or no manifold has 2S = spin. dress: the shelf of a
+/// dressed SI run (SI_REKS_DH), cached apart from the undressed one.
 Catalog make_catalog(int N, int M, int spin, const UnitSpec& units, bool dress);
 
 /// Catalog of the (N, M) active space with no configs, microstates or geminals: one
@@ -1715,7 +1713,7 @@ struct CatalogIoTotals {
 CatalogIoTotals catalog_io_totals();
 
 /// Display letter for a FON generation index: 0->'n', 1->'m', 2->'u', 3->'v',
-/// 4->'w', 5->'x', 6->'y', 7->'z'. Throws if gen is outside [0, kMaxGen).
+/// 4->'w', 5->'x', 6->'y', 7->'z'.
 char generation_letter(int gen);
 
 /// Display name of a FON channel: generation_letter(gen), then the scheme
@@ -1796,9 +1794,6 @@ std::vector<int> expand_config_token(const Catalog& s, const std::string& token)
 /// Uniform weights vector of length n; each entry = 1.0 / n. Returns empty
 /// vector when n <= 0.
 std::vector<double> uniform_weights(int n);
-
-/// True iff some file of the catalog carries transition-RDM blocks (n_gamma_block > 0).
-bool has_diabatic_rdm(const Catalog& cat);
 
 /// Active-orbital ERI (r,s) tiles the cassette's pairs read, canonical r <= s and
 /// sorted lexicographically. Empty when the cassette reads no tile.

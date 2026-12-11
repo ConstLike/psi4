@@ -209,9 +209,6 @@ class REKS : public HF {
     /// H_env_ = H_ + sum_t V_t[D], E_env_const_ = sum_t U_t[D] - tr(D sum_t V_t[D]).
     void build_environment(const SharedMatrix& D);
 
-    /// The SA density D = sum_L C_L D_L of the live (Ca_, C_L); refuses an unnormalized ensemble.
-    SharedMatrix environment_sa_density() const;
-
     /// E_nuc + E_-D + E_env_const_: the part of a microstate energy common to all microstates.
     double microstate_energy_constant();
 
@@ -700,7 +697,7 @@ class REKS : public HF {
     mutable std::vector<std::vector<double>>      loewdin_memo_p_A_;
     mutable std::vector<std::vector<double>>      loewdin_memo_a_A_;
 
-    /// Build S^{1/2}, ao2atom, atom_to_ao. Throws on non-c1 or singular S.
+    /// Build S^{1/2}, ao2atom, atom_to_ao.
     void build_population_maps();
 
     /// Loewdin populations of the active MOs and their pair transition populations,
@@ -881,10 +878,6 @@ class REKS : public HF {
     /// of the live state.
     void evaluate_frame();
 
-    /// Validate reel_ array sizes against the catalog (base-density count,
-    /// SA microstate count); throws on mismatch. Allocates nothing.
-    void allocate_reks_matrices();
-
     /// report::print_memory_footprint over the reel, the wavefunction / HF matrices and jk_.
     void print_memory_footprint(const std::string& tag) const;
 
@@ -958,9 +951,8 @@ class REKS : public HF {
                                       int n_loaded, int h);
     void form_D() override;           ///< form_frame_densities unless the live state is staged (already evaluated)
     void form_G() override;
-    void form_V() override;           ///< RV XC of the closed-shell density Da_
     void form_F() override;
-    void form_initial_F() override;  ///< SAD iteration: H + G of the SAD density; otherwise form_F()
+    void form_initial_F() override;  ///< SAD iteration: H + G of the SAD density
     /// SCF Dnorm: ||g||_F / nmo, g the orbital gradient of E_SA (Lagrangian asymmetry); no DIIS entry.
     double compute_orbital_gradient(bool save_diis, int max_diis_vectors) override;
     void form_C(double shift = 0.0) override;
@@ -998,9 +990,6 @@ class REKS : public HF {
 
     /// Makes report_level_ the level every reks::report::reports() call reads.
     void install_report_level() const { reks::report::set_level(report_level_); }
-
-    /// Create C1 symmetry deep copy
-    std::shared_ptr<REKS> c1_deep_copy(std::shared_ptr<BasisSet> basis);
 
     std::shared_ptr<VBase> V_potential() const override { return rv_potential_; }
 

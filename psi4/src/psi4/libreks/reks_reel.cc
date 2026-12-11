@@ -88,7 +88,6 @@ void allocate_reel(Reel& reel,
     reel.base_density_e1.assign(n_base, 0.0);
 
     reel.lagrangians.clear();
-    reel.post_scf_frozen = false;
 
     reel.temp_buffer = std::make_shared<Matrix>("temp_buffer", nso, nso);
 }
