@@ -600,6 +600,9 @@ void export_wavefunction(py::module& m) {
              "Returns number of active orbitals")
         .def("get_active_mo_indices", &scf::REKS::get_active_mo_indices,
              "Returns MO indices of active orbitals (length n_active_orbitals)")
+        .def("active_units", &scf::REKS::active_units,
+             "Returns the active columns (0-based in the active window) of each unit of the SCF "
+             "pairing scheme: its geminals in template order, then its doublet")
         // SI accessors
         .def("SI_hamiltonian", &scf::REKS::SI_hamiltonian, "Returns SI Hamiltonian as Matrix (n x n)")
         .def("SI_energies", &scf::REKS::SI_energies,

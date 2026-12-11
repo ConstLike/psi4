@@ -292,8 +292,10 @@ struct Cassette {
     I64Span       config_overlap_rows(int K) const;
     /// Catalog record for L < n_catalog_microstates, runtime extra determinant beyond.
     const Microstate&       microstate(int L) const;
-    /// Lagrangian pairs (orb_from, orb_to) of the units of the SCF scheme (scf_scheme): the
-    /// geminal templates, then the doublet as one unit.
+    /// Active-orbital indices of each unit of the SCF scheme (scf_scheme): its geminal
+    /// templates in template order, then its doublet.
+    std::vector<IntSpan> scf_units() const;
+    /// Lagrangian pairs (orb_from, orb_to) of the units of scf_units().
     std::vector<LagrangianPair> lagrangian_pairs() const;
     /// Geminal templates: one table shared across all FON generations (geometry
     /// is generation-independent). Length n_geminals().

@@ -2031,7 +2031,7 @@ def scf_helper(name, post_scf=True, **kwargs):
 
     elif (core.get_option('SCF', 'GUESS') == 'READ') and not os.path.isfile(read_filename):
         if isinstance(scf_wfn, core.REKS):
-            raise reks_proc.missing_restart_error(name, read_filename)
+            raise reks_proc.missing_restart_error(name, read_filename, scf_wfn)
         core.print_out(f"\n !!!  Unable to find file {read_filename}, defaulting to SAD guess. !!!\n\n")
         core.set_local_option('SCF', 'GUESS', 'SAD')
         sad_basis_list = core.BasisSet.build(scf_wfn.molecule(), "ORBITAL",

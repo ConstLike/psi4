@@ -507,8 +507,23 @@ def _transport_env_state(scf_wfn, old_wfn, Ca_guess, swaps):
             f"{'first polarizer' if first else 'reference of the selection only'}); SI vector dropped\n")
 
 
-def missing_restart_error(name, read_filename):
+def _mo_label(i: int, homo: int) -> str:
+    """GUESS_ACTIVE_WINDOW label of MO i: HOMO-k, HOMO, LUMO or LUMO+k, HOMO = MO homo."""
+    if i <= homo:
+        return f"HOMO-{homo - i}" if i < homo else "HOMO"
+    return f"LUMO+{i - homo - 1}" if i > homo + 1 else "LUMO"
+
+
+def missing_restart_error(name, read_filename, scf_wfn):
     """Build the ValidationError for a REKS GUESS READ without a saved wavefunction."""
+    # Active columns a, b, c, ... at MOs act[0..M-1]; units from the catalog (REKS.active_units).
+    # Window: the MOs of columns a .. M-2, then the MO past the last column; HOMO = MO nalpha - 1.
+    act = list(scf_wfn.get_active_mo_indices())
+    homo = scf_wfn.nalpha() - 1
+    columns = "abcdefghijklmnopqrstuvwxyz"[:len(act)]
+    units = ", ".join("(" + ", ".join(columns[c] for c in u) + ")" for u in scf_wfn.active_units())
+    units = f"; the GVB units are {units}" if units else ""
+    window = [_mo_label(i, homo) for i in act[:-1]] + [_mo_label(act[-1] + 1, homo)]
     return ValidationError(
         f"REKS GUESS=READ: no saved orbitals to read.\n"
         f"  looked for: {read_filename}\n"
@@ -526,7 +541,7 @@ def missing_restart_error(name, read_filename):
         "    wfn.to_file('orbitals.npy')\n"
         f"    psi4.energy('{name}', restart_file='orbitals.npy')\n"
         "\n"
-        "# C. Psithon input deck\n"
+        "# C. PSIthon input deck\n"
         "    set guess sad\n"
         f"    energy('{name}')\n"
         "    set guess read\n"
@@ -535,8 +550,12 @@ def missing_restart_error(name, read_filename):
         "# D. optimization from the file saved in B\n"
         f"    psi4.optimize('{name}', restart_file='orbitals.npy')\n"
         "\n"
-        "# Tip. Choose the guess MOs that fill the active space, in column order\n"
-        "    psi4.set_options({'guess_active_window': ['HOMO', 'LUMO+1']})")
+        "# Tip. GUESS_ACTIVE_WINDOW lists the guess MOs that fill the active orbitals\n"
+        f"  {', '.join(columns)} in column order{units}.\n"
+        "  Fill each unit with the bonding and antibonding orbitals of one bond, a\n"
+        "  one-orbital unit with the radical orbital (check the guess orbitals, e.g.\n"
+        "  in a molden file):\n"
+        f"    psi4.set_options({{'guess_active_window': {window}}})")
 
 
 def stage_restart_npy(molecule, restart_file, caller, announce=True):

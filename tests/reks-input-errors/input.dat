@@ -270,6 +270,13 @@ CASES = [
     ("probe_zero_weight_extra", dict({'reks': [2, 2], 'sa_reks_configs': [0, 1], 'sa_reks_extra': [[1, 0, 1, 0]],
                                       'sa_reks_weights': [0.5, 0.5, 0.0]}, **LATE), LATE_MSG, H2, 1),
     ("probe_store_cap_66", dict({'reks': [6, 6], 'basis': 'sto-3g'}, **LATE), LATE_MSG, H6, 1),
+    # GUESS READ with no saved orbitals: the tip names the run's active columns and catalog units
+    ("read_missing_tip_44", {'reks': [4, 4], 'guess': 'read'},
+     ["no saved orbitals", "a, b, c, d in column order; the GVB units are (a, d), (b, c).",
+      "'guess_active_window': ['HOMO-1', 'HOMO', 'LUMO', 'LUMO+2']"], H4, 1),
+    ("read_missing_tip_65_h32", {'reks': [6, 5], 'reks_geminal_widths': ['h3', 2], 'guess': 'read'},
+     ["no saved orbitals", "a, b, c, d, e in column order; the GVB units are (b, c, e), (a, d).",
+      "'guess_active_window': ['HOMO-2', 'HOMO-1', 'HOMO', 'LUMO', 'LUMO+2']"], H6, 1),
 ]
 
 GUESS = "reks_input_errors_rhf.npy"

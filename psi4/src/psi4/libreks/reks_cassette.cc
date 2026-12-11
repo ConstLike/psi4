@@ -860,16 +860,20 @@ const Microstate& Cassette::microstate(int L) const {
                          : extra_microstates[L - n_catalog];
 }
 
-std::vector<LagrangianPair> Cassette::lagrangian_pairs() const {
-    // o_i = orbitals of the i-th unit: the geminal templates of the SCF scheme (scf_scheme), then
-    // its doublet. Pairs, each as (min, max):
-    //   intra: (o_i[a], o_i[b]), a < b, for every i
-    //   cross: for each i < j, (o_i[a], o_j[b]) with a != b first, then a == b
+std::vector<IntSpan> Cassette::scf_units() const {
     std::vector<IntSpan> units;
     for (int g = 0; g < n_geminals(); ++g)
         if (geminal_templates()[g].scheme == scf_scheme_) units.push_back(geminal_orbital_span(g));
     const IntSpan dbl = doublet_orbitals(scf_scheme_);
     if (!dbl.empty()) units.push_back(dbl);
+    return units;
+}
+
+std::vector<LagrangianPair> Cassette::lagrangian_pairs() const {
+    // o_i = orbitals of the i-th unit of scf_units(). Pairs, each as (min, max):
+    //   intra: (o_i[a], o_i[b]), a < b, for every i
+    //   cross: for each i < j, (o_i[a], o_j[b]) with a != b first, then a == b
+    const std::vector<IntSpan> units = scf_units();
     std::vector<LagrangianPair> pairs;
     auto add = [&](int x, int y) { pairs.push_back({std::min(x, y), std::max(x, y)}); };
     for (const IntSpan& u : units)

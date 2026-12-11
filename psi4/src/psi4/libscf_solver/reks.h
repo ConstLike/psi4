@@ -1152,6 +1152,14 @@ class REKS : public HF {
         return active_mo_indices_;
     }
 
+    /// Active columns (0-based in the active window) of each unit of the SCF pairing scheme:
+    /// its geminals in template order, then its doublet (Cassette::scf_units).
+    [[nodiscard]] std::vector<std::vector<int>> active_units() const {
+        std::vector<std::vector<int>> units;
+        for (const auto& u : sa_cassette_.scf_units()) units.emplace_back(u.begin(), u.end());
+        return units;
+    }
+
     /// Active accelerators of this SCF iteration, in {"CFM-GVB-DIIS","ORB-GVB-DIIS","TRAH","PLAIN"};
     /// empty at iter<=0.
     [[nodiscard]] std::vector<std::string> iteration_labels() const override;
