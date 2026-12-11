@@ -1941,10 +1941,12 @@ void set_qualified_scalar(Wavefunction& wfn, const std::string& stem, const std:
     if (alias) wfn.set_scalar_variable(stem, v);
 }
 
-std::string ssr_root(int I, const std::string& x) { return "SSR ROOT " + std::to_string(I) + x; }
+std::string ssr_root(int I, const std::string& x, const std::string& what) {
+    return "SSR ROOT " + std::to_string(I) + x + " " + what;
+}
 
-std::string ssr_pair(int I, int J, const std::string& x) {
-    return ssr_root(I, x) + " -> ROOT " + std::to_string(J) + x;
+std::string ssr_pair(int I, int J, const std::string& x, const std::string& what) {
+    return "SSR ROOT " + std::to_string(I) + x + " -> ROOT " + std::to_string(J) + x + " " + what;
 }
 
 std::vector<int> mo_energy_rank(const SharedVector& epsilon, int nmo) {

@@ -101,11 +101,11 @@ void set_qualified_array(Wavefunction& wfn, const std::string& stem, const std::
 /// set_qualified_scalar with name(x) = stem + x.
 void set_qualified_scalar(Wavefunction& wfn, const std::string& stem, const std::string& q, bool alias, double v);
 
-/// "SSR ROOT I<x>" with x a cassette qualifier or "".
-std::string ssr_root(int I, const std::string& x);
+/// "SSR ROOT I<x> <what>" with x a cassette qualifier or "".
+std::string ssr_root(int I, const std::string& x, const std::string& what);
 
-/// "SSR ROOT I<x> -> ROOT J<x>" with x a cassette qualifier or "".
-std::string ssr_pair(int I, int J, const std::string& x);
+/// "SSR ROOT I<x> -> ROOT J<x> <what>" with x a cassette qualifier or "".
+std::string ssr_pair(int I, int J, const std::string& x, const std::string& what);
 
 /// rank[mo] = position of mo when all nmo MOs of irrep 0 are sorted by (epsilon, mo) ascending.
 std::vector<int> mo_energy_rank(const SharedVector& epsilon, int nmo);

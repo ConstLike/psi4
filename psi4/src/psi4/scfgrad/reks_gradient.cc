@@ -475,7 +475,7 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
         bool alias = false;
     };
     const auto pair_name = [](int k, int I, int J, const std::string& what) {
-        return VariableName{[=](const std::string& x) { return reks::report::ssr_pair(I, J, x) + " " + what; },
+        return VariableName{[=](const std::string& x) { return reks::report::ssr_pair(I, J, x, what); },
                             reks::report::psivar_qualifier(reks::report::PsivarBlock::Cassette, k), k == 0};
     };
     const auto sa_name = [](const std::string& what) {
@@ -485,7 +485,7 @@ SharedMatrix reks_gradient(std::shared_ptr<scf::REKS> wfn, Options& options) {
         switch (d.kind) {
             case SweepKind::State:
                 return VariableName{
-                    [root = d.root, what](const std::string& x) { return reks::report::ssr_root(root, x) + " " + what; },
+                    [root = d.root, what](const std::string& x) { return reks::report::ssr_root(root, x, what); },
                     reks::report::psivar_qualifier(reks::report::PsivarBlock::Cassette, d.cassette), d.cassette == 0};
             case SweepKind::Nac:
                 return pair_name(d.cassette, d.I, d.J, what);

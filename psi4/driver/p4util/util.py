@@ -51,7 +51,7 @@ from .exceptions import ValidationError
 from .optproc import OptionsStateCM
 from .prop_util import *
 from .python_helpers import (_reks_ssr_array, _reks_ssr_cassettes, _reks_ssr_core_active, _reks_state_label,
-                             _ssr_cassette_name, _ssr_pair_name, _ssr_root_name)
+                             _ssr_cassette_name, _ssr_pair_name, _ssr_root_name, _ssr_roots)
 
 
 def oeprop(wfn: core.Wavefunction, *args: List[str], **kwargs):
@@ -249,12 +249,10 @@ def _cubeprop_ssr(wfn: core.Wavefunction, cp: core.CubeProperties, tasks: List[s
                                     list(range(len(labels))), labels, f"SSR_NDO_{lab(I)}-{lab(J)}_cassette{e}")
 
     if "SSR_DENSITIES" in tasks:
-        for e in wfn.si_list():
-            for k in range(wfn.si("SSR TOTAL ENERGIES", e).np.size):
-                key = _ssr_root_name(e, k, "RELAXED DENSITY")
-                if wfn.has_array_variable(key):
-                    density(wfn.array_variable(key).np,
-                            f"SSR_D_{_reks_state_label(wfn, e, k)}_relaxed_cassette{e}")
+        for e, k in _ssr_roots(wfn):
+            key = _ssr_root_name(e, k, "RELAXED DENSITY")
+            if wfn.has_array_variable(key):
+                density(wfn.array_variable(key).np, f"SSR_D_{_reks_state_label(wfn, e, k)}_relaxed_cassette{e}")
 
 
 def set_memory(inputval: Union[str, int, float], execute: bool = True, quiet: bool = False) -> int:

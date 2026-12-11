@@ -137,7 +137,7 @@ void set_per_root(Wavefunction& wfn, const std::string& q, bool alias, const cha
                   int n_states, int nrow, int ncol) {
     const size_t stride = static_cast<size_t>(nrow) * ncol;
     for (int k = 0; k < n_states; ++k) {
-        auto name = [&](const std::string& x) { return ssr_root(k, x) + " " + prop; };
+        auto name = [&](const std::string& x) { return ssr_root(k, x, prop); };
         report::set_qualified_array(wfn, name, q, alias, flat_matrix(name(q), v + k * stride, nrow, ncol));
     }
 }
@@ -962,11 +962,11 @@ void register_si_wfn_variables(Wavefunction& wfn, const PropertyContext& ctx, in
                                 flat_matrix("SSR TOTAL ENERGIES" + q, sir.energies.data(), 1, sir.n_physical));
     for (int I = 0; I < n_rep; ++I) {
         report::set_qualified_scalar(
-            wfn, [&](const std::string& x) { return ssr_root(I, x) + " TOTAL ENERGY"; }, q, primary_alias,
+            wfn, [&](const std::string& x) { return ssr_root(I, x, "TOTAL ENERGY"); }, q, primary_alias,
             sir.energies[I]);
         if (I > 0)
             report::set_qualified_scalar(
-                wfn, [&](const std::string& x) { return ssr_pair(0, I, x) + " EXCITATION ENERGY"; }, q,
+                wfn, [&](const std::string& x) { return ssr_pair(0, I, x, "EXCITATION ENERGY"); }, q,
                 primary_alias, sir.energies[I] - sir.energies[0]);
     }
 
@@ -1039,7 +1039,7 @@ void register_si_wfn_variables(Wavefunction& wfn, const PropertyContext& ctx, in
     auto pair_vectors = [&](const std::string& stem, const char* prop, const double* v, int ncol) {
         collection(stem, gathered_rows(stem + q, v, ncol, pair_rows));
         for (int J = 1; J < n_rep; ++J) {
-            auto name = [&](const std::string& x) { return ssr_pair(0, J, x) + " " + prop; };
+            auto name = [&](const std::string& x) { return ssr_pair(0, J, x, prop); };
             const size_t row = static_cast<size_t>(reks::si_pair_index(0, J, n_prop));
             report::set_qualified_array(wfn, name, q, primary_alias, flat_matrix(name(q), v + row * ncol, 1, ncol));
         }
@@ -1058,7 +1058,7 @@ void register_si_wfn_variables(Wavefunction& wfn, const PropertyContext& ctx, in
         collection(stem, M);
         for (int J = 1; J < n_rep; ++J)
             report::set_qualified_scalar(
-                wfn, [&](const std::string& x) { return ssr_pair(0, J, x) + " " + prop; }, q, primary_alias,
+                wfn, [&](const std::string& x) { return ssr_pair(0, J, x, prop); }, q, primary_alias,
                 v[reks::si_pair_index(0, J, n_prop)]);
     };
 
@@ -1386,8 +1386,8 @@ void register_nto_wfn_variables(Wavefunction& wfn, int K, const StateNTO& nto, i
     for (int I = 0; I < m; ++I) {
         for (int J = I + 1; J < m; ++J) {
             const size_t t = static_cast<size_t>(reks::si_pair_index(I, J, nto.n_rep));
-            to_ao(ssr_pair(I, J, q) + " NTO HOLES", &nto.holes[t * N2]);
-            to_ao(ssr_pair(I, J, q) + " NTO PARTICLES", &nto.particles[t * N2]);
+            to_ao(ssr_pair(I, J, q, "NTO HOLES"), &nto.holes[t * N2]);
+            to_ao(ssr_pair(I, J, q, "NTO PARTICLES"), &nto.particles[t * N2]);
         }
     }
 }
@@ -1486,9 +1486,9 @@ void register_natural_wfn_variables(Wavefunction& wfn, int K, const StateNatural
     // Per state, qualified only: U^(k) (active basis, row-major N x N) and C_act U^(k) (AO).
     for (int k = 0; k < n_rep; ++k) {
         const double* U_k = &nos.orbitals[k * N2];
-        const std::string active = ssr_root(k, q) + " ACTIVE NATURAL ORBITALS";
+        const std::string active = ssr_root(k, q, "ACTIVE NATURAL ORBITALS");
         wfn.set_array_variable(active, flat_matrix(active, U_k, N, N));
-        const std::string ao = ssr_root(k, q) + " NATURAL ORBITALS";
+        const std::string ao = ssr_root(k, q, "NATURAL ORBITALS");
         wfn.set_array_variable(ao, ao_columns(ao, C_act, U_k, N));
     }
 }
@@ -1505,7 +1505,7 @@ void register_density_wfn_variables(Wavefunction& wfn, int K, const std::vector<
     // Spin density Q^(k) of a 2S > 0 state at M_S = S = block (k, k), row-major N x N.
     if (!q_adiab.empty())
         for (int k = 0; k < n_rep; ++k) {
-            auto name = [&](const std::string& x) { return ssr_root(k, x) + " ACTIVE SPIN 1-RDM"; };
+            auto name = [&](const std::string& x) { return ssr_root(k, x, "ACTIVE SPIN 1-RDM"); };
             report::set_qualified_array(wfn, name, q, primary_alias,
                                         flat_matrix(name(q), &q_adiab[(static_cast<size_t>(k) * n_prop + k) * N2],
                                                     N, N));
@@ -1821,7 +1821,7 @@ void register_exciton_wfn_variables(Wavefunction& wfn, int K,
     // AO natural difference orbitals C_act V of every pair, columns by ascending eigenvalue.
     for (int I = 0, t = 0; I < m; ++I) {
         for (int J = I + 1; J < m; ++J, ++t) {
-            const std::string name = ssr_pair(I, J, q) + " NDO";
+            const std::string name = ssr_pair(I, J, q, "NDO");
             wfn.set_array_variable(name, ao_columns(name, C_act, exc[pairs[t]].delta_eigenvectors.data(), N));
         }
     }

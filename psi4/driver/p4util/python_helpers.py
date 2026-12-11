@@ -497,6 +497,12 @@ def _ssr_pair_name(e: int, I: int, J: int, prop: str) -> str:
     return f"SSR ROOT {I}{q} -> ROOT {J}{q} {prop}"
 
 
+def _ssr_roots(wfn: core.Wavefunction) -> List[Tuple[int, int]]:
+    """(cassette e, root k) of every SI root of every SI cassette of *wfn*, ascending in e, then k;
+    the roots of cassette e are those of "SSR TOTAL ENERGIES (IN CASSETTE e)"."""
+    return [(e, k) for e in wfn.si_list() for k in range(wfn.si("SSR TOTAL ENERGIES", e).np.size)]
+
+
 core.Wavefunction.si_list = _wfn_si_list
 core.Wavefunction.si = _wfn_si
 

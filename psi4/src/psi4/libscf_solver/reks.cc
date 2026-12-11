@@ -5243,12 +5243,10 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
             // Variable "SSR ROOT n<x> <what>", x = q (cassette qualifier); cassette 0 also x = "".
             const std::string q =
                 reks::report::psivar_qualifier(reks::report::PsivarBlock::Cassette, tg.cassette);
-            auto root_var = [&](const std::string& what, const std::string& x) {
-                return ssr_root(tg.root, x) + " " + what;
-            };
             auto put_root = [&](const std::string& what, SharedMatrix M) {
                 reks::report::set_qualified_array(
-                    *this, [&](const std::string& x) { return root_var(what, x); }, q, tg.cassette == 0, M);
+                    *this, [&](const std::string& x) { return ssr_root(tg.root, x, what); }, q, tg.cassette == 0,
+                    M);
             };
             PropertyState ps{tg.cassette, tg.root, dens.P_relax, dens.W_ew, {}, {}, {}, {}};
             auto mu = std::make_shared<Matrix>("SI Relaxed Dipole", 1, 3);
@@ -5257,7 +5255,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
                 mu->set(0, 0, k, ps.mu[k]);
             }
             put_root("RELAXED DIPOLE", mu);
-            set_array_variable(root_var("RELAXED DENSITY", q), d.P_ao);
+            set_array_variable(ssr_root(tg.root, q, "RELAXED DENSITY"), d.P_ao);
             const int n_atom = molecule_->natom();
             auto quad = std::make_shared<Matrix>("SI Relaxed Quadrupoles", 1, 6);
             for (int c = 0; c < 6; ++c) {
@@ -5271,7 +5269,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
             ps.bonds = reks::pop::bond_indices(views, ao2atom_, n_atom);
             auto publish = [&](const std::string& what, const std::vector<double>& v, int nrow,
                                int ncol) {
-                put_root(what, flat_matrix(root_var(what, q), v.data(), nrow, ncol));
+                put_root(what, flat_matrix(ssr_root(tg.root, q, what), v.data(), nrow, ncol));
             };
             put_root("RELAXED QUADRUPOLES", quad);
             publish("RELAXED MULLIKEN CHARGES", ps.charges.mulliken, 1, n_atom);
@@ -5385,7 +5383,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
             section.push_back(publish_ekt(
                 ps.W_mo, ps.P_mo, cassette.sector(),
                 reks::report::state_label(cassette_spin2(cassette), ps.root, ps.cassette),
-                [&](const std::string& what, const std::string& x) { return ssr_root(ps.root, x) + " " + what; },
+                [&](const std::string& what, const std::string& x) { return ssr_root(ps.root, x, what); },
                 reks::report::psivar_qualifier(reks::report::PsivarBlock::Cassette, ps.cassette),
                 ps.cassette == 0));
             section.back().mo_occ = state_mo_occupations(ps.cassette, ps.root, ps.P_mo->rowdim(0), rho_diab);

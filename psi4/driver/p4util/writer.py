@@ -45,7 +45,7 @@ from psi4 import core
 from ..constants import constants
 from .exceptions import ValidationError
 from .python_helpers import (_reks_ssr_cassettes, _reks_ssr_core_active, _reks_state_label, _ssr_cassette_name,
-                             _ssr_pair_name, _ssr_root_name)
+                             _ssr_pair_name, _ssr_root_name, _ssr_roots)
 
 
 def molden_file_prefix(molecule_name: str) -> str:
@@ -495,7 +495,7 @@ def _write_dyson_molden(self: core.Wavefunction, prefix: Optional[str] = None) -
     if prefix is None:
         prefix = molden_file_prefix(self.molecule().name())
     states = [(f"{_reks_state_label(self, e, r)}_cassette{e}", lambda prop, e=e, r=r: _ssr_root_name(e, r, prop))
-              for e in self.si_list() for r in range(self.si("SSR TOTAL ENERGIES", e).np.size)]
+              for e, r in _ssr_roots(self)]
     for key in self.array_variables():
         m = re.fullmatch(r"SA-REKS DYSON ORBITALS( \(IN SPIN SECTOR (\d+)\))", key)
         if m:
