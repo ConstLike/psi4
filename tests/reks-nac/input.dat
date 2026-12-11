@@ -99,7 +99,7 @@ psi4.set_options(
 g, wfn = psi4.gradient("bhhlyp", dertype=1, return_wfn=True)
 
 d = np.asarray(wfn.array_variable("SSR NAC 0 1 CASSETTE 0"))
-p01 = np.asarray(wfn.array_variable("SSR VELOCITY TRANSITION DIPOLES K=0"))[0]
+p01 = np.asarray(wfn.array_variable("SSR ELECTRIC TRANSITION DIPOLE MOMENTS (VEL) (IN CASSETTE 0)"))[0]
 sum_d = d.sum(axis=0)
 
 compare_values(0.16359,float(np.linalg.norm(p01)), 4, "|p_01| S0 -> S1")  #TEST
@@ -214,7 +214,7 @@ for nac in ([0, 1], [1, 0]):
     _, w = psi4.gradient("hf", molecule=h2o, dertype=1, return_wfn=True)
     tag = f"{nac[0]} {nac[1]} CASSETTE 0"
     pair[nac[0]] = [np.asarray(w.array_variable(f"SSR {k} {tag}")).ravel() for k in ("NAC", "CI TOPOGRAPHY", "CI G", "CI H")]
-    p_run[nac[0]] = np.asarray(w.array_variable("SSR VELOCITY TRANSITION DIPOLES"))[0]
+    p_run[nac[0]] = np.asarray(w.array_variable("SSR ELECTRIC TRANSITION DIPOLE MOMENTS (VEL)"))[0]
 s = np.sign(p_run[0] @ p_run[1])
 compare_arrays(-s * pair[0][0], pair[1][0], 9, "reversed pair: d_10 = -s d_01")  #TEST
 compare_arrays(pair[0][1], pair[1][1], 9, "reversed pair: same CI topography")  #TEST

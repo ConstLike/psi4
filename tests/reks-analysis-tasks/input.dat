@@ -37,9 +37,16 @@ def arr(wfn, name):
     return np.asarray(wfn.array_variable(name))
 
 
+IN0 = " (IN CASSETTE 0)"
+
+
 def ssr_arrays(wfn):
-    return {k: arr(wfn, k) for k in wfn.array_variables()
-            if k.startswith("SSR") and (k.endswith("K=0") or k.endswith("(IN CASSETTE 0)"))}
+    return {k: arr(wfn, k) for k in wfn.array_variables() if k.startswith("SSR") and IN0 in k}
+
+
+def per_root(arrays, prop, n):
+    # Rows k = "SSR ROOT k (IN CASSETTE 0) <prop>" (flattened), k < n.
+    return np.array([arrays[f"SSR ROOT {k}{IN0} {prop}"].ravel() for k in range(n)])
 
 
 def max_dev(ref, val, keys):
@@ -56,26 +63,26 @@ compare_values(ref_ssr, A["SSR TOTAL ENERGIES (IN CASSETTE 0)"].ravel(), 7, "SSR
 # sum q = +1, sum q_trans = 0, Mayer/Wiberg symmetric, sum n_occ = 2, sum NTO weights = 1.
 n_rep = 3
 for kind in ("MULLIKEN", "LOWDIN"):  #TEST
-    compare_values(np.ones(n_rep), A[f"SSR {kind} CHARGES K=0"].sum(axis=1), TOL, f"{kind} charges sum to +1")  #TEST
-    compare_values(np.zeros(n_rep), A[f"SSR TRANSITION {kind} CHARGES K=0"].sum(axis=1), TOL,  #TEST
+    compare_values(np.ones(n_rep), per_root(A, f"{kind} CHARGES", n_rep).sum(axis=1), TOL, f"{kind} charges sum to +1")  #TEST
+    compare_values(np.zeros(n_rep), A[f"SSR TRANSITION {kind} CHARGES{IN0}"].sum(axis=1), TOL,  #TEST
                    f"{kind} transition charges sum to 0")                                #TEST
 for name in ("MAYER INDICES", "WIBERG LOWDIN INDICES"):
-    B = A[f"SSR {name} K=0"].reshape(n_rep, 2, 2)
+    B = per_root(A, name, n_rep).reshape(n_rep, 2, 2)
     compare_values(0.0, float(np.abs(B - B.transpose(0, 2, 1)).max()), TOL, f"{name.lower()} symmetric")  #TEST
-compare_values(2.0 * np.ones(n_rep), A["SSR NATURAL OCCUPATIONS K=0"].sum(axis=1), TOL,  #TEST
+compare_values(2.0 * np.ones(n_rep), per_root(A, "NATURAL OCCUPATIONS", n_rep).sum(axis=1), TOL,  #TEST
                "natural occupations sum to 2")                                           #TEST
-compare_values(np.ones(n_rep), A["SSR NTO WEIGHTS K=0"].sum(axis=1), TOL, "NTO weights sum to 1")  #TEST
+compare_values(np.ones(n_rep), A["SSR NTO WEIGHTS (IN CASSETTE 0)"].sum(axis=1), TOL, "NTO weights sum to 1")  #TEST
 
 # FCD: V_mn = (E_n - E_m) D_mn / sqrt((D_mm - D_nn)^2 + 4 D_mn^2), D = q(He) - q(H)
 # (state charges on the diagonal, transition charges off it).
 E = A["SSR TOTAL ENERGIES (IN CASSETTE 0)"].ravel()
 pairs = [(I, J) for I in range(n_rep) for J in range(I + 1, n_rep)]
 for kind in ("LOWDIN", "MULLIKEN"):
-    qs, qt = A[f"SSR {kind} CHARGES K=0"], A[f"SSR TRANSITION {kind} CHARGES K=0"]
+    qs, qt = per_root(A, f"{kind} CHARGES", n_rep), A[f"SSR TRANSITION {kind} CHARGES{IN0}"]
     D = np.diag(qs[:, 0] - qs[:, 1])
     for t, (I, J) in enumerate(pairs):
         D[I, J] = D[J, I] = qt[t, 0] - qt[t, 1]
-    V = A[f"SSR FCD {kind} COUPLINGS 1 2 K=0"]
+    V = A[f"SSR FCD {kind} COUPLINGS (FRAGMENTS 1 2){IN0}"]
     dev = max(abs(V[I, J] - (E[J] - E[I]) * D[I, J] / np.sqrt((D[I, I] - D[J, J])**2 + 4 * D[I, J]**2))
               for I, J in pairs)
     compare_values(0.0, dev, TOL, f"FCD {kind} couplings vs two-state formula")          #TEST
@@ -84,39 +91,44 @@ for kind in ("LOWDIN", "MULLIKEN"):
 # blocks; energy and values equal to the default run.
 w_std = reks({"si_reks_analysis": []})
 std = set(ssr_arrays(w_std))
+root_names = lambda prop: [f"SSR ROOT {k}{IN0} {prop}" for k in range(n_rep)]
+from_root0 = lambda prop: [f"SSR ROOT 0{IN0} -> ROOT {J}{IN0} {prop}" for J in range(1, n_rep)]
+every_pair = lambda prop: [f"SSR ROOT {I}{IN0} -> ROOT {J}{IN0} {prop}" for I, J in pairs]
+collections = lambda *stems: [f"SSR {s}{IN0}" for s in stems]
 blocks = {
-    "DIPOLE": ["SSR PERMANENT DIPOLES", "SSR DIFFERENCE DIPOLES"],
-    "QUADRUPOLE": ["SSR QUADRUPOLES", "SSR TRACELESS QUADRUPOLES"],
+    "DIPOLE": root_names("DIPOLE"),
+    "QUADRUPOLE": collections("QUADRUPOLES", "TRACELESS QUADRUPOLES"),
     "TRANSITION_DIPOLE": [],
-    "TRANSITION_QUADRUPOLE": ["SSR TRANSITION QUADRUPOLES"],
-    "E_TDM_VEL": ["SSR VELOCITY TRANSITION DIPOLES", "SSR OSCILLATOR STRENGTHS VELOCITY"],
-    "M_TDM": ["SSR MAGNETIC TRANSITION DIPOLES", "SSR ROTATORY STRENGTHS"],
-    "MULLIKEN_CHARGES": ["SSR MULLIKEN CHARGES"],
-    "LOWDIN_CHARGES": ["SSR LOWDIN CHARGES"],
+    "TRANSITION_QUADRUPOLE": collections("TRANSITION QUADRUPOLES"),
+    "E_TDM_VEL": collections("ELECTRIC TRANSITION DIPOLE MOMENTS (VEL)", "OSCILLATOR STRENGTHS (VEL)")
+                 + from_root0("ELECTRIC TRANSITION DIPOLE MOMENT (VEL)"),
+    "M_TDM": collections("MAGNETIC TRANSITION DIPOLE MOMENTS", "ROTATORY STRENGTHS (LEN)", "ROTATORY STRENGTHS (VEL)")
+             + from_root0("MAGNETIC TRANSITION DIPOLE MOMENT"),
+    "MULLIKEN_CHARGES": root_names("MULLIKEN CHARGES"),
+    "LOWDIN_CHARGES": root_names("LOWDIN CHARGES"),
     "MULLIKEN_SPINS": [],
     "LOWDIN_SPINS": [],
-    "TRANSITION_CHARGES": ["SSR TRANSITION MULLIKEN CHARGES", "SSR TRANSITION LOWDIN CHARGES"],
-    "MAYER_INDICES": ["SSR MAYER INDICES"],
-    "WIBERG_LOWDIN_INDICES": ["SSR WIBERG LOWDIN INDICES"],
+    "TRANSITION_CHARGES": collections("TRANSITION MULLIKEN CHARGES", "TRANSITION LOWDIN CHARGES")
+                          + from_root0("TRANSITION MULLIKEN CHARGES") + from_root0("TRANSITION LOWDIN CHARGES"),
+    "MAYER_INDICES": root_names("MAYER INDICES"),
+    "WIBERG_LOWDIN_INDICES": root_names("WIBERG LOWDIN INDICES"),
     "NO_OCCUPATIONS": [],
-    "DENSITIES": [f"SSR 1-RDM ACTIVE STATE={k}" for k in range(n_rep)] + ["SSR 1-RDM ADIABATIC"],
-    "RADICAL": ["SSR RADICAL INDICES", "SSR UNPAIRED ATOMIC POPULATIONS"],
-    "NTO": ["SSR NTO WEIGHTS"] + [f"SSR NTO {h} AO ROOT {I} -> ROOT {J}" for h in ("HOLES", "PARTICLES")
-                                  for I, J in pairs],
-    "EXCITON": ["SSR EXCITON DESCRIPTORS", "SSR DIFFERENCE DENSITY EIGENVALUES", "SSR CT OMEGA ATOMS",
-                "SSR EXCITON HOLE POPULATIONS", "SSR EXCITON PARTICLE POPULATIONS",
-                "SSR CT FRAGMENT DESCRIPTORS", "SSR CT FRAGMENT HOLE POPULATIONS",
-                "SSR CT FRAGMENT PARTICLE POPULATIONS"] + [f"SSR NDO AO ROOT {I} -> ROOT {J}" for I, J in pairs],
-    "FRAGMENT_COUPLINGS": [f"SSR {c} COUPLINGS 1 2" for c in ("FCD LOWDIN", "FCD MULLIKEN", "FED")],
+    "DENSITIES": collections("ACTIVE 1-RDMS"),
+    "RADICAL": root_names("RADICAL INDICES") + root_names("UNPAIRED ATOMIC POPULATIONS"),
+    "NTO": collections("NTO WEIGHTS") + every_pair("NTO HOLES") + every_pair("NTO PARTICLES"),
+    "EXCITON": collections("EXCITON DESCRIPTORS", "DIFFERENCE DENSITY EIGENVALUES", "CT OMEGA ATOMS",
+                           "EXCITON HOLE POPULATIONS", "EXCITON PARTICLE POPULATIONS", "CT FRAGMENT DESCRIPTORS",
+                           "CT FRAGMENT HOLE POPULATIONS", "CT FRAGMENT PARTICLE POPULATIONS") + every_pair("NDO"),
+    "FRAGMENT_COUPLINGS": collections(*(f"{c} COUPLINGS (FRAGMENTS 1 2)" for c in ("FCD LOWDIN", "FCD MULLIKEN", "FED"))),
 }
 blocks["MULTIPOLE(1)"] = blocks["DIPOLE"]
 blocks["MULTIPOLE(2)"] = blocks["DIPOLE"] + blocks["QUADRUPOLE"] + blocks["TRANSITION_QUADRUPOLE"]
-blocks["MULTIPOLE(3)"] = blocks["MULTIPOLE(2)"] + ["SSR MULTIPOLES L=3", "SSR TRANSITION MULTIPOLES L=3"]
+blocks["MULTIPOLE(3)"] = blocks["MULTIPOLE(2)"] + collections("OCTUPOLES", "TRANSITION OCTUPOLES")
 blocks["ALL"] = sorted(set(sum((v for k, v in blocks.items() if not k.startswith("MULTIPOLE(3")), [])))
 for task, names in blocks.items():
     w = reks({"si_reks_analysis": [task.lower() if task == "ALL" else task]})
     got = ssr_arrays(w)
-    want = std | {f"{n} K=0" for n in names}
+    want = std | set(names)
     compare_integers(1, int(set(got) == want), f"SI_REKS_ANALYSIS [{task}]: stored blocks")       #TEST
     compare_values(E_sa, w.energy(), TOL, f"SI_REKS_ANALYSIS [{task}]: same energy")              #TEST
     shared = sorted(set(got) & set(A))
@@ -132,8 +144,7 @@ off = {"DIPOLE", "QUADRUPOLE", "TRANSITION_QUADRUPOLE", "MULLIKEN_CHARGES", "LOW
        "ALL"}
 w_def = reks()
 got = ssr_arrays(w_def)
-want = std | {f"{n} K=0" for task, names in blocks.items()
-              if task not in off and not task.startswith("MULTIPOLE") for n in names}
+want = std | {n for task, names in blocks.items() if task not in off and not task.startswith("MULTIPOLE") for n in names}
 compare_integers(1, int(set(got) == want), "default SI_REKS_ANALYSIS: stored blocks")         #TEST
 compare_values(0.0, max_dev(A, got, sorted(got)), TOL, "default SI_REKS_ANALYSIS: same values")  #TEST
 
@@ -151,16 +162,16 @@ xyz = np.array([[mol.x(i), mol.y(i), mol.z(i)] for i in range(mol.natom())])
 Z = np.array([mol.Z(i) for i in range(mol.natom())])
 nuc1 = Z @ xyz
 nuc3 = np.array([np.sum(Z * xyz[:, 0]**a * xyz[:, 1]**b * xyz[:, 2]**c) for a, b, c in comp])
-rho_ad = A["SSR 1-RDM ADIABATIC K=0"]
+rho_ad = A["SSR ACTIVE 1-RDMS (IN CASSETTE 0)"]
 dev1 = dev3 = devt = 0.0
 for I in range(n_rep):
-    D = 2.0 * C_core @ C_core.T + C_act @ A[f"SSR 1-RDM ACTIVE STATE={I} K=0"] @ C_act.T
-    dev1 = max(dev1, np.abs(nuc1 + [np.sum(D * m) for m in mp1] - A["SSR PERMANENT DIPOLES K=0"][I]).max())
-    dev3 = max(dev3, np.abs(nuc3 + [np.sum(D * m) for m in mp3] - M3["SSR MULTIPOLES L=3 K=0"][I]).max())
+    D = 2.0 * C_core @ C_core.T + C_act @ rho_ad[I * n_rep + I].reshape(2, 2) @ C_act.T
+    dev1 = max(dev1, np.abs(nuc1 + [np.sum(D * m) for m in mp1] - A[f"SSR ROOT {I}{IN0} DIPOLE"].ravel()).max())
+    dev3 = max(dev3, np.abs(nuc3 + [np.sum(D * m) for m in mp3] - M3["SSR OCTUPOLES (IN CASSETTE 0)"][I]).max())
 for t, (I, J) in enumerate(pairs):
     T = C_act @ rho_ad[I * n_rep + J].reshape(2, 2) @ C_act.T
     devt = max(devt, np.abs(np.array([np.sum(0.5 * (T + T.T) * m) for m in mp3])
-                            - M3["SSR TRANSITION MULTIPOLES L=3 K=0"][t]).max())
+                            - M3["SSR TRANSITION OCTUPOLES (IN CASSETTE 0)"][t]).max())
 compare_values(0.0, dev1, TOL, "permanent dipoles vs multipole integrals")              #TEST
 compare_values(0.0, dev3, TOL, "order-3 multipoles vs multipole integrals")             #TEST
 compare_values(0.0, devt, TOL, "order-3 transition multipoles vs multipole integrals")  #TEST
@@ -184,14 +195,16 @@ for store, prnt, n_store in (([-1], 1, 3), ([2], -1, 2), ([0], 0, 0)):
     roots = [n for n in range(E.size) if w.has_scalar_variable(f"SSR ROOT {n} (IN CASSETTE 0) TOTAL ENERGY")]
     compare_integers(1, int(roots == list(range(n_store))), f"{tag}: SSR ROOT n TOTAL ENERGY of the stored roots")  #TEST
     if n_store > 0:
-        q = arr(w, "SSR MULLIKEN CHARGES K=0")
-        tdm = arr(w, "SSR TRANSITION DIPOLES K=0")
+        q = per_root(ssr_arrays(w), "MULLIKEN CHARGES", n_store)
+        tdm = arr(w, "SSR ELECTRIC TRANSITION DIPOLE MOMENTS (LEN) (IN CASSETTE 0)")
         n_pair = n_store * (n_store - 1) // 2
         lead = [t for t, (I, J) in enumerate(pairs) if J < n_store]
-        compare_values(A["SSR MULLIKEN CHARGES K=0"][:n_store], q, TOL, f"{tag}: leading state rows")  #TEST
-        compare_values(A["SSR TRANSITION DIPOLES K=0"][lead], tdm, TOL, f"{tag}: pairs among stored")  #TEST
+        compare_values(per_root(A, "MULLIKEN CHARGES", n_store), q, TOL, f"{tag}: leading state rows")  #TEST
+        compare_values(A["SSR ELECTRIC TRANSITION DIPOLE MOMENTS (LEN) (IN CASSETTE 0)"][lead], tdm, TOL, f"{tag}: pairs among stored")  #TEST
     else:  #TEST
-        compare_integers(0, int(w.has_array_variable("SSR MULLIKEN CHARGES K=0")), f"{tag}: no state rows")  #TEST
+        compare_integers(0, int(w.has_array_variable(f"SSR ROOT 0{IN0} MULLIKEN CHARGES")), f"{tag}: no state rows")  #TEST
+    compare_integers(0, int(w.has_array_variable(f"SSR ROOT {n_store}{IN0} MULLIKEN CHARGES")),  #TEST
+                     f"{tag}: no root beyond the stored ones")  #TEST
     rel = {k: arr(w, k) for k in w.array_variables() if "RELAXED" in k}
     if relaxed is None:
         relaxed = rel
@@ -210,7 +223,7 @@ w = reks({"si_reks_analysis": ["EXCITON", "FRAGMENT_COUPLINGS"]}, molecule=he_gh
 got = set(ssr_arrays(w))
 compare_integers(0, len([k for k in got if "FRAGMENT" in k or "FCD" in k or "FED" in k]),  #TEST
                  "ghost fragment: no fragment descriptors or couplings")                   #TEST
-compare_integers(1, int("SSR EXCITON DESCRIPTORS K=0" in got), "ghost fragment: exciton descriptors stored")  #TEST
+compare_integers(1, int("SSR EXCITON DESCRIPTORS (IN CASSETTE 0)" in got), "ghost fragment: exciton descriptors stored")  #TEST
 
 # REKS_EKT_OCC_TOL, SA and relaxed S0/S1: rows = occupations > tol; sum pole = 0.5 sum occ.
 occ_sa = None

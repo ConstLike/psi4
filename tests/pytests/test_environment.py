@@ -580,7 +580,7 @@ def test_reks_response_sites_gradients(tmp_path):
     # assert compare_values(fd_sites, on_sites, 1.0e-8, "g.w on the sites: analytic = FD")
 
     # sum_atoms d_IJ + sum_sites d_IJ = -p_IJ; the atoms alone miss it by the part on the sites.
-    for K, key in ((0, "SSR VELOCITY TRANSITION DIPOLES K=0"), (2, "REKS SECTOR 1 SSR VELOCITY TRANSITION DIPOLES K=2")):
+    for K, key in ((0, "SSR ELECTRIC TRANSITION DIPOLE MOMENTS (VEL) (IN CASSETTE 0)"), (2, "SSR ELECTRIC TRANSITION DIPOLE MOMENTS (VEL) (IN CASSETTE 2)")):
         d = _array(wfn, f"SSR NAC 0 1 CASSETTE {K}")
         d_sites = _array(wfn, f"SSR NAC 0 1 {name} CASSETTE {K}")
         p = _array(wfn, key)[0]

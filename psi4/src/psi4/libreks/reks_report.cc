@@ -1930,6 +1930,17 @@ void set_qualified_scalar(Wavefunction& wfn, const std::function<std::string(con
     if (alias) wfn.set_scalar_variable(name(std::string()), v);
 }
 
+void set_qualified_array(Wavefunction& wfn, const std::string& stem, const std::string& q, bool alias,
+                         SharedMatrix M) {
+    wfn.set_array_variable(stem + q, M);
+    if (alias) wfn.set_array_variable(stem, M);
+}
+
+void set_qualified_scalar(Wavefunction& wfn, const std::string& stem, const std::string& q, bool alias, double v) {
+    wfn.set_scalar_variable(stem + q, v);
+    if (alias) wfn.set_scalar_variable(stem, v);
+}
+
 std::string sector_psivar_name(int s, const std::string& name) {
     if (s == 0) return name;
     const std::string reks_prefix = "REKS ";

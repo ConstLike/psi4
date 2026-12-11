@@ -296,15 +296,15 @@ g_one, wfn5 = gradient('bhhlyp', dertype=1, return_wfn=True)
 compare_values(g_all.np, g_one.np, 8, "STORE [1, 1]: S1 gradient unchanged")  #TEST
 compare_values(nac_all, wfn5.array_variable("SSR NAC 0 1 CASSETTE 0").np, 8, "STORE [1, 1]: NAC S0-S1 unchanged")  #TEST
 compare_integers(2, wfn5.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np.size, "STORE [1, 1]: every physical energy stored")  #TEST
-compare_integers(1, wfn5.array_variable("SSR NATURAL OCCUPATIONS K=0").np.shape[0], "STORE [1, 1] with PRINT 5: one state stored")  #TEST
-compare_integers(0, int(wfn5.has_array_variable("SSR TRANSITION DIPOLES K=0")), "STORE [1, 1]: no pair stored")  #TEST
+compare_integers(1, sum(int(wfn5.has_array_variable(f"SSR ROOT {k} (IN CASSETTE 0) NATURAL OCCUPATIONS")) for k in range(2)), "STORE [1, 1] with PRINT 5: one state stored")  #TEST
+compare_integers(0, int(wfn5.has_array_variable("SSR ELECTRIC TRANSITION DIPOLE MOMENTS (LEN) (IN CASSETTE 0)")), "STORE [1, 1]: no pair stored")  #TEST
 
 set si_reks_store_states [0, 0]
 set si_reks_print_states 0
 g_none, wfn6 = gradient('bhhlyp', dertype=1, return_wfn=True)
 compare_values(g_all.np, g_none.np, 8, "STORE 0, PRINT 0: S1 gradient unchanged")  #TEST
 compare_values(nac_all, wfn6.array_variable("SSR NAC 0 1 CASSETTE 0").np, 8, "STORE 0, PRINT 0: NAC S0-S1 unchanged")  #TEST
-compare_integers(0, int(wfn6.has_array_variable("SSR NATURAL OCCUPATIONS K=0")), "STORE 0: no state properties stored")  #TEST
+compare_integers(0, int(wfn6.has_array_variable("SSR ROOT 0 (IN CASSETTE 0) NATURAL OCCUPATIONS")), "STORE 0: no state properties stored")  #TEST
 compare_integers(2, wfn6.array_variable("SSR TOTAL ENERGIES (IN CASSETTE 0)").np.size, "STORE 0: energies still stored")  #TEST
 
 # SI_REKS_ANALYSIS [] = standard set (transition dipoles, natural occupations); a task adds its arrays only.
@@ -318,18 +318,21 @@ e_full, wfn7 = energy('bhhlyp', return_wfn=True)
 set si_reks_analysis []
 e_std, wfn8 = energy('bhhlyp', return_wfn=True)
 compare_values(e_full, e_std, 10, "ANALYSIS []: same energy")  #TEST
-compare_values(wfn7.array_variable("SSR TRANSITION DIPOLES K=0").np, wfn8.array_variable("SSR TRANSITION DIPOLES K=0").np, 8, "ANALYSIS []: transition dipoles stored, unchanged")  #TEST
-compare_values(wfn7.array_variable("SSR NATURAL OCCUPATIONS K=0").np, wfn8.array_variable("SSR NATURAL OCCUPATIONS K=0").np, 8, "ANALYSIS []: natural occupations stored, unchanged")  #TEST
-absent = ["SSR PERMANENT DIPOLES K=0", "SSR MULLIKEN CHARGES K=0", "SSR MAYER INDICES K=0", "SSR NTO WEIGHTS K=0", "SSR EXCITON DESCRIPTORS K=0", "SSR 1-RDM ADIABATIC K=0", "SSR 1-RDM ACTIVE STATE=0 K=0", "SSR RADICAL INDICES K=0"]
+compare_values(wfn7.array_variable("SSR ELECTRIC TRANSITION DIPOLE MOMENTS (LEN) (IN CASSETTE 0)").np, wfn8.array_variable("SSR ELECTRIC TRANSITION DIPOLE MOMENTS (LEN) (IN CASSETTE 0)").np, 8, "ANALYSIS []: transition dipoles stored, unchanged")  #TEST
+per_root = lambda w, prop: np.array([w.array_variable(f"SSR ROOT {k} (IN CASSETTE 0) {prop}").np.ravel() for k in range(2)])
+compare_values(per_root(wfn7, "NATURAL OCCUPATIONS"), per_root(wfn8, "NATURAL OCCUPATIONS"), 8, "ANALYSIS []: natural occupations stored, unchanged")  #TEST
+absent = ["SSR ROOT 0 (IN CASSETTE 0) DIPOLE", "SSR ROOT 0 (IN CASSETTE 0) MULLIKEN CHARGES", "SSR ROOT 0 (IN CASSETTE 0) MAYER INDICES", "SSR NTO WEIGHTS (IN CASSETTE 0)", "SSR EXCITON DESCRIPTORS (IN CASSETTE 0)", "SSR ACTIVE 1-RDMS (IN CASSETTE 0)", "SSR ROOT 0 (IN CASSETTE 0) RADICAL INDICES"]
+compare_integers(len(absent), sum(int(wfn7.has_array_variable(k)) for k in absent), "ANALYSIS [all]: every block stored")  #TEST
 compare_integers(0, sum(int(wfn8.has_array_variable(k)) for k in absent), "ANALYSIS []: blocks outside the standard set not stored")  #TEST
 
 set si_reks_analysis ["mulliken_charges"]
 e_mul, wfn9 = energy('bhhlyp', return_wfn=True)
 compare_values(e_full, e_mul, 10, "ANALYSIS [MULLIKEN_CHARGES]: same energy")  #TEST
-compare_values(wfn7.array_variable("SSR MULLIKEN CHARGES K=0").np, wfn9.array_variable("SSR MULLIKEN CHARGES K=0").np, 8, "ANALYSIS [MULLIKEN_CHARGES]: Mulliken charges stored, unchanged")  #TEST
-absent = ["SSR LOWDIN CHARGES K=0", "SSR TRANSITION MULLIKEN CHARGES K=0", "SSR PERMANENT DIPOLES K=0", "SSR MAYER INDICES K=0"]
+compare_values(per_root(wfn7, "MULLIKEN CHARGES"), per_root(wfn9, "MULLIKEN CHARGES"), 8, "ANALYSIS [MULLIKEN_CHARGES]: Mulliken charges stored, unchanged")  #TEST
+absent = ["SSR ROOT 0 (IN CASSETTE 0) LOWDIN CHARGES", "SSR TRANSITION MULLIKEN CHARGES (IN CASSETTE 0)", "SSR ROOT 0 (IN CASSETTE 0) DIPOLE", "SSR ROOT 0 (IN CASSETTE 0) MAYER INDICES"]
+compare_integers(len(absent), sum(int(wfn7.has_array_variable(k)) for k in absent), "ANALYSIS [all]: every block stored")  #TEST
 compare_integers(0, sum(int(wfn9.has_array_variable(k)) for k in absent), "ANALYSIS [MULLIKEN_CHARGES]: other blocks not stored")  #TEST
-compare_integers(1, int(wfn9.has_array_variable("SSR TRANSITION DIPOLES K=0")), "ANALYSIS [MULLIKEN_CHARGES]: standard set kept")  #TEST
+compare_integers(1, int(wfn9.has_array_variable("SSR ELECTRIC TRANSITION DIPOLE MOMENTS (LEN) (IN CASSETTE 0)")), "ANALYSIS [MULLIKEN_CHARGES]: standard set kept")  #TEST
 
 set si_reks_analysis ["no_such_task"]
 try:
@@ -365,8 +368,8 @@ psi4.core.revoke_global_option_changed("CUBEPROP_TASKS")
 # properties() on REKS: list = SI_REKS_ANALYSIS, no OEProp on the SA density.
 psi4.core.revoke_global_option_changed("SI_REKS_ANALYSIS")
 _, wfn10 = properties('scf', properties=['mulliken_charges'], return_wfn=True)
-compare_integers(1, int(wfn10.has_array_variable("SSR MULLIKEN CHARGES K=0")), "properties(): MULLIKEN_CHARGES of the SI states")  #TEST
-compare_integers(0, int(wfn10.has_array_variable("SSR MAYER INDICES K=0")), "properties(): unrequested block absent")  #TEST
+compare_integers(1, int(wfn10.has_array_variable("SSR ROOT 0 (IN CASSETTE 0) MULLIKEN CHARGES")), "properties(): MULLIKEN_CHARGES of the SI states")  #TEST
+compare_integers(0, int(wfn10.has_array_variable("SSR ROOT 0 (IN CASSETTE 0) MAYER INDICES")), "properties(): unrequested block absent")  #TEST
 compare_integers(0, int(wfn10.has_variable("SCF DIPOLE")), "properties(): no OEProp on the SA density")  #TEST
 try:
     properties('scf', properties=['mulliken_charge'])

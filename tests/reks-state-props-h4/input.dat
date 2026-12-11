@@ -60,7 +60,7 @@ def case_hf_h4_44_ff_dipole():
     _, wfn = psi4.energy("hf", return_wfn=True)
     mu_relax = {I: np.asarray(wfn.array_variable(f"SSR ROOT {I} RELAXED DIPOLE CASSETTE 0")).ravel()
                 for I in ROOTS}
-    mu_unrelaxed = np.asarray(wfn.array_variable("SSR PERMANENT DIPOLES K=0"))
+    mu_unrelaxed = np.array([wfn.variable(f"SSR ROOT {I} (IN CASSETTE 0) DIPOLE") for I in ROOTS])
     E_zero = np.asarray(wfn.array_variable("SSR TOTAL ENERGIES")).ravel()[:2]
 
     def si_energies(F):

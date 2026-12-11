@@ -336,65 +336,62 @@ void register_si_fon_wfn_variables(Wavefunction& wfn, const studio::Cassette& sa
 /// root), "SSR ROOT n (IN CASSETTE K) TOTAL ENERGY" and "SSR ROOT 0 (IN CASSETTE K) -> ROOT n (IN CASSETTE K)
 /// EXCITATION ENERGY" (stored roots), with the unqualified names when primary_alias; "SSR CONFIGURATION
 /// COEFFICIENTS / HAMILTONIAN / DRESSING / OVERLAP SPARSE (IN CASSETTE K)" qualified only, from REKS_REPORT_LEVEL 3
-/// up. The property arrays of the blocks ctx.analysis requests go under "<BASE> K=<K>" (and bare base when
-/// primary_alias), prefixed "REKS SECTOR s " for run sector s > 0. heff: Spectral H_eff result of the
-/// cassette (its SSR CONFIGURATION HAMILTONIAN / DRESSING carry D_W), null for a Scalar cassette.
-void register_si_wfn_variables(Wavefunction& wfn, const PropertyContext& ctx, int K, int s,
+/// up. Q = " (IN CASSETTE K)"; "[Q]" = the Q name and, when primary_alias, the unqualified one. Property
+/// arrays of the blocks ctx.analysis requests, n stored roots: per root "SSR ROOT n[Q] DIPOLE" (1 x 3),
+/// "... MULLIKEN / LOWDIN CHARGES", "... MULLIKEN / LOWDIN SPINS" (1 x n_atom), "... MAYER / WIBERG LOWDIN
+/// INDICES" (n_atom x n_atom); per pair 0 -> n "SSR ROOT 0[Q] -> ROOT n[Q] ELECTRIC TRANSITION DIPOLE MOMENT
+/// (LEN) / (VEL)", "... MAGNETIC TRANSITION DIPOLE MOMENT" (1 x 3), "... TRANSITION MULLIKEN / LOWDIN CHARGES"
+/// (1 x n_atom) with the collections of the same plural words (pairs I < J packed), and the scalars "...
+/// OSCILLATOR STRENGTH (LEN) / (VEL)", "... ROTATORY STRENGTH (LEN) / (VEL)" with n x n collections "SSR
+/// OSCILLATOR STRENGTHS (LEN)[Q]" (symmetric) and "SSR ROTATORY STRENGTHS (LEN)[Q]" (M_JI = -M_IJ, odd under
+/// I <-> J); packed multipoles "SSR [TRACELESS ]QUADRUPOLES[Q]", "SSR [TRANSITION ](QUADRUPOLES | OCTUPOLES |
+/// HEXADECAPOLES | 2^l-POLES)[Q]"; "SSR CONFIGURATION 1-RDMS SPARSE (IN CASSETTE K)" from level 3. heff:
+/// Spectral H_eff result of the cassette (its SSR CONFIGURATION HAMILTONIAN / DRESSING carry D_W), null for a
+/// Scalar cassette.
+void register_si_wfn_variables(Wavefunction& wfn, const PropertyContext& ctx, int K,
                                const SIResult& sir, const heff::HeffResult* heff, const SIProperties& props,
                                bool primary_alias, const rdm::DiabaticRdm& rho_diab);
 
-/// Register "SSR NTO WEIGHTS" (rows = pairs) and the AO holes/particles C_act U, C_act V
-/// of every pair as "SSR NTO HOLES/PARTICLES AO ROOT I -> ROOT J" under " K=<K>",
-/// sector-qualified; primary_alias adds the bare names of the weights and of the
-/// pairs I = 0 (set_array_variable clones, so pairs I > 0 carry the K name only).
-/// Only pairs among the leading n_store states are registered.
-void register_nto_wfn_variables(Wavefunction& wfn, int K, int s, const StateNTO& nto,
-                                int n_store, const SharedMatrix& C_act, bool primary_alias);
+/// Register "SSR NTO WEIGHTS[Q]" (rows = pairs) and, qualified only, the AO holes / particles C_act U,
+/// C_act V of every pair as "SSR ROOT I (IN CASSETTE K) -> ROOT J (IN CASSETTE K) NTO HOLES / PARTICLES",
+/// for the pairs among the leading n_store states.
+void register_nto_wfn_variables(Wavefunction& wfn, int K, const StateNTO& nto, int n_store,
+                                const SharedMatrix& C_act, bool primary_alias);
 
-/// Register NO data as wfn variables (natural occupations, natural orbitals in the
-/// active and AO basis): " K=<K>" per module, " STATE=<k>" per state; also bare
-/// aliases when primary_alias. Run sector s qualifies the names for
-/// s > 0 ("REKS SECTOR s ..."); s == 0 keeps the byte-stable single-sector names.
-/// Exports the leading min(n_store, nos.n_states) states; C_act = the active AO
-/// columns (nso x N) the AO natural orbitals are expanded over.
-void register_natural_wfn_variables(Wavefunction& wfn, int K, int s,
-                                    const StateNaturalOrbitals& nos, int n_store,
+/// Register per root n of the leading min(n_store, nos.n_states): "SSR ROOT n[Q] NATURAL OCCUPATIONS"
+/// (1 x N) and, qualified only, "SSR ROOT n (IN CASSETTE K) ACTIVE NATURAL ORBITALS" (N x N) and "...
+/// NATURAL ORBITALS" (AO, nso x N); C_act = the active AO columns the AO natural orbitals are expanded over.
+void register_natural_wfn_variables(Wavefunction& wfn, int K, const StateNaturalOrbitals& nos, int n_store,
                                     const SharedMatrix& C_act, bool primary_alias);
 
-/// DENSITIES: "SSR 1-RDM ACTIVE STATE=k" (N_act x N_act, bare alias when
-/// primary_alias) of the leading n_store states and "SSR 1-RDM ADIABATIC" (K-suffixed
-/// only; rows I*n_store+J, cols p*N_act+q) gathered from rho_adiab (stride n_prop); for a
-/// 2S > 0 cassette also "SSR SPIN 1-RDM ACTIVE STATE=k", the spin density at M_S = S from
-/// q_adiab (same layout, empty for 2S = 0).
-void register_density_wfn_variables(Wavefunction& wfn, int K, int s,
-                                    const std::vector<double>& rho_adiab,
+/// DENSITIES: "SSR ACTIVE 1-RDMS (IN CASSETTE K)" (qualified only; rows I*n+J, cols p*N_act+q, n =
+/// min(n_store, n_prop)) gathered from rho_adiab (stride n_prop); for a 2S > 0 cassette also "SSR ROOT
+/// k[Q] ACTIVE SPIN 1-RDM" (N_act x N_act), the spin density at M_S = S from q_adiab (empty for 2S = 0).
+void register_density_wfn_variables(Wavefunction& wfn, int K, const std::vector<double>& rho_adiab,
                                     const std::vector<double>& q_adiab, int n_prop,
                                     int n_store, int N_act, bool primary_alias);
 
-/// Register "SSR RADICAL INDICES" (n x [y0, y1, N_D, N_U, N_U,nl], bare alias when
-/// primary_alias) and "SSR UNPAIRED ATOMIC POPULATIONS" (n x n_atom, K-suffixed
-/// only), sector-qualified, for the leading n = min(n_store, rad.n_states) states.
-void register_radical_wfn_variables(Wavefunction& wfn, int K, int s,
-                                    const naturals::RadicalIndices& rad, int n_store,
+/// Register "SSR ROOT n[Q] RADICAL INDICES" (1 x [y0, y1, N_D, N_U, N_U,nl]) and "SSR ROOT n[Q] UNPAIRED
+/// ATOMIC POPULATIONS" (1 x n_atom) for the leading min(n_store, rad.n_states) states.
+void register_radical_wfn_variables(Wavefunction& wfn, int K, const naturals::RadicalIndices& rad, int n_store,
                                     bool primary_alias);
 
-/// Register, rows = pairs (si_pair_index), sector-qualified: "SSR EXCITON DESCRIPTORS",
-/// "SSR DIFFERENCE DENSITY EIGENVALUES" and, for a fragmented molecule, "SSR CT
-/// FRAGMENT DESCRIPTORS" (bare alias when primary_alias); K-suffixed only: "SSR CT
-/// OMEGA ATOMS", "SSR EXCITON HOLE/PARTICLE POPULATIONS" (n_pairs x n_atom), "SSR CT
-/// FRAGMENT HOLE/PARTICLE POPULATIONS" (n_pairs x n_frag) and the AO natural difference
-/// orbitals C_act V as "SSR NDO AO ROOT I -> ROOT J" (nso x n_active); exc holds the
-/// pairs I < J of n_rep states, the pairs of the leading n_store are registered.
-void register_exciton_wfn_variables(Wavefunction& wfn, int K, int s,
+/// Register, rows = pairs (si_pair_index): "SSR EXCITON DESCRIPTORS[Q]", "SSR DIFFERENCE DENSITY
+/// EIGENVALUES[Q]" and, for a fragmented molecule, "SSR CT FRAGMENT DESCRIPTORS[Q]"; qualified only: "SSR CT
+/// OMEGA ATOMS (IN CASSETTE K)" (n_pairs x n_atom^2), "SSR EXCITON HOLE / PARTICLE POPULATIONS (IN CASSETTE K)"
+/// (n_pairs x n_atom), "SSR CT FRAGMENT HOLE / PARTICLE POPULATIONS (IN CASSETTE K)" (n_pairs x n_frag) and the
+/// AO natural difference orbitals C_act V as "SSR ROOT I (IN CASSETTE K) -> ROOT J (IN CASSETTE K) NDO"
+/// (nso x n_active); exc holds the pairs I < J of n_rep states, the pairs of the leading n_store are registered.
+void register_exciton_wfn_variables(Wavefunction& wfn, int K,
                                     const std::vector<pop::ExcitonDescriptors>& exc, int n_rep,
                                     int n_store, const SharedMatrix& C_act, bool primary_alias);
 
-/// Register K-suffixed, sector-qualified, F and G 1-based: "SSR FCD LOWDIN COUPLINGS F G",
-/// "SSR FCD MULLIKEN COUPLINGS F G" (m x m) and "SSR FED COUPLINGS F G"
-/// ((m-1) x (m-1), excited states 1..m-1), m = min(n_store, n_rep): the leading blocks
-/// of the couplings computed over the n_rep states.
-void register_coupling_wfn_variables(Wavefunction& wfn, int K, int s,
-                                     const std::vector<pop::FragmentCouplings>& cpl, int n_store);
+/// Register, F and G 1-based: "SSR FCD LOWDIN COUPLINGS (FRAGMENTS F G)[Q]", "SSR FCD MULLIKEN COUPLINGS
+/// (FRAGMENTS F G)[Q]", "SSR FSD COUPLINGS (FRAGMENTS F G)[Q]" (m x m) and "SSR FED COUPLINGS (FRAGMENTS F
+/// G)[Q]" ((m-1) x (m-1), excited states 1..m-1), m = min(n_store, n_rep): the leading blocks of the
+/// couplings computed over the n_rep states.
+void register_coupling_wfn_variables(Wavefunction& wfn, int K, const std::vector<pop::FragmentCouplings>& cpl,
+                                     int n_store, bool primary_alias);
 
 }  // namespace properties
 }  // namespace reks

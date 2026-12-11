@@ -207,10 +207,6 @@ set_options({
 E, wfn = energy("bhhlyp", restart_file=seed("n2_rks_bhhlyp"), return_wfn=True)
 
 
-def sector_name(s, base):
-    return base if s == 0 else f"REKS SECTOR {s} {base[5:] if base.startswith('REKS ') else base}"
-
-
 def fon_block(val_name, meta_name, prefix):
     # One column per FON cell; GEMINALS rows [scheme, orbital, orbital, root config id of the cell's family].
     if not wfn.has_array_variable(val_name):
@@ -220,10 +216,8 @@ def fon_block(val_name, meta_name, prefix):
     return {f"{prefix}{meta[0, g]}_{meta[1, g]}_{meta[2, g]}_r{meta[3, g]}": float(vals[g]) for g in range(len(vals))}
 
 
-n_sec = int(round(wfn.scalar_variable("REKS SPIN SECTORS")))
 si_list = range(int(round(wfn.scalar_variable("SSR CASSETTES"))))
-sector_of = {K: next(s for s in range(n_sec) if wfn.has_array_variable(sector_name(s, f"SSR NATURAL OCCUPATIONS K={K}")))
-             for K in si_list}
+two_s_of = np.rint(wfn.array_variable("SSR CASSETTE 2S").np.ravel()).astype(int)
 
 generations = (("FON", "n"), ("M FON", "m"), ("U FON", "u"))
 fon = {}
@@ -244,10 +238,10 @@ compare_arrays(np.array([ref["fon"][k] for k in keys]), np.array([fon.get(k, np.
                "N2 SA and SI-relaxed FONs")                                                    #TEST
 
 for K in si_list:
-    s = sector_of[K]
     E_si = wfn.array_variable(f"SSR TOTAL ENERGIES (IN CASSETTE {K})").np.ravel()
-    occ = wfn.array_variable(sector_name(s, f"SSR NATURAL OCCUPATIONS K={K}")).np
+    occ = np.array([wfn.array_variable(f"SSR ROOT {k} (IN CASSETTE {K}) NATURAL OCCUPATIONS").np.ravel()
+                    for k in range(E_si.size)])
     physical = E_si[(occ.min(axis=1) >= -PENALTY_TOL) & (occ.max(axis=1) <= 2.0 + PENALTY_TOL)]
     roots = np.array(ref["roots"][K])  #TEST
-    compare_integers(len(roots), len(physical), f"N2 cassette {K} (2S={2 * s}) physical SI roots")  #TEST
-    compare_arrays(roots, physical, 5, f"N2 cassette {K} (2S={2 * s}) SI roots")                     #TEST
+    compare_integers(len(roots), len(physical), f"N2 cassette {K} (2S={two_s_of[K]}) physical SI roots")  #TEST
+    compare_arrays(roots, physical, 5, f"N2 cassette {K} (2S={two_s_of[K]}) SI roots")                     #TEST

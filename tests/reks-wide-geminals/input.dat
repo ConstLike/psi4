@@ -105,10 +105,10 @@ def check_full_manifold_rdms(wfn, label, n_act_el, n_act_orb, spin2):
     # The roots of the high-spin cassette K=1 (sector 1) span a whole spin manifold (dimension n), an orthonormal basis
     # of a U(M)-invariant space at M_S = S: sum_k P_k = n N/M 1 and sum_k Q_k = n 2S/M 1 in any active basis
     # (P state 1-RDM, Q spin 1-RDM).
-    pre = "REKS SECTOR 1 SSR "
     n = roots(wfn, "SSR TOTAL ENERGIES (IN CASSETTE 1)").size
-    P = sum(np.asarray(wfn.array_variable(f"{pre}1-RDM ACTIVE STATE={k} K=1").np) for k in range(n))
-    Q = sum(np.asarray(wfn.array_variable(f"{pre}SPIN 1-RDM ACTIVE STATE={k} K=1").np) for k in range(n))
+    rho = np.asarray(wfn.array_variable("SSR ACTIVE 1-RDMS (IN CASSETTE 1)").np)
+    P = sum(rho[k * n + k].reshape(n_act_orb, n_act_orb) for k in range(n))
+    Q = sum(np.asarray(wfn.array_variable(f"SSR ROOT {k} (IN CASSETTE 1) ACTIVE SPIN 1-RDM").np) for k in range(n))
     compare_values(n * n_act_el / n_act_orb * np.eye(n_act_orb), P, 10, f"{label}: sum of the {n} state 1-RDMs")  #TEST
     compare_values(n * spin2 / n_act_orb * np.eye(n_act_orb), Q, 10, f"{label}: sum of the {n} spin 1-RDMs")  #TEST
 

@@ -1905,7 +1905,7 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             stored arrays hold the first SI_REKS_STORE_STATES of them and the
             pairs among them. Config-space arrays (SSR CONFIGURATION
             COEFFICIENTS, SSR CONFIGURATION HAMILTONIAN, SSR CONFIGURATION
-            OVERLAP SPARSE, SSR 1-RDM DIABATIC SPARSE) are exported from
+            OVERLAP SPARSE, SSR CONFIGURATION 1-RDMS SPARSE) are exported from
             REKS_REPORT_LEVEL 3 up, SSR CONFIGURATION HAMILTONIAN and SSR
             CONFIGURATION OVERLAP SPARSE up to 8 active orbitals only. An entry
             may not exceed its cassette's dimension; every count is clamped to the physical state
@@ -1940,33 +1940,42 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             [] : the standard set TRANSITION_DIPOLE and
             NO_OCCUPATIONS. A list: the standard set plus the listed names
             (case-insensitive). A block not selected is neither computed,
-            printed nor stored. Names: DIPOLE (SSR PERMANENT DIPOLES, SSR
-            DIFFERENCE DIPOLES); QUADRUPOLE (SSR QUADRUPOLES, SSR TRACELESS
+            printed nor stored. Variable names below carry the cassette
+            qualifier " (IN CASSETTE k)" (after ROOT n, or at the end of a
+            collection); ROOT 0 -> ROOT n names exist for the pairs from root 0,
+            the plural collections hold every stored pair. Names: DIPOLE (SSR
+            ROOT n DIPOLE); QUADRUPOLE (SSR QUADRUPOLES, SSR TRACELESS
             QUADRUPOLES); MULTIPOLE(n), n >= 1 (DIPOLE and TRANSITION_DIPOLE,
             from n = 2 also QUADRUPOLE and TRANSITION_QUADRUPOLE, from n = 3
-            SSR MULTIPOLES L=l and SSR TRANSITION MULTIPOLES L=l for l = 3..n,
-            Cartesian components in lexicographic order, origin 0);
-            TRANSITION_DIPOLE (Transitions table, SSR TRANSITION DIPOLES, SSR
-            OSCILLATOR STRENGTHS); TRANSITION_QUADRUPOLE (SSR TRANSITION
-            QUADRUPOLES); E_TDM_VEL (SSR VELOCITY TRANSITION DIPOLES, SSR
-            OSCILLATOR STRENGTHS VELOCITY); M_TDM (SSR MAGNETIC TRANSITION
-            DIPOLES, SSR ROTATORY STRENGTHS); E_TDM_VEL and M_TDM share the
-            velocity and magnetic moments table; MULLIKEN_CHARGES (SSR MULLIKEN
-            CHARGES); LOWDIN_CHARGES (SSR LOWDIN CHARGES); MULLIKEN_SPINS (SSR
-            MULLIKEN SPINS, 2S > 0, M_S = S); LOWDIN_SPINS (SSR LOWDIN SPINS,
-            2S > 0, M_S = S); TRANSITION_CHARGES
-            (SSR TRANSITION MULLIKEN CHARGES, SSR TRANSITION LOWDIN CHARGES);
-            MAYER_INDICES (SSR MAYER INDICES); WIBERG_LOWDIN_INDICES (SSR
-            WIBERG LOWDIN INDICES); NO_OCCUPATIONS (SSR NATURAL OCCUPATIONS,
-            SSR NATURAL ORBITALS ACTIVE/AO STATE=k); DENSITIES (SSR 1-RDM
-            ACTIVE STATE=k, SSR 1-RDM ADIABATIC; 2S > 0 also SSR SPIN 1-RDM
-            ACTIVE STATE=k at M_S = S); RADICAL (SSR RADICAL
-            INDICES, SSR UNPAIRED ATOMIC POPULATIONS); NTO (SSR NTO WEIGHTS,
-            HOLES, PARTICLES); EXCITON (SSR EXCITON DESCRIPTORS, SSR
-            DIFFERENCE DENSITY EIGENVALUES, SSR CT OMEGA ATOMS, SSR EXCITON
-            HOLE/PARTICLE POPULATIONS, SSR CT FRAGMENT descriptors and
-            populations, SSR NDO AO); FRAGMENT_COUPLINGS (SSR FCD LOWDIN / FCD
-            MULLIKEN / FED COUPLINGS; 2S > 0: FSD in place of FED); ALL (every
+            SSR OCTUPOLES, SSR HEXADECAPOLES, SSR 2^l-POLES and their SSR
+            TRANSITION twins for l = 3..n, Cartesian components in
+            lexicographic order, origin 0); TRANSITION_DIPOLE (Transitions
+            table, SSR ROOT 0 -> ROOT n ELECTRIC TRANSITION DIPOLE MOMENT (LEN)
+            and OSCILLATOR STRENGTH (LEN), SSR ELECTRIC TRANSITION DIPOLE
+            MOMENTS (LEN), SSR OSCILLATOR STRENGTHS (LEN));
+            TRANSITION_QUADRUPOLE (SSR TRANSITION QUADRUPOLES); E_TDM_VEL (the
+            same names with (VEL)); M_TDM (SSR ROOT 0 -> ROOT n MAGNETIC
+            TRANSITION DIPOLE MOMENT, ROTATORY STRENGTH (LEN) and (VEL), SSR
+            MAGNETIC TRANSITION DIPOLE MOMENTS, SSR ROTATORY STRENGTHS (LEN)
+            and (VEL)); E_TDM_VEL and M_TDM share the velocity and magnetic
+            moments table; MULLIKEN_CHARGES (SSR ROOT n MULLIKEN CHARGES);
+            LOWDIN_CHARGES (SSR ROOT n LOWDIN CHARGES); MULLIKEN_SPINS (SSR
+            ROOT n MULLIKEN SPINS, 2S > 0, M_S = S); LOWDIN_SPINS (SSR ROOT n
+            LOWDIN SPINS, 2S > 0, M_S = S); TRANSITION_CHARGES (SSR ROOT 0 ->
+            ROOT n TRANSITION MULLIKEN / LOWDIN CHARGES, SSR TRANSITION
+            MULLIKEN CHARGES, SSR TRANSITION LOWDIN CHARGES); MAYER_INDICES
+            (SSR ROOT n MAYER INDICES); WIBERG_LOWDIN_INDICES (SSR ROOT n
+            WIBERG LOWDIN INDICES); NO_OCCUPATIONS (SSR ROOT n NATURAL
+            OCCUPATIONS, SSR ROOT n ACTIVE NATURAL ORBITALS, SSR ROOT n
+            NATURAL ORBITALS); DENSITIES (SSR ACTIVE 1-RDMS; 2S > 0 also SSR
+            ROOT n ACTIVE SPIN 1-RDM at M_S = S); RADICAL (SSR ROOT n RADICAL
+            INDICES, SSR ROOT n UNPAIRED ATOMIC POPULATIONS); NTO (SSR NTO
+            WEIGHTS, SSR ROOT I -> ROOT J NTO HOLES / PARTICLES); EXCITON (SSR
+            EXCITON DESCRIPTORS, SSR DIFFERENCE DENSITY EIGENVALUES, SSR CT
+            OMEGA ATOMS, SSR EXCITON HOLE/PARTICLE POPULATIONS, SSR CT
+            FRAGMENT descriptors and populations, SSR ROOT I -> ROOT J NDO);
+            FRAGMENT_COUPLINGS (SSR FCD LOWDIN / FCD MULLIKEN / FED COUPLINGS
+            (FRAGMENTS F G); 2S > 0: FSD in place of FED); ALL (every
             block). Blocks another selected block needs are computed without
             being printed or stored: RADICAL needs NO_OCCUPATIONS,
             FRAGMENT_COUPLINGS the state and transition charges and the Lowdin
@@ -2251,7 +2260,7 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             SCF trace, states, properties, CP-REKS solver), 3 = extended, plus the catalog counters
             of the SI Hamiltonian (terms per coupling channel) and the wavefunction
             arrays over the config axis (SSR CONFIGURATION COEFFICIENTS, SSR CONFIGURATION
-            HAMILTONIAN, SSR CONFIGURATION OVERLAP SPARSE, SSR 1-RDM DIABATIC SPARSE, which are
+            HAMILTONIAN, SSR CONFIGURATION OVERLAP SPARSE, SSR CONFIGURATION 1-RDMS SPARSE, which are
             quadratic in the cassette dimension; SSR CONFIGURATION HAMILTONIAN and SSR
             CONFIGURATION OVERLAP SPARSE up to 8 active orbitals only), 4 =
             per-iteration traces, pool maps, solver internals,

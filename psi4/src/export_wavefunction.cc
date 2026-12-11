@@ -516,6 +516,9 @@ void export_wavefunction(py::module& m) {
                     "\"SA-REKS FON (IN SPIN SECTOR 2S)\" for gen 0, \"SA-REKS <LETTER> FON (IN SPIN SECTOR 2S)\" "
                     "for gen >= 1.",
                     "gen"_a, "two_s"_a)
+        .def_static("cassette_qualifier",
+                    [](int k) { return reks::report::psivar_qualifier(reks::report::PsivarBlock::Cassette, k); },
+                    "Qualifier \" (IN CASSETTE k)\" of the wavefunction variable names of SI cassette k.", "k"_a)
         .def_static("max_fon_generations", [] { return reks::studio::kMaxGen; },
                     "Number of FON generations (N, M, U, ..., Z).")
         .def_static("valid_analysis", &reks::analysis::valid_names,

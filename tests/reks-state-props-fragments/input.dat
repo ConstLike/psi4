@@ -58,14 +58,16 @@ def case_h2_22_radical():
 
     def check_radical(wfn, tag):
         arr = lambda name: np.asarray(wfn.array_variable(name))
-        rad = arr("SSR RADICAL INDICES K=0")
-        compare_values(0.0, float(np.abs(rad - arr("SSR RADICAL INDICES")).max()), 1e-15, f"{tag} bare alias")  #TEST
-        u = arr("SSR UNPAIRED ATOMIC POPULATIONS K=0")
-        n_rep = rad.shape[0]
+        n_rep = int(wfn.variable("SSR STORED STATES (IN CASSETTE 0)"))
+        per_root = lambda q, prop: np.array([arr(f"SSR ROOT {k}{q} {prop}").ravel() for k in range(n_rep)])
+        rad = per_root(" (IN CASSETTE 0)", "RADICAL INDICES")
+        compare_values(0.0, float(np.abs(rad - per_root("", "RADICAL INDICES")).max()), 1e-15, f"{tag} bare alias")  #TEST
+        u = per_root(" (IN CASSETTE 0)", "UNPAIRED ATOMIC POPULATIONS")
+        rho_ad = arr("SSR ACTIVE 1-RDMS (IN CASSETTE 0)")
         dev = {"indices": 0.0, "identities": 0.0, "sum u": 0.0}
         # row k: [n_LUNO, 0, N_D = sum n(2-n), N_U = sum min(n, 2-n), N_U,nl = sum n^2 (2-n)^2]
         for k in range(n_rep):
-            n = np.sort(np.linalg.eigvalsh(arr(f"SSR 1-RDM ACTIVE STATE={k} K=0")))[::-1]
+            n = np.sort(np.linalg.eigvalsh(rho_ad[k * n_rep + k].reshape(N, N)))[::-1]
             ref = [n[N_EL // 2], 0.0, np.sum(n * (2 - n)), np.sum(np.minimum(n, 2 - n)),
                    np.sum(n**2 * (2 - n)**2)]
             dev["indices"] = max(dev["indices"], float(np.abs(rad[k] - ref).max()))
@@ -84,7 +86,7 @@ def case_h2_22_radical():
     wfn = run(0.74, False)
     y0_eq = check_radical(wfn, "R=0.74")
     compare_values(1.0, float(y0_eq < 0.1), 12, "y0(0.74 A) < 0.1")  #TEST
-    compare_values(0.0, float(wfn.has_array_variable("SSR CT FRAGMENT DESCRIPTORS K=0")), 12,  #TEST
+    compare_values(0.0, float(wfn.has_array_variable("SSR CT FRAGMENT DESCRIPTORS (IN CASSETTE 0)")), 12,  #TEST
                    "no fragment descriptors for one fragment")  #TEST
 
     # R = 3.0 A, two H fragments
@@ -110,11 +112,11 @@ def case_h2_22_radical():
     X = S_half @ C[:, ncore:ncore + N]
     compare_values(0.0, float(np.abs(X.T @ X - np.eye(N)).max()), TOL, "C_act^T S C_act = 1")  #TEST
 
-    rho_ad = arr("SSR 1-RDM ADIABATIC K=0")
+    rho_ad = arr("SSR ACTIVE 1-RDMS (IN CASSETTE 0)")
     n_rep = arr("SSR TOTAL ENERGIES (IN CASSETTE 0)").size
-    om_atoms = arr("SSR CT OMEGA ATOMS K=0")
-    frag_desc = arr("SSR CT FRAGMENT DESCRIPTORS K=0")
-    exc = arr("SSR EXCITON DESCRIPTORS K=0")
+    om_atoms = arr("SSR CT OMEGA ATOMS (IN CASSETTE 0)")
+    frag_desc = arr("SSR CT FRAGMENT DESCRIPTORS (IN CASSETTE 0)")
+    exc = arr("SSR EXCITON DESCRIPTORS (IN CASSETTE 0)")
     # Omega_AB = 1/2 sum_{mu in A, nu in B} (X T X^T)_munu^2, X = S^1/2 C_act; fragment descriptors per TheoDORE
     dev_om = dev_frag = 0.0
     for J in range(1, n_rep):
@@ -140,10 +142,10 @@ def case_h2_22_radical():
     compare_values(1.0, exc[0, 0], 1e-8, "Omega(S0 -> S1) = 1")  #TEST
 
     # hole/particle populations of pairs I < J (I-major rows): h_A, e_A = row, column sums of Omega_AB; h_F = sum_{A in F} h_A
-    h_atom = arr("SSR EXCITON HOLE POPULATIONS K=0")
-    e_atom = arr("SSR EXCITON PARTICLE POPULATIONS K=0")
-    h_frag = arr("SSR CT FRAGMENT HOLE POPULATIONS K=0")
-    e_frag = arr("SSR CT FRAGMENT PARTICLE POPULATIONS K=0")
+    h_atom = arr("SSR EXCITON HOLE POPULATIONS (IN CASSETTE 0)")
+    e_atom = arr("SSR EXCITON PARTICLE POPULATIONS (IN CASSETTE 0)")
+    h_frag = arr("SSR CT FRAGMENT HOLE POPULATIONS (IN CASSETTE 0)")
+    e_frag = arr("SSR CT FRAGMENT PARTICLE POPULATIONS (IN CASSETTE 0)")
     pairs = [(I, J) for I in range(n_rep) for J in range(I + 1, n_rep)]
     compare_integers(len(pairs), h_frag.shape[0], "fragment populations: one row per pair")  #TEST
     dev_pop = dev_sum = 0.0
@@ -183,18 +185,19 @@ def case_h2_22_radical():
     pair_of = {p: t for t, p in enumerate(pairs)}
     dev_fcd = 0.0
     for kind in ("LOWDIN", "MULLIKEN"):
-        qs, qt = arr(f"SSR {kind} CHARGES K=0"), arr(f"SSR TRANSITION {kind} CHARGES K=0")
+        qs = np.array([arr(f"SSR ROOT {k} (IN CASSETTE 0) {kind} CHARGES").ravel() for k in range(n_rep)])
+        qt = arr(f"SSR TRANSITION {kind} CHARGES (IN CASSETTE 0)")
         Q = np.array([[qs[m] if m == k else qt[pair_of[(min(m, k), max(m, k))]] for k in range(n_rep)]
                       for m in range(n_rep)])
         Dq = Q[:, :, frag_of == 0].sum(axis=2) - Q[:, :, frag_of == 1].sum(axis=2)
-        V = arr(f"SSR FCD {kind} COUPLINGS 1 2 K=0")
+        V = arr(f"SSR FCD {kind} COUPLINGS (FRAGMENTS 1 2) (IN CASSETTE 0)")
         dev_fcd = max(dev_fcd, vdev(V, two_state(Dq, E)))
     G = [sum(X[atom_of == A].T @ X[atom_of == A] for A in range(n_atom) if frag_of[A] == F)
          for F in range(n_frag)]
     T = [rho_ad[m].reshape(N, N) for m in range(1, n_rep)]
     Dx = np.array([[0.5 * (np.trace(Tm.T @ (G[0] - G[1]) @ Tn) + np.trace(Tm @ (G[0] - G[1]) @ Tn.T))
                     for Tn in T] for Tm in T])
-    V_fed = arr("SSR FED COUPLINGS 1 2 K=0")
+    V_fed = arr("SSR FED COUPLINGS (FRAGMENTS 1 2) (IN CASSETTE 0)")
     dev_fed = vdev(V_fed, two_state(Dx, E[1:]))
     dev_diag = max(abs(Dx[m - 1, m - 1] - (h_frag[m - 1, 0] + e_frag[m - 1, 0] - h_frag[m - 1, 1]
                                               - e_frag[m - 1, 1])) for m in range(1, n_rep))
@@ -210,15 +213,15 @@ def case_h2_22_radical():
                   "symmetry c1\nno_reorient\nno_com")
     psi4.set_options(OPTS)
     _, wfn_gh = psi4.energy("bhhlyp", return_wfn=True)
-    compare_values(0.0, float(wfn_gh.has_array_variable("SSR CT FRAGMENT DESCRIPTORS K=0")), 12,  #TEST
+    compare_values(0.0, float(wfn_gh.has_array_variable("SSR CT FRAGMENT DESCRIPTORS (IN CASSETTE 0)")), 12,  #TEST
                    "ghost atom: no fragment descriptors")  #TEST
-    compare_values(1.0, float(wfn_gh.has_array_variable("SSR CT OMEGA ATOMS K=0")), 12,  #TEST
+    compare_values(1.0, float(wfn_gh.has_array_variable("SSR CT OMEGA ATOMS (IN CASSETTE 0)")), 12,  #TEST
                    "ghost atom: atom-resolved Omega_AB published")  #TEST
-    compare_values(0.0, float(wfn_gh.has_array_variable("SSR CT FRAGMENT HOLE POPULATIONS K=0")), 12,  #TEST
+    compare_values(0.0, float(wfn_gh.has_array_variable("SSR CT FRAGMENT HOLE POPULATIONS (IN CASSETTE 0)")), 12,  #TEST
                    "ghost atom: no fragment populations")  #TEST
-    compare_values(1.0, float(wfn_gh.has_array_variable("SSR EXCITON HOLE POPULATIONS K=0")), 12,  #TEST
+    compare_values(1.0, float(wfn_gh.has_array_variable("SSR EXCITON HOLE POPULATIONS (IN CASSETTE 0)")), 12,  #TEST
                    "ghost atom: atom hole populations published")  #TEST
-    compare_values(0.0, float(any(wfn_gh.has_array_variable(f"SSR {k} COUPLINGS 1 2 K=0")  #TEST
+    compare_values(0.0, float(any(wfn_gh.has_array_variable(f"SSR {k} COUPLINGS (FRAGMENTS 1 2) (IN CASSETTE 0)")  #TEST
                                   for k in ("FCD LOWDIN", "FCD MULLIKEN", "FED"))), 12,  #TEST
                    "ghost atom: no FCD/FED couplings")  #TEST
 
@@ -328,27 +331,28 @@ def case_c2h4_dimer_44_couplings():
         X = (s_vec @ np.diag(np.sqrt(s_ev)) @ s_vec.T) @ C[:, ncore:ncore + N]
         E = arr("SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel()
         n_rep = E.size
-        rho_ad = arr("SSR 1-RDM ADIABATIC K=0")
+        rho_ad = arr("SSR ACTIVE 1-RDMS (IN CASSETTE 0)")
         pairs = [(I, J) for I in range(n_rep) for J in range(I + 1, n_rep)]
         pair_of = {p: t for t, p in enumerate(pairs)}
         V = {}
         dev_fcd = 0.0
         for kind in ("LOWDIN", "MULLIKEN"):
-            qs, qt = arr(f"SSR {kind} CHARGES K=0"), arr(f"SSR TRANSITION {kind} CHARGES K=0")
+            qs = np.array([arr(f"SSR ROOT {k} (IN CASSETTE 0) {kind} CHARGES").ravel() for k in range(n_rep)])
+            qt = arr(f"SSR TRANSITION {kind} CHARGES (IN CASSETTE 0)")
             Q = np.array([[qs[m] if m == k else qt[pair_of[(min(m, k), max(m, k))]]
                            for k in range(n_rep)] for m in range(n_rep)])
             Dq = Q[:, :, frag_of == 0].sum(axis=2) - Q[:, :, frag_of == 1].sum(axis=2)
-            V[kind] = arr(f"SSR FCD {kind} COUPLINGS 1 2 K=0")
+            V[kind] = arr(f"SSR FCD {kind} COUPLINGS (FRAGMENTS 1 2) (IN CASSETTE 0)")
             dev_fcd = max(dev_fcd, vdev(V[kind], Dq, E, tag, f"FCD {kind}"))
         G = [sum(X[atom_of == A].T @ X[atom_of == A] for A in range(n_atom) if frag_of[A] == F)
              for F in range(2)]
         T = [rho_ad[m].reshape(N, N) for m in range(1, n_rep)]
         Dx = np.array([[0.5 * (np.trace(Tm.T @ (G[0] - G[1]) @ Tn) + np.trace(Tm @ (G[0] - G[1]) @ Tn.T))
                         for Tn in T] for Tm in T])
-        V["FED"] = arr("SSR FED COUPLINGS 1 2 K=0")
+        V["FED"] = arr("SSR FED COUPLINGS (FRAGMENTS 1 2) (IN CASSETTE 0)")
         dev_fed = vdev(V["FED"], Dx, E[1:], tag, "FED")
-        h_frag = arr("SSR CT FRAGMENT HOLE POPULATIONS K=0")
-        e_frag = arr("SSR CT FRAGMENT PARTICLE POPULATIONS K=0")
+        h_frag = arr("SSR CT FRAGMENT HOLE POPULATIONS (IN CASSETTE 0)")
+        e_frag = arr("SSR CT FRAGMENT PARTICLE POPULATIONS (IN CASSETTE 0)")
         dev_diag = max(abs(Dx[m - 1, m - 1] - (h_frag[m - 1, 0] + e_frag[m - 1, 0] - h_frag[m - 1, 1]
                                                   - e_frag[m - 1, 1])) for m in range(1, n_rep))
         compare_values(0.0, dev_fcd, TOL, f"{tag} FCD couplings vs numpy oracle, den >= 1e-3")  #TEST
@@ -356,7 +360,7 @@ def case_c2h4_dimer_44_couplings():
         compare_values(0.0, dev_diag, TOL, f"{tag} diag(Dx) = h_F + e_F - h_G - e_G of 0 -> m")  #TEST
 
         # LE_F: hole and particle on F; CT_FG: hole on F, particle on G (> 0.9 Omega of 0 -> J)
-        exc = arr("SSR EXCITON DESCRIPTORS K=0")
+        exc = arr("SSR EXCITON DESCRIPTORS (IN CASSETTE 0)")
         lab = {}
         for J in range(1, n_rep):
             om = exc[J - 1, 0]

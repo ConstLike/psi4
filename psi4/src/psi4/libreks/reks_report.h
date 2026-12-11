@@ -94,8 +94,15 @@ void set_qualified_array(Wavefunction& wfn, const std::function<std::string(cons
 void set_qualified_scalar(Wavefunction& wfn, const std::function<std::string(const std::string&)>& name,
                           const std::string& q, bool alias, double v);
 
+/// set_qualified_array with name(x) = stem + x.
+void set_qualified_array(Wavefunction& wfn, const std::string& stem, const std::string& q, bool alias,
+                         SharedMatrix M);
+
+/// set_qualified_scalar with name(x) = stem + x.
+void set_qualified_scalar(Wavefunction& wfn, const std::string& stem, const std::string& q, bool alias, double v);
+
 /// Variable name of run sector s: s = 0 keeps `name`, s > 0 gives
-/// "REKS SECTOR s <name without a leading 'REKS '>" ("SSR NTO WEIGHTS K=0" -> "REKS SECTOR 1 SSR NTO WEIGHTS K=0").
+/// "REKS SECTOR s <name without a leading 'REKS '>" ("REKS EKT POLE STRENGTHS" -> "REKS SECTOR 1 EKT POLE STRENGTHS").
 std::string sector_psivar_name(int s, const std::string& name);
 
 /// rank[mo] = position of mo when all nmo MOs of irrep 0 are sorted by (epsilon, mo) ascending.

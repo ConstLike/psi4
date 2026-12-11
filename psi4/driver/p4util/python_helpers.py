@@ -443,11 +443,10 @@ core.Wavefunction.to_file = _core_wavefunction_to_file
 # REKS wavefunctions produced with SI_REKS_CONFIGS run one SA-REKS SCF
 # followed by several independent SI post-SCF computations, one per
 # edit_list in the input list. Each SI module persists its eigensystem and
-# state properties under keys "<BASE> K=<K>" in wfn.array_variables(), where
+# state properties under keys "<BASE> (IN CASSETTE K)" in wfn.array_variables(), where
 # K is the canonical cassette index (ascending 2S, as printed; equal to the
 # position in SI_REKS_CONFIGS when the spins are typed ascending). The primary
-# alias (K=0) is also exposed under the base names without a suffix for
-# backward compatibility.
+# alias (K=0) is also exposed under the base names without a suffix.
 #
 # After wfn.to_file()/from_file(), the wavefunction is no longer a REKS
 # object, so the C++ methods wfn.SI_energies()/SI_hamiltonian()/... are
@@ -477,8 +476,25 @@ def _wfn_si(wfn: core.Wavefunction, base: str, K: Optional[int] = None) -> core.
         Canonical cassette index K (ascending 2S, as printed), as returned
         by wfn.si_list(). When None, returns the unqualified name (cassette 0).
     """
-    key = base if K is None else f"{base} (IN CASSETTE {K})"
+    key = base if K is None else _ssr_cassette_name(base, K)
     return wfn.array_variable(key)
+
+
+def _ssr_cassette_name(base: str, e: int) -> str:
+    """Variable *base* of SI cassette e: "<base> (IN CASSETTE e)"."""
+    return base + core.REKS.cassette_qualifier(e)
+
+
+def _ssr_root_name(e: int, k: int, prop: str) -> str:
+    """Property *prop* of root k of SI cassette e: "SSR ROOT k (IN CASSETTE e) <prop>"."""
+    return f"SSR ROOT {k}{core.REKS.cassette_qualifier(e)} {prop}"
+
+
+def _ssr_pair_name(e: int, I: int, J: int, prop: str) -> str:
+    """Property *prop* of the root pair I, J of SI cassette e:
+    "SSR ROOT I (IN CASSETTE e) -> ROOT J (IN CASSETTE e) <prop>"."""
+    q = core.REKS.cassette_qualifier(e)
+    return f"SSR ROOT {I}{q} -> ROOT {J}{q} {prop}"
 
 
 core.Wavefunction.si_list = _wfn_si_list
@@ -1711,32 +1727,21 @@ core.ExternalPotential.addBasis = _core_externalpotential_addbasis
 ## REKS helps
 
 
-def _reks_sector_psivar(s: int, name: str) -> str:
-    """REKS wavefunction-variable name in run sector s (C++ sector_psivar_name):
-    sector 0 keeps the name, s > 0 gives "REKS SECTOR s <tail>" with <tail> the
-    name less a leading "REKS "."""
-    if s == 0:
-        return name
-    tail = name[5:] if name.startswith("REKS ") else name
-    return f"REKS SECTOR {s} {tail}"
-
-
-def _reks_ssr_cassettes(wfn: core.Wavefunction) -> List[Tuple[int, int, int]]:
-    """(cassette e, run sector s, stored states n) of every SI cassette of *wfn* that
-    stores state properties (SI_REKS_STORE_STATES > 0), ascending in e: "SSR CASSETTES",
-    "SSR CASSETTE SECTOR K=e", "SSR STORED STATES (IN CASSETTE e)"."""
+def _reks_ssr_cassettes(wfn: core.Wavefunction) -> List[Tuple[int, int]]:
+    """(cassette e, stored states n) of every SI cassette of *wfn* that stores state
+    properties (SI_REKS_STORE_STATES > 0), ascending in e: "SSR CASSETTES",
+    "SSR STORED STATES (IN CASSETTE e)"."""
     found = []
     for e in wfn.si_list():
-        n = int(round(wfn.scalar_variable(f"SSR STORED STATES (IN CASSETTE {e})")))
+        n = int(round(wfn.scalar_variable(_ssr_cassette_name("SSR STORED STATES", e))))
         if n > 0:
-            found.append((e, int(round(wfn.scalar_variable(f"SSR CASSETTE SECTOR K={e}"))), n))
+            found.append((e, n))
     return found
 
 
-def _reks_ssr_array(wfn: core.Wavefunction, e: int, s: int, base: str, task: str) -> np.ndarray:
-    """Array "<base> K=e" of SI cassette e in run sector s; a missing array is an error
-    naming the SI_REKS_ANALYSIS task that stores it."""
-    name = _reks_sector_psivar(s, f"{base} K={e}")
+def _reks_ssr_array(wfn: core.Wavefunction, name: str, task: str) -> np.ndarray:
+    """Array variable *name* of an SI cassette; a missing array is an error naming the
+    SI_REKS_ANALYSIS task that stores it."""
     if not wfn.has_array_variable(name):
         raise ValidationError(f"REKS: '{name}' is not on the wavefunction; add {task} to "
                               f"SI_REKS_ANALYSIS.")
@@ -1758,5 +1763,5 @@ def _reks_ssr_core_active(wfn: core.Wavefunction, e: int) -> Tuple[np.ndarray, n
     1-RDMs and natural orbitals are expressed in."""
     C = wfn.array_variable("SA-REKS ORBITALS").np
     ncore = int(round(wfn.scalar_variable("REKS INACTIVE ORBITALS")))
-    n_act = int(round(wfn.scalar_variable(f"SSR ACTIVE ORBITALS (IN CASSETTE {e})")))
+    n_act = int(round(wfn.scalar_variable(_ssr_cassette_name("SSR ACTIVE ORBITALS", e))))
     return C[:, :ncore], C[:, ncore:ncore + n_act]

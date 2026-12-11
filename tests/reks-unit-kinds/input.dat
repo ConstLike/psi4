@@ -101,13 +101,13 @@ def arr(wfn, name):
     return np.asarray(wfn.array_variable(name).np).ravel()
 
 
-def check_full_manifold_rdms(wfn, label, sector, K, n_act_el, n_act_orb, spin2):
+def check_full_manifold_rdms(wfn, label, K, n_act_el, n_act_orb, spin2):
     # The roots of a cassette spanning a whole spin manifold (dimension n) are an orthonormal basis of a U(M)-invariant
     # space at M_S = S: sum_k P_k = n N/M 1 and sum_k Q_k = n 2S/M 1 in any active basis (P state 1-RDM, Q spin 1-RDM).
-    pre = f"REKS SECTOR {sector} SSR "
     n = arr(wfn, f"SSR TOTAL ENERGIES (IN CASSETTE {K})").size
-    P = sum(np.asarray(wfn.array_variable(f"{pre}1-RDM ACTIVE STATE={k} K={K}").np) for k in range(n))
-    Q = sum(np.asarray(wfn.array_variable(f"{pre}SPIN 1-RDM ACTIVE STATE={k} K={K}").np) for k in range(n))
+    rho = np.asarray(wfn.array_variable(f"SSR ACTIVE 1-RDMS (IN CASSETTE {K})").np)
+    P = sum(rho[k * n + k].reshape(n_act_orb, n_act_orb) for k in range(n))
+    Q = sum(np.asarray(wfn.array_variable(f"SSR ROOT {k} (IN CASSETTE {K}) ACTIVE SPIN 1-RDM").np) for k in range(n))
     compare_values(n * n_act_el / n_act_orb * np.eye(n_act_orb), P, 10, f"{label}: sum of the {n} state 1-RDMs")  #TEST
     compare_values(n * spin2 / n_act_orb * np.eye(n_act_orb), Q, 10, f"{label}: sum of the {n} spin 1-RDMs")  #TEST
 
@@ -161,7 +161,7 @@ compare_values(ref["h6 T"], arr(wfn, "SSR TOTAL ENERGIES (IN CASSETTE 1)")[:4], 
 q = arr(wfn, "SSR TOTAL ENERGIES (IN CASSETTE 2)")
 compare_values(ref["h6 Q"], q, 8, "reks65_uh32: SI 2S=4 roots")  #TEST
 compare_values(high_spin_roots(wfn, 5), q, 10, "reks65_uh32: SI 2S=4 roots = exact quintet roots")  #TEST
-check_full_manifold_rdms(wfn, "reks65_uh32 2S=4", 2, 2, 6, 5, 4)
+check_full_manifold_rdms(wfn, "reks65_uh32 2S=4", 2, 6, 5, 4)
 
 # The sqrt limit restarts from the converged delta 0.4 orbitals (delocalized, as at delta 0.4).
 e_sa, wfn = run(h6, {**reks65, **sqrt_limit, **grad}, "h6_reks.npy", gradient)
@@ -205,7 +205,7 @@ compare_values(1.0, n[2], 12, "reks54_uh3: SOMO (c) occupation 1")  #TEST
 compare_values(4.0, n[[0, 1, 3]].sum(), 10, "reks54_uh3: hole geminal (a,b,d) holds 4 electrons")  #TEST
 compare_values(ref["h5 D"], arr(wfn, "SSR TOTAL ENERGIES (IN CASSETTE 0)"), 8, "reks54_uh3: SI 2S=1 roots")  #TEST
 compare_values(ref["h5 Qa"], arr(wfn, "SSR TOTAL ENERGIES (IN CASSETTE 1)"), 8, "reks54_uh3: SI 2S=3 roots")  #TEST
-check_full_manifold_rdms(wfn, "reks54_uh3 2S=3", 1, 1, 5, 4, 3)
+check_full_manifold_rdms(wfn, "reks54_uh3 2S=3", 1, 5, 4, 3)
 
 e_sa, wfn = run(h5, {**reks54, **sqrt_limit}, "h5_rohf.npy")
 compare_values(ref["h5 sqrt D"], arr(wfn, "SSR TOTAL ENERGIES (IN CASSETTE 0)"), 8, "reks54_uh3 sqrt limit: SI 2S=1 roots")  #TEST

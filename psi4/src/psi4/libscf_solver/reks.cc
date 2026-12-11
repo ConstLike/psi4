@@ -1057,17 +1057,13 @@ void REKS::finalize() {
         si_computed_ = false;
         compute_si();
 
-        // Per cassette: stored state count, active orbitals and run sector.
+        // Per cassette: stored state count and active orbitals.
         for (int i = 0; i < N; ++i) {
-            set_scalar_variable("SSR CASSETTE SECTOR K=" + std::to_string(i),
-                                static_cast<double>(si_cassettes_[i].sector()));
             const std::string q = reks::report::psivar_qualifier(reks::report::PsivarBlock::Cassette, i);
-            reks::report::set_qualified_scalar(
-                *this, [](const std::string& x) { return "SSR STORED STATES" + x; }, q, i == 0,
-                static_cast<double>(si_results_[i].n_store));
-            reks::report::set_qualified_scalar(
-                *this, [](const std::string& x) { return "SSR ACTIVE ORBITALS" + x; }, q, i == 0,
-                static_cast<double>(si_cassettes_[i].n_active_orbitals()));
+            reks::report::set_qualified_scalar(*this, "SSR STORED STATES", q, i == 0,
+                                               static_cast<double>(si_results_[i].n_store));
+            reks::report::set_qualified_scalar(*this, "SSR ACTIVE ORBITALS", q, i == 0,
+                                               static_cast<double>(si_cassettes_[i].n_active_orbitals()));
         }
 
         namespace an = reks::analysis;
@@ -1280,30 +1276,26 @@ void REKS::finalize() {
 
             const int s = cassette.sector();
             const bool alias = i == 0;
-            rp::register_si_wfn_variables(*this, pctx, si_cassette_pos, s, sir, heff_of(i), props, alias,
-                                          rho_diab);
+            rp::register_si_wfn_variables(*this, pctx, si_cassette_pos, sir, heff_of(i), props, alias, rho_diab);
             if (!si_fon_published[s]) {
                 rp::register_si_fon_wfn_variables(*this, sa_cassette_, reel_.fon_state[s], s, spin2_of_sector(s));
                 si_fon_published[s] = true;
             }
             if (tasks.wants(an::kDensities))
-                rp::register_density_wfn_variables(*this, si_cassette_pos, s, rho_adiab, q_adiab,
-                                                   sir.n_prop, sir.n_store,
-                                                   sa_cassette_.n_active_orbitals(), alias);
+                rp::register_density_wfn_variables(*this, si_cassette_pos, rho_adiab, q_adiab, sir.n_prop,
+                                                   sir.n_store, sa_cassette_.n_active_orbitals(), alias);
             if (tasks.wants(an::kNto))
-                rp::register_nto_wfn_variables(*this, si_cassette_pos, s, nto, sir.n_store,
-                                               bond_views.C_act, alias);
+                rp::register_nto_wfn_variables(*this, si_cassette_pos, nto, sir.n_store, bond_views.C_act, alias);
             if (tasks.wants(an::kExciton))
-                rp::register_exciton_wfn_variables(*this, si_cassette_pos, s, exc, sir.n_prop,
-                                                   sir.n_store, bond_views.C_act, alias);
-            if (tasks.wants(an::kFragmentCouplings))
-                rp::register_coupling_wfn_variables(*this, si_cassette_pos, s, cpl, sir.n_store);
-            if (tasks.wants(an::kNoOccupations))
-                rp::register_natural_wfn_variables(*this, si_cassette_pos, s, nos, sir.n_store,
+                rp::register_exciton_wfn_variables(*this, si_cassette_pos, exc, sir.n_prop, sir.n_store,
                                                    bond_views.C_act, alias);
-            if (tasks.wants(an::kRadical))
-                rp::register_radical_wfn_variables(*this, si_cassette_pos, s, rad, sir.n_store,
+            if (tasks.wants(an::kFragmentCouplings))
+                rp::register_coupling_wfn_variables(*this, si_cassette_pos, cpl, sir.n_store, alias);
+            if (tasks.wants(an::kNoOccupations))
+                rp::register_natural_wfn_variables(*this, si_cassette_pos, nos, sir.n_store, bond_views.C_act,
                                                    alias);
+            if (tasks.wants(an::kRadical))
+                rp::register_radical_wfn_variables(*this, si_cassette_pos, rad, sir.n_store, alias);
             if (!rho_adiab.empty()) {
                 const int N = sa_cassette_.n_active_orbitals();
                 const size_t N2 = static_cast<size_t>(N) * N;

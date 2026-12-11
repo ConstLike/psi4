@@ -123,10 +123,36 @@ SharedMatrix ao_columns(const std::string& name, const SharedMatrix& C_act, cons
     return M;
 }
 
-// Name of the coupling psivar base of fragments F < G (0-based), printed 1-based.
+// Name stem of the coupling psivar of fragments F < G (0-based), printed 1-based.
 std::string coupling_name(const char* kind, const reks::pop::FragmentCouplings& c) {
-    return std::string("SSR ") + kind + " COUPLINGS " + std::to_string(c.F + 1) + " " +
-           std::to_string(c.G + 1);
+    return std::string("SSR ") + kind + " COUPLINGS (FRAGMENTS " + std::to_string(c.F + 1) + " " +
+           std::to_string(c.G + 1) + ")";
+}
+
+// "SSR ROOT I<x>" with x the cassette qualifier or "".
+std::string ssr_root(int I, const std::string& x) { return "SSR ROOT " + std::to_string(I) + x; }
+
+// "SSR ROOT I<x> -> ROOT J<x>".
+std::string ssr_pair(int I, int J, const std::string& x) {
+    return ssr_root(I, x) + " -> ROOT " + std::to_string(J) + x;
+}
+
+// "SSR ROOT k<q> <prop>" (and the unqualified name when alias) = block k, nrow x ncol, of the
+// row-major [state][nrow * ncol] array v, k < n_states.
+void set_per_root(Wavefunction& wfn, const std::string& q, bool alias, const char* prop, const double* v,
+                  int n_states, int nrow, int ncol) {
+    const size_t stride = static_cast<size_t>(nrow) * ncol;
+    for (int k = 0; k < n_states; ++k) {
+        auto name = [&](const std::string& x) { return ssr_root(k, x) + " " + prop; };
+        report::set_qualified_array(wfn, name, q, alias, flat_matrix(name(q), v + k * stride, nrow, ncol));
+    }
+}
+
+// Plural Psi4 name of the order-l (l >= 3) multipole: OCTUPOLES, HEXADECAPOLES, 2^l-POLES.
+std::string multipoles_name(int l) {
+    if (l == 3) return "OCTUPOLES";
+    if (l == 4) return "HEXADECAPOLES";
+    return std::to_string(1 << l) + "-POLES";
 }
 
 }  // namespace
@@ -920,27 +946,14 @@ void print_state_populations(const PropertyContext& ctx, const SIProperties& pro
     print_text(buf);
 }
 
-void register_si_wfn_variables(Wavefunction& wfn, const PropertyContext& ctx, int K, int s,
+void register_si_wfn_variables(Wavefunction& wfn, const PropertyContext& ctx, int K,
                                const SIResult& sir, const heff::HeffResult* heff, const SIProperties& props,
                                bool primary_alias, const rdm::DiabaticRdm& rho_diab) {
     const studio::Cassette& sa_cassette = ctx.frame.sa_cassette;
-    // Array names must not end in "DIPOLE" (Psi4 reshapes to (3,)); use "DIPOLES".
-    const std::string suf = " K=" + std::to_string(K);
     const int n      = sir.n_states;  // config-space dimension (C/H/S matrices, diabatic RDM)
     const int n_prop = sir.n_prop;    // packing count of the props arrays
     const int n_rep  = sir.n_store;   // stored states: the leading n_rep of props
     if (n < 1) return;
-
-    // set_array_variable clones, so the bare alias costs a second full copy of what it names.
-    auto record = [&](const std::string& base, SharedMatrix M) {
-        wfn.set_array_variable(report::sector_psivar_name(s, base + suf), M);
-        if (primary_alias) wfn.set_array_variable(report::sector_psivar_name(s, base), M);
-    };
-
-    // Bulk arrays carry the K-suffixed name alone; the alias would clone them.
-    auto record_k_only = [&](const std::string& base, SharedMatrix M) {
-        wfn.set_array_variable(report::sector_psivar_name(s, base + suf), M);
-    };
 
     // q = cassette qualifier; bulk (configuration-space) arrays take it alone, with no unqualified alias.
     const std::string q = report::psivar_qualifier(report::PsivarBlock::Cassette, K);
@@ -951,18 +964,16 @@ void register_si_wfn_variables(Wavefunction& wfn, const PropertyContext& ctx, in
     const bool export_config_space = reports(3);
 
     // SI eigensystem: every physical root as an array, the stored roots as scalars.
-    report::set_qualified_array(
-        wfn, [](const std::string& x) { return "SSR TOTAL ENERGIES" + x; }, q, primary_alias,
-        flat_matrix("SSR TOTAL ENERGIES" + q, sir.energies.data(), 1, sir.n_physical));
-    auto root = [](int I, const std::string& x) { return "ROOT " + std::to_string(I) + x; };
+    report::set_qualified_array(wfn, "SSR TOTAL ENERGIES", q, primary_alias,
+                                flat_matrix("SSR TOTAL ENERGIES" + q, sir.energies.data(), 1, sir.n_physical));
     for (int I = 0; I < n_rep; ++I) {
         report::set_qualified_scalar(
-            wfn, [&](const std::string& x) { return "SSR " + root(I, x) + " TOTAL ENERGY"; }, q, primary_alias,
+            wfn, [&](const std::string& x) { return ssr_root(I, x) + " TOTAL ENERGY"; }, q, primary_alias,
             sir.energies[I]);
         if (I > 0)
             report::set_qualified_scalar(
-                wfn, [&](const std::string& x) { return "SSR " + root(0, x) + " -> " + root(I, x) + " EXCITATION ENERGY"; },
-                q, primary_alias, sir.energies[I] - sir.energies[0]);
+                wfn, [&](const std::string& x) { return ssr_pair(0, I, x) + " EXCITATION ENERGY"; }, q,
+                primary_alias, sir.energies[I] - sir.energies[0]);
     }
 
     if (export_config_space)
@@ -1013,14 +1024,16 @@ void register_si_wfn_variables(Wavefunction& wfn, const PropertyContext& ctx, in
     static_assert(sizeof(std::array<double, 6>) == 6 * sizeof(double) &&
                       sizeof(std::array<double, 3>) == 3 * sizeof(double),
                   "multipole rows must be contiguous");
-    auto rows = [&](const std::string& base, const double* v, int nrow, int ncol) {
-        record(base, flat_matrix(base + suf, v, nrow, ncol));
-    };
     auto vec3 = [](const std::vector<std::array<double, 3>>& v) {
         return reinterpret_cast<const double*>(v.data());
     };
     const int n_atom = ctx.molecule->natom();
-    const int n_atom2 = n_atom * n_atom;
+    auto collection = [&](const std::string& stem, SharedMatrix M) {
+        report::set_qualified_array(wfn, stem, q, primary_alias, M);
+    };
+    auto per_root = [&](const char* prop, const double* v, int nrow, int ncol) {
+        set_per_root(wfn, q, primary_alias, prop, v, n_rep, nrow, ncol);
+    };
 
     // Pair arrays are packed upper-triangular over n_prop (si_pair_index); the stored ones
     // hold the pairs of the leading n_rep states, packed over n_rep. The pair (I, J) is read
@@ -1028,77 +1041,99 @@ void register_si_wfn_variables(Wavefunction& wfn, const PropertyContext& ctx, in
     // magnetic/velocity moments and the rotatory strengths odd.
     const std::vector<int> pair_rows = leading_pair_rows(n_rep, n_prop);
     const int n_pairs = static_cast<int>(pair_rows.size());
-    auto pair_array = [&](const std::string& base, const double* v, int ncol) {
-        record(base, gathered_rows(base + suf, v, ncol, pair_rows));
+    // Collection "<stem><q>" (stored pairs x ncol, packed) and "SSR ROOT 0<q> -> ROOT J<q> <prop>" (1 x ncol).
+    auto pair_vectors = [&](const std::string& stem, const char* prop, const double* v, int ncol) {
+        collection(stem, gathered_rows(stem + q, v, ncol, pair_rows));
+        for (int J = 1; J < n_rep; ++J) {
+            auto name = [&](const std::string& x) { return ssr_pair(0, J, x) + " " + prop; };
+            const size_t row = static_cast<size_t>(reks::si_pair_index(0, J, n_prop));
+            report::set_qualified_array(wfn, name, q, primary_alias, flat_matrix(name(q), v + row * ncol, 1, ncol));
+        }
+    };
+    // Collection "<stem><q>" (n_rep x n_rep, M_JI = parity M_IJ, zero diagonal) and the scalars
+    // "SSR ROOT 0<q> -> ROOT J<q> <prop>".
+    auto pair_scalars = [&](const std::string& stem, const char* prop, const std::vector<double>& v,
+                            double parity) {
+        auto M = std::make_shared<Matrix>(stem + q, n_rep, n_rep);
+        for (int I = 0; I < n_rep; ++I)
+            for (int J = I + 1; J < n_rep; ++J) {
+                const double x = v[reks::si_pair_index(I, J, n_prop)];
+                M->set(0, I, J, x);
+                M->set(0, J, I, parity * x);
+            }
+        collection(stem, M);
+        for (int J = 1; J < n_rep; ++J)
+            report::set_qualified_scalar(
+                wfn, [&](const std::string& x) { return ssr_pair(0, J, x) + " " + prop; }, q, primary_alias,
+                v[reks::si_pair_index(0, J, n_prop)]);
     };
 
-    if (stored(an::kDipole, props.perm_dipole)) {
-        rows("SSR PERMANENT DIPOLES", vec3(props.perm_dipole), n_rep, 3);
-        if (n_rep > 1) {
-            auto ddm = std::make_shared<Matrix>("SSR DIFFERENCE DIPOLES" + suf, n_rep - 1, 3);
-            for (int I = 1; I < n_rep; ++I)
-                for (int a = 0; a < 3; ++a)
-                    ddm->set(0, I - 1, a, props.perm_dipole[I][a] - props.perm_dipole[0][a]);
-            record("SSR DIFFERENCE DIPOLES", ddm);
-        }
-    }
+    if (stored(an::kDipole, props.perm_dipole)) per_root("DIPOLE", vec3(props.perm_dipole), 1, 3);
     if (n_pairs > 0 && stored(an::kTransitionDipole, props.trans_dipole)) {
-        pair_array("SSR TRANSITION DIPOLES", vec3(props.trans_dipole), 3);
-        pair_array("SSR OSCILLATOR STRENGTHS", props.osc_str.data(), 1);
+        pair_vectors("SSR ELECTRIC TRANSITION DIPOLE MOMENTS (LEN)", "ELECTRIC TRANSITION DIPOLE MOMENT (LEN)",
+                     vec3(props.trans_dipole), 3);
+        pair_scalars("SSR OSCILLATOR STRENGTHS (LEN)", "OSCILLATOR STRENGTH (LEN)", props.osc_str, 1.0);
     }
     if (n_pairs > 0 && stored(an::kETdmVel, props.vel_dipole)) {
-        pair_array("SSR VELOCITY TRANSITION DIPOLES", vec3(props.vel_dipole), 3);
-        pair_array("SSR OSCILLATOR STRENGTHS VELOCITY", props.osc_vel.data(), 1);
+        pair_vectors("SSR ELECTRIC TRANSITION DIPOLE MOMENTS (VEL)", "ELECTRIC TRANSITION DIPOLE MOMENT (VEL)",
+                     vec3(props.vel_dipole), 3);
+        pair_scalars("SSR OSCILLATOR STRENGTHS (VEL)", "OSCILLATOR STRENGTH (VEL)", props.osc_vel, 1.0);
     }
     if (n_pairs > 0 && stored(an::kMTdm, props.mag_dipole)) {
-        pair_array("SSR MAGNETIC TRANSITION DIPOLES", vec3(props.mag_dipole), 3);
-        auto rot = std::make_shared<Matrix>("SSR ROTATORY STRENGTHS" + suf, n_pairs, 2);
-        for (int t = 0; t < n_pairs; ++t) {
-            rot->set(0, t, 0, props.rot_len[pair_rows[t]]);
-            rot->set(0, t, 1, props.rot_vel[pair_rows[t]]);
-        }
-        record("SSR ROTATORY STRENGTHS", rot);
+        pair_vectors("SSR MAGNETIC TRANSITION DIPOLE MOMENTS", "MAGNETIC TRANSITION DIPOLE MOMENT",
+                     vec3(props.mag_dipole), 3);
+        pair_scalars("SSR ROTATORY STRENGTHS (LEN)", "ROTATORY STRENGTH (LEN)", props.rot_len, -1.0);
+        pair_scalars("SSR ROTATORY STRENGTHS (VEL)", "ROTATORY STRENGTH (VEL)", props.rot_vel, -1.0);
     }
 
     // Quadrupoles packed xx,xy,xz,yy,yz,zz (origin 0), raw Q and Theta = Q - tr(Q)/3 * 1.
     if (stored(an::kQuadrupole, props.quad)) {
-        rows("SSR QUADRUPOLES", reinterpret_cast<const double*>(props.quad.data()), n_rep, 6);
+        collection("SSR QUADRUPOLES",
+                   flat_matrix("SSR QUADRUPOLES" + q, reinterpret_cast<const double*>(props.quad.data()), n_rep, 6));
         std::vector<std::array<double, 6>> theta(n_rep);
         std::transform(props.quad.begin(), props.quad.begin() + n_rep, theta.begin(), traceless);
-        rows("SSR TRACELESS QUADRUPOLES", reinterpret_cast<const double*>(theta.data()), n_rep, 6);
+        collection("SSR TRACELESS QUADRUPOLES",
+                   flat_matrix("SSR TRACELESS QUADRUPOLES" + q, reinterpret_cast<const double*>(theta.data()),
+                               n_rep, 6));
     }
     if (n_pairs > 0 && stored(an::kTransitionQuadrupole, props.tr_quad))
-        pair_array("SSR TRANSITION QUADRUPOLES",
-                   reinterpret_cast<const double*>(props.tr_quad.data()), 6);
+        collection("SSR TRANSITION QUADRUPOLES",
+                   gathered_rows("SSR TRANSITION QUADRUPOLES" + q,
+                                 reinterpret_cast<const double*>(props.tr_quad.data()), 6, pair_rows));
 
     // Orders l >= 3: states [state][comp], pairs [pair][comp], comp in ao_multipoles order.
     for (size_t k = 0; k < props.mpole.size() && n_rep > 0; ++k) {
         const int l = static_cast<int>(k) + 3;
         const int nc = (l + 1) * (l + 2) / 2;
-        const std::string L = " L=" + std::to_string(l);
-        rows("SSR MULTIPOLES" + L, props.mpole[k].data(), n_rep, nc);
-        if (n_pairs > 0) pair_array("SSR TRANSITION MULTIPOLES" + L, props.tr_mpole[k].data(), nc);
+        const std::string states = "SSR " + multipoles_name(l);
+        collection(states, flat_matrix(states + q, props.mpole[k].data(), n_rep, nc));
+        if (n_pairs > 0) {
+            const std::string pairs = "SSR TRANSITION " + multipoles_name(l);
+            collection(pairs, gathered_rows(pairs + q, props.tr_mpole[k].data(), nc, pair_rows));
+        }
     }
 
     // Charges [state or pair][atom]; bond indices [state][A * n_atom + B] (B[D] + B[Q] for
     // 2S > 0).
     if (stored(an::kMullikenCharges, props.charges_M))
-        rows("SSR MULLIKEN CHARGES", props.charges_M.data(), n_rep, n_atom);
+        per_root("MULLIKEN CHARGES", props.charges_M.data(), 1, n_atom);
     if (stored(an::kLowdinCharges, props.charges_L))
-        rows("SSR LOWDIN CHARGES", props.charges_L.data(), n_rep, n_atom);
+        per_root("LOWDIN CHARGES", props.charges_L.data(), 1, n_atom);
     if (n_pairs > 0 && stored(an::kTransitionCharges, props.tr_charges_M)) {
-        pair_array("SSR TRANSITION MULLIKEN CHARGES", props.tr_charges_M.data(), n_atom);
-        pair_array("SSR TRANSITION LOWDIN CHARGES", props.tr_charges_L.data(), n_atom);
+        pair_vectors("SSR TRANSITION MULLIKEN CHARGES", "TRANSITION MULLIKEN CHARGES", props.tr_charges_M.data(),
+                     n_atom);
+        pair_vectors("SSR TRANSITION LOWDIN CHARGES", "TRANSITION LOWDIN CHARGES", props.tr_charges_L.data(),
+                     n_atom);
     }
     // Spin populations of 2S > 0 states at M_S = S [state][atom].
     if (stored(an::kMullikenSpins, props.spins_M))
-        rows("SSR MULLIKEN SPINS", props.spins_M.data(), n_rep, n_atom);
+        per_root("MULLIKEN SPINS", props.spins_M.data(), 1, n_atom);
     if (stored(an::kLowdinSpins, props.spins_L))
-        rows("SSR LOWDIN SPINS", props.spins_L.data(), n_rep, n_atom);
+        per_root("LOWDIN SPINS", props.spins_L.data(), 1, n_atom);
     if (stored(an::kMayerIndices, props.mayer))
-        rows("SSR MAYER INDICES", props.mayer.data(), n_rep, n_atom2);
+        per_root("MAYER INDICES", props.mayer.data(), n_atom, n_atom);
     if (stored(an::kWibergLowdinIndices, props.wiberg))
-        rows("SSR WIBERG LOWDIN INDICES", props.wiberg.data(), n_rep, n_atom2);
+        per_root("WIBERG LOWDIN INDICES", props.wiberg.data(), n_atom, n_atom);
 
     // Cross-state diabatic 1-RDM rho^(KL) = <K|E_pq|L>, ordered (K != L blocks are not
     // symmetrized; (L,K) is the transpose), K/L over config space. Row j is
@@ -1112,20 +1147,20 @@ void register_si_wfn_variables(Wavefunction& wfn, const PropertyContext& ctx, in
             if (v != 0.0) ++nnz;
         if (nnz > 0) {
             auto rho_mat = std::make_shared<Matrix>(
-                "SSR 1-RDM DIABATIC SPARSE" + suf, static_cast<int>(nnz), 2);
+                "SSR CONFIGURATION 1-RDMS SPARSE" + q, static_cast<int>(nnz), 2);
             double** dst = rho_mat->pointer(0);
             size_t j = 0;
-            for (int K = 0; K < rho_diab.n_si; ++K)
-                for (size_t z = rho_diab.row_ptr[K]; z < rho_diab.row_ptr[K + 1]; ++z) {
+            for (int k = 0; k < rho_diab.n_si; ++k)
+                for (size_t z = rho_diab.row_ptr[k]; z < rho_diab.row_ptr[k + 1]; ++z) {
                     if (rho_diab.val[z] == 0.0) continue;
                     const size_t flat =
-                        (static_cast<size_t>(K) * rho_diab.n_si + rho_diab.col_L[z]) * N2 +
+                        (static_cast<size_t>(k) * rho_diab.n_si + rho_diab.col_L[z]) * N2 +
                         rho_diab.col_pq[z];
                     dst[j][0] = static_cast<double>(flat);
                     dst[j][1] = rho_diab.val[z];
                     ++j;
                 }
-            record_k_only("SSR 1-RDM DIABATIC SPARSE", rho_mat);
+            bulk(rho_mat);
         }
     }
 }
@@ -1153,10 +1188,9 @@ void register_fon_generation(Wavefunction& wfn, const std::string& label, const 
     auto sign = std::make_shared<Matrix>(stem + " ROOT SIGNS" + q, max_orb, nc);
     report::fill_fon_columns(sa_cassette, fam, fons.layers[gen], gen, cells, *fon, *gems, *sign);
     const bool alias = s == 0;
-    report::set_qualified_array(wfn, [&](const std::string& x) { return stem + x; }, q, alias, fon);
-    report::set_qualified_array(wfn, [&](const std::string& x) { return stem + " GEMINALS" + x; }, q, alias, gems);
-    report::set_qualified_array(wfn, [&](const std::string& x) { return stem + " ROOT SIGNS" + x; }, q, alias,
-                                sign);
+    report::set_qualified_array(wfn, stem, q, alias, fon);
+    report::set_qualified_array(wfn, stem + " GEMINALS", q, alias, gems);
+    report::set_qualified_array(wfn, stem + " ROOT SIGNS", q, alias, sign);
 }
 
 }  // namespace
@@ -1339,34 +1373,27 @@ void print_state_nto(const PropertyContext& ctx, const StateNTO& nto,
     print_text(buf);
 }
 
-void register_nto_wfn_variables(Wavefunction& wfn, int K, int s, const StateNTO& nto,
-                                int n_store, const SharedMatrix& C_act, bool primary_alias) {
+void register_nto_wfn_variables(Wavefunction& wfn, int K, const StateNTO& nto, int n_store,
+                                const SharedMatrix& C_act, bool primary_alias) {
     const std::vector<int> pairs = leading_pair_rows(std::min(n_store, nto.n_rep), nto.n_rep);
     if (pairs.empty()) return;
     const int N = nto.n_active;
     const size_t N2 = static_cast<size_t>(N) * N;
-    const std::string suf = " K=" + std::to_string(K);
-    auto record = [&](const std::string& base, SharedMatrix M) {
-        wfn.set_array_variable(report::sector_psivar_name(s, base + suf), M);
-        if (primary_alias) wfn.set_array_variable(report::sector_psivar_name(s, base), M);
-    };
+    const std::string q = report::psivar_qualifier(report::PsivarBlock::Cassette, K);
 
-    record("SSR NTO WEIGHTS", gathered_rows("SSR NTO WEIGHTS" + suf, nto.weights.data(), N, pairs));
+    report::set_qualified_array(wfn, "SSR NTO WEIGHTS", q, primary_alias,
+                                gathered_rows("SSR NTO WEIGHTS" + q, nto.weights.data(), N, pairs));
 
-    // set_array_variable clones: the bare alias is kept for the pairs 0 -> J only.
-    auto to_ao = [&](const std::string& base, const double* X, bool alias) {
-        auto M = ao_columns(base + suf, C_act, X, N);
-        wfn.set_array_variable(report::sector_psivar_name(s, base + suf), M);
-        if (alias) wfn.set_array_variable(report::sector_psivar_name(s, base), M);
+    // AO-sized: the cassette-qualified name alone.
+    auto to_ao = [&](const std::string& name, const double* X) {
+        wfn.set_array_variable(name, ao_columns(name, C_act, X, N));
     };
     const int m = std::min(n_store, nto.n_rep);
     for (int I = 0; I < m; ++I) {
         for (int J = I + 1; J < m; ++J) {
             const size_t t = static_cast<size_t>(reks::si_pair_index(I, J, nto.n_rep));
-            const std::string tr = " AO ROOT " + std::to_string(I) + " -> ROOT " + std::to_string(J);
-            const bool alias = primary_alias && I == 0;
-            to_ao("SSR NTO HOLES" + tr, &nto.holes[t * N2], alias);
-            to_ao("SSR NTO PARTICLES" + tr, &nto.particles[t * N2], alias);
+            to_ao(ssr_pair(I, J, q) + " NTO HOLES", &nto.holes[t * N2]);
+            to_ao(ssr_pair(I, J, q) + " NTO PARTICLES", &nto.particles[t * N2]);
         }
     }
 }
@@ -1452,69 +1479,53 @@ void print_state_natural(const PropertyContext& ctx, const StateNaturalOrbitals&
     outfile->Printf("    ---------------\n");
 }
 
-void register_natural_wfn_variables(Wavefunction& wfn, int K, int s,
-                                    const StateNaturalOrbitals& nos, int n_store,
+void register_natural_wfn_variables(Wavefunction& wfn, int K, const StateNaturalOrbitals& nos, int n_store,
                                     const SharedMatrix& C_act, bool primary_alias) {
     const int n_rep = std::min(n_store, nos.n_states);
     const int N     = nos.n_active;
     if (n_rep < 1 || N < 1) return;
 
-    const std::string suf_K = " K=" + std::to_string(K);
+    const std::string q = report::psivar_qualifier(report::PsivarBlock::Cassette, K);
     const size_t N2 = static_cast<size_t>(N) * N;
 
-    auto record = [&](const std::string& base_with_state, SharedMatrix M) {
-        wfn.set_array_variable(report::sector_psivar_name(s, base_with_state + suf_K), M);
-        if (primary_alias) wfn.set_array_variable(report::sector_psivar_name(s, base_with_state), M);
-    };
-
-    record("SSR NATURAL OCCUPATIONS",
-           flat_matrix("SSR NATURAL OCCUPATIONS" + suf_K, nos.occupations.data(), n_rep, N));
-
-    // Per state: U^(k) (active basis, row-major N x N), C_act U^(k) (AO).
+    set_per_root(wfn, q, primary_alias, "NATURAL OCCUPATIONS", nos.occupations.data(), n_rep, 1, N);
+    // Per state, qualified only: U^(k) (active basis, row-major N x N) and C_act U^(k) (AO).
     for (int k = 0; k < n_rep; ++k) {
-        const std::string suf_S = " STATE=" + std::to_string(k);
         const double* U_k = &nos.orbitals[k * N2];
-        record("SSR NATURAL ORBITALS ACTIVE" + suf_S,
-               flat_matrix("SSR NATURAL ORBITALS ACTIVE" + suf_K + suf_S, U_k, N, N));
-        record("SSR NATURAL ORBITALS AO" + suf_S,
-               ao_columns("SSR NATURAL ORBITALS AO" + suf_K + suf_S, C_act, U_k, N));
+        const std::string active = ssr_root(k, q) + " ACTIVE NATURAL ORBITALS";
+        wfn.set_array_variable(active, flat_matrix(active, U_k, N, N));
+        const std::string ao = ssr_root(k, q) + " NATURAL ORBITALS";
+        wfn.set_array_variable(ao, ao_columns(ao, C_act, U_k, N));
     }
 }
 
-void register_density_wfn_variables(Wavefunction& wfn, int K, int s,
-                                    const std::vector<double>& rho_adiab,
+void register_density_wfn_variables(Wavefunction& wfn, int K, const std::vector<double>& rho_adiab,
                                     const std::vector<double>& q_adiab, int n_prop,
                                     int n_store, int N_act, bool primary_alias) {
     const int n_rep = std::min(n_store, n_prop);
     const int N = N_act;
     if (rho_adiab.empty() || n_rep < 1 || N < 1) return;
     const size_t N2 = static_cast<size_t>(N) * N;
-    const std::string suf = " K=" + std::to_string(K);
+    const std::string q = report::psivar_qualifier(report::PsivarBlock::Cassette, K);
 
-    // State densities rho^(k) = block (k, k), row-major N x N, and of a 2S > 0 state its
-    // spin density Q^(k) at M_S = S.
-    auto state_blocks = [&](const std::string& name, const std::vector<double>& X) {
+    // Spin density Q^(k) of a 2S > 0 state at M_S = S = block (k, k), row-major N x N.
+    if (!q_adiab.empty())
         for (int k = 0; k < n_rep; ++k) {
-            const std::string base = name + " STATE=" + std::to_string(k);
-            auto M = flat_matrix(name + suf + " STATE=" + std::to_string(k),
-                                 &X[(static_cast<size_t>(k) * n_prop + k) * N2], N, N);
-            wfn.set_array_variable(report::sector_psivar_name(s, base + suf), M);
-            if (primary_alias) wfn.set_array_variable(report::sector_psivar_name(s, base), M);
+            auto name = [&](const std::string& x) { return ssr_root(k, x) + " ACTIVE SPIN 1-RDM"; };
+            report::set_qualified_array(wfn, name, q, primary_alias,
+                                        flat_matrix(name(q), &q_adiab[(static_cast<size_t>(k) * n_prop + k) * N2],
+                                                    N, N));
         }
-    };
-    state_blocks("SSR 1-RDM ACTIVE", rho_adiab);
-    if (!q_adiab.empty()) state_blocks("SSR SPIN 1-RDM ACTIVE", q_adiab);
 
     // Adiabatic 1-RDM rho^(IJ) = <I|E_pq|J> (bra I; the (J,I) block is the transpose,
     // off-diagonal blocks are not symmetrized): rows I*n_rep+J, cols p*N+q, gathered
-    // from rdm::adiabatic's blocks I*n_prop+J.
+    // from rdm::adiabatic's blocks I*n_prop+J; the state density rho^(k) is row k*n_rep+k.
     std::vector<int> blocks;
     blocks.reserve(static_cast<size_t>(n_rep) * n_rep);
     for (int I = 0; I < n_rep; ++I)
         for (int J = 0; J < n_rep; ++J) blocks.push_back(I * n_prop + J);
-    const std::string adiab = "SSR 1-RDM ADIABATIC" + suf;
-    wfn.set_array_variable(report::sector_psivar_name(s, adiab),
-                           gathered_rows(adiab, rho_adiab.data(), static_cast<int>(N2), blocks));
+    const std::string adiab = "SSR ACTIVE 1-RDMS" + q;
+    wfn.set_array_variable(adiab, gathered_rows(adiab, rho_adiab.data(), static_cast<int>(N2), blocks));
 }
 
 void print_state_radical(const PropertyContext& ctx, const naturals::RadicalIndices& rad,
@@ -1559,19 +1570,12 @@ void print_state_radical(const PropertyContext& ctx, const naturals::RadicalIndi
     print_text(buf);
 }
 
-void register_radical_wfn_variables(Wavefunction& wfn, int K, int s,
-                                    const naturals::RadicalIndices& rad, int n_store,
+void register_radical_wfn_variables(Wavefunction& wfn, int K, const naturals::RadicalIndices& rad, int n_store,
                                     bool primary_alias) {
     const int m = std::min(n_store, rad.n_states);
-    if (m < 1) return;
-    const std::string suf = " K=" + std::to_string(K);
-    const std::string idx = "SSR RADICAL INDICES";
-    auto M = flat_matrix(idx + suf, rad.indices.data(), m, reks::naturals::kRadColumns);
-    wfn.set_array_variable(report::sector_psivar_name(s, idx + suf), M);
-    if (primary_alias) wfn.set_array_variable(report::sector_psivar_name(s, idx), M);
-    const std::string up = "SSR UNPAIRED ATOMIC POPULATIONS";
-    wfn.set_array_variable(report::sector_psivar_name(s, up + suf),
-                           flat_matrix(up + suf, rad.unpaired.data(), m, rad.n_atom));
+    const std::string q = report::psivar_qualifier(report::PsivarBlock::Cassette, K);
+    set_per_root(wfn, q, primary_alias, "RADICAL INDICES", rad.indices.data(), m, 1, reks::naturals::kRadColumns);
+    set_per_root(wfn, q, primary_alias, "UNPAIRED ATOMIC POPULATIONS", rad.unpaired.data(), m, 1, rad.n_atom);
 }
 
 std::vector<pop::ExcitonDescriptors> compute_state_exciton(const PropertyContext& ctx,
@@ -1762,7 +1766,7 @@ void print_state_exciton(const PropertyContext& ctx,
     print_text(buf);
 }
 
-void register_exciton_wfn_variables(Wavefunction& wfn, int K, int s,
+void register_exciton_wfn_variables(Wavefunction& wfn, int K,
                                     const std::vector<pop::ExcitonDescriptors>& exc, int n_rep,
                                     int n_store, const SharedMatrix& C_act, bool primary_alias) {
     // exc is packed over the pairs of n_rep states; the stored pairs are those of the
@@ -1776,10 +1780,9 @@ void register_exciton_wfn_variables(Wavefunction& wfn, int K, int s,
     const int n_atom = static_cast<int>(exc.front().hole_atoms.size());
     const int n_frag = static_cast<int>(exc.front().hole_fragments.size());
     const bool fragments = has_fragments(exc);
-    const std::string suf = " K=" + std::to_string(K);
-    auto record = [&](const std::string& base, SharedMatrix M) {
-        wfn.set_array_variable(report::sector_psivar_name(s, base + suf), M);
-        if (primary_alias) wfn.set_array_variable(report::sector_psivar_name(s, base), M);
+    const std::string q = report::psivar_qualifier(report::PsivarBlock::Cassette, K);
+    auto record = [&](const std::string& stem, const double* v, int ncol) {
+        report::set_qualified_array(wfn, stem, q, primary_alias, flat_matrix(stem + q, v, n_trans, ncol));
     };
 
     std::vector<double> mom(static_cast<size_t>(n_trans) * reks::pop::kExcColumns);
@@ -1794,24 +1797,23 @@ void register_exciton_wfn_variables(Wavefunction& wfn, int K, int s,
         std::copy(e.omega_atoms.begin(), e.omega_atoms.end(), &om[t * n_atom2]);
         std::copy(e.delta_eigenvalues.begin(), e.delta_eigenvalues.end(), &ev[static_cast<size_t>(t) * N]);
     }
-    record("SSR EXCITON DESCRIPTORS",
-           flat_matrix("SSR EXCITON DESCRIPTORS" + suf, mom.data(), n_trans, reks::pop::kExcColumns));
-    record("SSR DIFFERENCE DENSITY EIGENVALUES",
-           flat_matrix("SSR DIFFERENCE DENSITY EIGENVALUES" + suf, ev.data(), n_trans, N));
-    if (fragments)
-        record("SSR CT FRAGMENT DESCRIPTORS",
-               flat_matrix("SSR CT FRAGMENT DESCRIPTORS" + suf, frag.data(), n_trans, reks::pop::kFragColumns));
-    wfn.set_array_variable(report::sector_psivar_name(s, "SSR CT OMEGA ATOMS" + suf),
-                           flat_matrix("SSR CT OMEGA ATOMS" + suf, om.data(), n_trans, static_cast<int>(n_atom2)));
+    record("SSR EXCITON DESCRIPTORS", mom.data(), reks::pop::kExcColumns);
+    record("SSR DIFFERENCE DENSITY EIGENVALUES", ev.data(), N);
+    if (fragments) record("SSR CT FRAGMENT DESCRIPTORS", frag.data(), reks::pop::kFragColumns);
+    // Rows = pairs, columns = atom pairs (n_atom^2): bulk, qualified only.
+    {
+        const std::string name = "SSR CT OMEGA ATOMS" + q;
+        wfn.set_array_variable(name, flat_matrix(name, om.data(), n_trans, static_cast<int>(n_atom2)));
+    }
 
-    // Rows = pairs, columns = atoms (or fragments): one field of every entry.
-    auto rows_of = [&](const std::string& base,
+    // Rows = pairs, columns = atoms (or fragments): one field of every entry; qualified only.
+    auto rows_of = [&](const std::string& stem,
                        const std::vector<double> reks::pop::ExcitonDescriptors::*field, int ncol) {
-        auto M = std::make_shared<Matrix>(base + suf, n_trans, ncol);
+        auto M = std::make_shared<Matrix>(stem + q, n_trans, ncol);
         for (int t = 0; t < n_trans; ++t)
             std::copy((exc[pairs[t]].*field).begin(), (exc[pairs[t]].*field).end(),
                       M->pointer(0)[t]);
-        wfn.set_array_variable(report::sector_psivar_name(s, base + suf), M);
+        wfn.set_array_variable(M->name(), M);
     };
     rows_of("SSR EXCITON HOLE POPULATIONS", &reks::pop::ExcitonDescriptors::hole_atoms, n_atom);
     rows_of("SSR EXCITON PARTICLE POPULATIONS", &reks::pop::ExcitonDescriptors::particle_atoms, n_atom);
@@ -1825,10 +1827,8 @@ void register_exciton_wfn_variables(Wavefunction& wfn, int K, int s,
     // AO natural difference orbitals C_act V of every pair, columns by ascending eigenvalue.
     for (int I = 0, t = 0; I < m; ++I) {
         for (int J = I + 1; J < m; ++J, ++t) {
-            const std::string name =
-                "SSR NDO AO ROOT " + std::to_string(I) + " -> ROOT " + std::to_string(J) + suf;
-            wfn.set_array_variable(report::sector_psivar_name(s, name),
-                                   ao_columns(name, C_act, exc[pairs[t]].delta_eigenvectors.data(), N));
+            const std::string name = ssr_pair(I, J, q) + " NDO";
+            wfn.set_array_variable(name, ao_columns(name, C_act, exc[pairs[t]].delta_eigenvectors.data(), N));
         }
     }
 }
@@ -2017,19 +2017,19 @@ void print_fragment_couplings(const PropertyContext& ctx,
     print_text(buf);
 }
 
-void register_coupling_wfn_variables(Wavefunction& wfn, int K, int s,
-                                     const std::vector<pop::FragmentCouplings>& cpl, int n_store) {
-    const std::string suf = " K=" + std::to_string(K);
+void register_coupling_wfn_variables(Wavefunction& wfn, int K, const std::vector<pop::FragmentCouplings>& cpl,
+                                     int n_store, bool primary_alias) {
+    const std::string q = report::psivar_qualifier(report::PsivarBlock::Cassette, K);
     for (const auto& c : cpl) {
         const int m = std::min(n_store, c.n_rep);
         // Leading k x k block of the n x n matrix v (couplings over all c.n_rep states).
-        auto record = [&](const std::string& base, const std::vector<double>& v, int n, int k) {
+        auto record = [&](const std::string& stem, const std::vector<double>& v, int n, int k) {
             if (k < 1) return;
-            auto M = std::make_shared<Matrix>(base + suf, k, k);
+            auto M = std::make_shared<Matrix>(stem + q, k, k);
             for (int r = 0; r < k; ++r)
                 std::copy(&v[static_cast<size_t>(r) * n], &v[static_cast<size_t>(r) * n + k],
                           M->pointer(0)[r]);
-            wfn.set_array_variable(report::sector_psivar_name(s, base + suf), M);
+            report::set_qualified_array(wfn, stem, q, primary_alias, M);
         };
         record(coupling_name("FCD LOWDIN", c), c.fcd_lowdin, c.n_rep, m);
         record(coupling_name("FCD MULLIKEN", c), c.fcd_mulliken, c.n_rep, m);

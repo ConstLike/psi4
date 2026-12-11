@@ -110,14 +110,17 @@ uhf_mol.set_multiplicity(6)
 _, host = energy("hf", return_wfn=True, molecule=uhf_mol)
 off = ~np.eye(5, dtype=bool)
 dev = np.zeros(7)
-for pre, K, spin2 in (("SSR ", 0, 1), ("REKS SECTOR 1 SSR ", 1, 3)):
-    arr = lambda name: np.asarray(wfn.array_variable(pre + name + f" K={K}").np)
-    mayer, wiberg, spM, spL, rad = (arr("MAYER INDICES"), arr("WIBERG LOWDIN INDICES"), arr("MULLIKEN SPINS"),
-                                    arr("LOWDIN SPINS"), arr("RADICAL INDICES"))
-    for k in range(spM.shape[0]):
-        P = arr(f"1-RDM ACTIVE STATE={k}")
-        Q = arr(f"SPIN 1-RDM ACTIVE STATE={k}")
-        C = arr(f"NATURAL ORBITALS AO STATE={k}") @ arr(f"NATURAL ORBITALS ACTIVE STATE={k}").T
+for K, spin2 in ((0, 1), (1, 3)):
+    n_rep = int(wfn.variable(f"SSR STORED STATES (IN CASSETTE {K})"))
+    arr = lambda k, prop: np.asarray(wfn.array_variable(f"SSR ROOT {k} (IN CASSETTE {K}) {prop}").np)
+    per_root = lambda prop: np.array([arr(k, prop).ravel() for k in range(n_rep)])
+    mayer, wiberg, spM, spL, rad = (per_root("MAYER INDICES"), per_root("WIBERG LOWDIN INDICES"),
+                                    per_root("MULLIKEN SPINS"), per_root("LOWDIN SPINS"), per_root("RADICAL INDICES"))
+    rho = np.asarray(wfn.array_variable(f"SSR ACTIVE 1-RDMS (IN CASSETTE {K})").np)
+    for k in range(n_rep):
+        P = rho[k * n_rep + k].reshape(5, 5)
+        Q = arr(k, "ACTIVE SPIN 1-RDM")
+        C = arr(k, "NATURAL ORBITALS") @ arr(k, "ACTIVE NATURAL ORBITALS").T
         host.Da().np[:] = C @ (0.5 * (P + Q)) @ C.T
         host.Db().np[:] = C @ (0.5 * (P - Q)) @ C.T
         oeprop(host, "MAYER_INDICES", "WIBERG_LOWDIN_INDICES", "LOWDIN_CHARGES", title="UHF ORACLE")

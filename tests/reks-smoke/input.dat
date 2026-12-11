@@ -73,10 +73,13 @@ compare_values(e_ssr[1], variable("CURRENT ENERGY"), 10, "H2O (2,2) HF: CURRENT 
 compare_values(ref["h2o_grad_s1"], g.np, 6, "H2O (2,2) HF: S1 gradient")  #TEST
 compare_values(0.0, float(np.abs(g.np.sum(axis=0)).max()), 9, "H2O (2,2) HF: translational sum of the S1 gradient")  #TEST
 d = wfn.array_variable("SSR NAC 0 1 CASSETTE 0").np
-p01 = wfn.array_variable("SSR VELOCITY TRANSITION DIPOLES K=0").np[0]
+p01 = wfn.array_variable("SSR ELECTRIC TRANSITION DIPOLE MOMENTS (VEL) (IN CASSETTE 0)").np[0]
 compare_values(-p01, d.sum(axis=0), 7, "H2O (2,2) HF: NAC sum rule sum_A d_A = -p_01")  #TEST
-compare_values(ref["h2o_fosc"], wfn.array_variable("SSR OSCILLATOR STRENGTHS K=0").np.ravel(), 5e-5, "H2O (2,2) HF: oscillator strengths 0-1, 0-2, 1-2")  #TEST
-compare_values(ref["h2o_dipoles"], wfn.array_variable("SSR PERMANENT DIPOLES K=0").np, 2e-6, "H2O (2,2) HF: permanent dipoles S0, S1, S2 (a.u.)")  #TEST
+f_len = wfn.array_variable("SSR OSCILLATOR STRENGTHS (LEN) (IN CASSETTE 0)").np
+compare_values(ref["h2o_fosc"], f_len[np.triu_indices(f_len.shape[0], 1)], 5e-5, "H2O (2,2) HF: oscillator strengths 0-1, 0-2, 1-2")  #TEST
+compare_values(f_len[0, 2], wfn.variable("SSR ROOT 0 -> ROOT 2 OSCILLATOR STRENGTH (LEN)"), 12, "H2O (2,2) HF: f(0->2) scalar = collection entry")  #TEST
+mu = np.array([wfn.variable(f"SSR ROOT {k} (IN CASSETTE 0) DIPOLE") for k in range(f_len.shape[0])])
+compare_values(ref["h2o_dipoles"], mu, 2e-6, "H2O (2,2) HF: permanent dipoles S0, S1, S2 (a.u.)")  #TEST
 
 # (2,2) H2 BHHLYP, TRAH: SA ensemble over a singlet and a triplet sector; SI cassette 0 (2S = 0) and 1 (2S = 2).
 setup({"reks": [2, 2], "reks_use_trah": True, "reks_gvb_diis": False,

@@ -91,7 +91,7 @@ compare_values(g_roots[0], g_s0.np, 12, "SI_REKS_GRAD [[-1]]: gradient() returns
 compare_values(ssr(wfn, 0), variable("CURRENT ENERGY"), 10, "SI_REKS_GRAD [[-1]]: CURRENT ENERGY = E(S0)")  #TEST
 compare_values(0.0, max(float(np.abs(g.sum(axis=0)).max()) for g in g_roots), 9, "SI root gradients: translational sums vanish")  #TEST
 
-p_vel = wfn.array_variable("SSR VELOCITY TRANSITION DIPOLES K=0").np
+p_vel = wfn.array_variable("SSR ELECTRIC TRANSITION DIPOLE MOMENTS (VEL) (IN CASSETTE 0)").np
 nac = {}
 for row, (I, J) in enumerate([(0, 1), (0, 2), (1, 2)]):
     nac[I, J] = wfn.array_variable(f"SSR NAC {I} {J} CASSETTE 0").np
@@ -105,7 +105,7 @@ compare_values(ssr(wfn, 0), variable("CURRENT ENERGY"), 12, "NAC only: CURRENT E
 compare_values(g_s0.np, g_pair.np, 9, "NAC only: gradient() returns the S0 gradient")  #TEST
 compare_values(1, int(wfn.has_array_variable("SSR ROOT 1 GRADIENT CASSETTE 0")), "NAC only: S1 gradient ordered")  #TEST
 d10 = wfn.array_variable("SSR NAC 1 0 CASSETTE 0").np
-s = np.sign(p_vel[0] @ wfn.array_variable("SSR VELOCITY TRANSITION DIPOLES K=0").np[0])
+s = np.sign(p_vel[0] @ wfn.array_variable("SSR ELECTRIC TRANSITION DIPOLE MOMENTS (VEL) (IN CASSETTE 0)").np[0])
 compare_values(-s * nac[0, 1], d10, 9, "NAC [[1, 0]]: d_10 = -s d_01")  #TEST
 
 # BHHLYP, singlet + triplet SA, T1 gradient (cassette 1, 2S = 2).

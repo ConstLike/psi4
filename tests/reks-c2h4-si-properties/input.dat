@@ -70,21 +70,24 @@ for regime in ("opening", "open"):
         compare_values(e_ref, e_sa, 8, f"{tag}: E_SA")  #TEST
         compare_values(fon_ref, wfn.array_variable("SA-REKS FON").np.ravel(), 3.0e-5, f"{tag}: sigma, pi FONs")  #TEST
         compare_values(ssr_ref, variable("SSR TOTAL ENERGIES").np.ravel(), 5, f"{tag}: SSR energies")  #TEST
-        # SSR OSCILLATOR STRENGTHS: one row per pair I < J; rows 0 .. n-2 are the pairs (0, J).
-        compare_values(osc_ref[1:], variable("SSR OSCILLATOR STRENGTHS").np[:len(osc_ref) - 1, 0], 5.0e-5,  #TEST
+        # SSR OSCILLATOR STRENGTHS (LEN): n x n over the stored states; row 0 holds the pairs (0, J).
+        compare_values(osc_ref[1:], variable("SSR OSCILLATOR STRENGTHS (LEN)").np[0, 1:len(osc_ref)], 5.0e-5,  #TEST
                        f"{tag}: oscillator strengths")  #TEST
-        compare_values(0.0, np.abs(variable("SSR PERMANENT DIPOLES").np).max(), 4.0e-4,  #TEST
+        n_store = int(variable("SSR STORED STATES"))
+        mu = np.array([variable(f"SSR ROOT {k} DIPOLE") for k in range(n_store)])
+        nat_occ = np.array([variable(f"SSR ROOT {k} NATURAL OCCUPATIONS").np.ravel() for k in range(n_store)])
+        compare_values(0.0, np.abs(mu).max(), 4.0e-4,  #TEST
                        f"{tag}: permanent dipoles")  #TEST
-        compare_values(np.full(len(ssr_ref), 4.0), variable("SSR NATURAL OCCUPATIONS").np.sum(axis=1), 10,  #TEST
+        compare_values(np.full(len(ssr_ref), 4.0), nat_occ.sum(axis=1), 10,  #TEST
                        f"{tag}: natural occupations")  #TEST
         if (regime, solver) == ("opening", "GVB-DIIS ORB"):  #TEST
             compare_values([0.0, 0.0, 0.3777505708, 0.0],  #TEST
-                           np.linalg.norm(variable("SSR TRANSITION DIPOLES").np[:4], axis=1), 2.0e-6,  #TEST
+                           np.linalg.norm(variable("SSR ELECTRIC TRANSITION DIPOLE MOMENTS (LEN)").np[:4], axis=1), 2.0e-6,  #TEST
                            f"{tag}: |transition dipole|(0->1..4)")  #TEST
             compare_values([[1.8573963545, 1.4797284894, 0.5191724614, 0.1437026946],  #TEST
                             [1.9016447214, 1.0470277782, 0.9529722218, 0.0983552786],  #TEST
                             [1.6646599617, 1.0767262680, 0.6491802764, 0.6094334939]],  #TEST
-                           -np.sort(-variable("SSR NATURAL OCCUPATIONS").np[:3], axis=1), 6,  #TEST
+                           -np.sort(-nat_occ[:3], axis=1), 6,  #TEST
                            f"{tag}: natural occupations of states 0-2")  #TEST
         niter = int(variable("SCF ITERATIONS"))
         compare_values(True, niter <= 50, f"{tag}: iterations")  #TEST
