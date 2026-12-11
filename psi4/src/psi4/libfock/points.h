@@ -180,6 +180,8 @@ class PointFunctions : public BasisFunctions {
     // => Setters <= //
 
     /// deriv_ never exceeds 1 regardless of ansatz: second derivatives serve no energy path.
+    /// Psi4 does not compute the density Laplacian, which needs second derivatives;
+    /// if Laplacian-dependent meta-GGAs are ever supported, this strategy must be rethought.
     void set_ansatz(int ansatz) {
         ansatz_ = ansatz;
         deriv_ = std::min(ansatz, 1);
