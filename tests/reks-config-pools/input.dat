@@ -93,6 +93,8 @@ compare_values(ssr_default[:3], ssr["SSR ENERGIES"][:3], 8, "store states")  #TE
 for spelling in (["PPS1", "OSS1", "OSS2"], [0, 2, 3]):
     e_sa, _, _ = reks("h4_converged.npy", {"sa_reks_configs": spelling})
     compare_values(e_sa_ref, e_sa, 10, f"SA {spelling}")  #TEST
+e_sa_alias, _, _ = reks("h4_converged.npy", {"reks_sa_configs": ["PPS1", "OSS1", "OSS2"]})
+compare_values(e_sa, e_sa_alias, 10, "SA REKS_SA_CONFIGS == SA_REKS_CONFIGS")  #TEST
 for label, options in sa_pools.items():
     e_sa, _, _ = reks("h4_converged.npy", options)
     compare_values(e_sa_pool_ref[label], e_sa, 8, f"SA {label}")  #TEST
@@ -124,12 +126,18 @@ v_02 = same_run("labeled [] SA block",
                 {**si_02, "sa_reks_configs": ["PPS1", "OSS1", "OSS2"]})
 e_sa, _, v = reks("h4_converged.npy", {"si_reks_2spin": [2]})
 compare_values(e_sa_ref, e_sa, 10, "default SI cassette on 2S=2: E_SA")  #TEST
+compare_integers(2, int(v["REKS N SECTORS"]), "default SI cassette on 2S=2: run sectors 2S=0, 2")  #TEST
 compare_values(v_02["REKS SECTOR 1 SSR ENERGIES K=1"], v["REKS SECTOR 1 SSR ENERGIES"], 10,  #TEST
                "default SI cassette on 2S=2 = full 2S=2 cassette")  #TEST
 compare_integers(0, int("SSR ENERGIES" in v), "default SI cassette on 2S=2: no 2S=0 SI")  #TEST
 v = same_run("ladder [] SA block", {"sa_reks_configs": [["PPS1", "OSS1", "OSS2"], [], [0]]},
              {"sa_reks_2spin": [0, 4], "sa_reks_configs": [["PPS1", "OSS1", "OSS2"], [0]]})
 compare_integers(2, int(v["REKS N SECTORS"]), "ladder [] SA block: run sectors 2S=0, 4")  #TEST
+same_run("SA_REKS_2SPIN [2, 0] == [0, 2]",
+         {"sa_reks_configs": [["PPS1", "OSS1", "OSS2"], ["T_PPS1"]], "sa_reks_2spin": [0, 2],
+          "sa_reks_weights": [0.4, 0.25, 0.25, 0.1]},
+         {"sa_reks_configs": [["T_PPS1"], ["PPS1", "OSS1", "OSS2"]], "sa_reks_2spin": [2, 0],
+          "sa_reks_weights": [0.1, 0.4, 0.25, 0.25]})
 e_sa, _, v = reks("h4_converged.npy", {"si_reks_configs": [[["single-scheme-0"], [], ["single-scheme-1"]]],
                                         "si_reks_store_states": [2, 3]})
 compare_values(e_sa_ref, e_sa, 10, "empty cassette in a group: E_SA")  #TEST
