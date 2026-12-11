@@ -210,8 +210,8 @@ class FonStep {
     bool choice_seeded_ = false;
     bool legend_printed_ = false;
 
-    /// Settings shared by both relax() micro-solves; block-local overrides are the
-    /// per-generation lower bound and the history switch.
+    /// Settings shared by both relax() micro-solves; the block-local override is the
+    /// per-generation lower bound.
     MicroSolverConfig cfg_;
     /// Distance from a FON bound inside which the gen-0 multi-start scan calls a minimum
     /// boundary-trapped and prefers the interior one.

@@ -41,6 +41,8 @@ namespace reks {
 /// footprint (resident + compressed), which page compression cannot shrink;
 /// Linux: the resident set.
 std::uint64_t rss_now();
+/// bytes / 2^30, the unit of every REKS memory report.
+inline double gib(double bytes) { return bytes / 1073741824.0; }
 /// base = min(base, rss_now()), heap_base = min(heap_base, heap_in_use()) over all marks;
 /// the minima approximate the footprint and heap outside the major data structures
 /// (interpreter, libraries, allocator retention).

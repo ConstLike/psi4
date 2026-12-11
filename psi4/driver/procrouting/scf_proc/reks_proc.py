@@ -46,6 +46,17 @@ from .subclass_methods import _RHF_diis
 core.REKS.diis = _RHF_diis
 
 
+def _reports(level):
+    """True when REKS_REPORT_LEVEL >= level."""
+    return core.get_option("SCF", "REKS_REPORT_LEVEL") >= level
+
+
+def _report(text, level=2):
+    """Print text when REKS_REPORT_LEVEL >= level (2: the run report)."""
+    if _reports(level):
+        core.print_out(text)
+
+
 _MO_TOKEN_RE = re.compile(r'^(HOMO|LUMO)([+-]\d+)?$')
 
 
@@ -143,10 +154,7 @@ def _reks_block_basis_projection(Ca_in, old_wfn, scf_wfn):
     Ca_np = np.asarray(Ca_in)
     active_cols = list(range(Ncore, Ncore + n_act))
 
-    if core.get_option("SCF", "REKS_REPORT_LEVEL") >= 4:
-        core.print_out(
-            f"  REKS block projection: Ncore={Ncore} n_active={n_act} n_pairs={n_pairs} "
-            f"n_virtual={n_virt}\n")
+    _report(f"  REKS block projection: Ncore={Ncore} n_active={n_act} n_pairs={n_pairs} n_virtual={n_virt}\n", 4)
 
     # Per-block Werner projection (core / active / virtual) through
     # Wavefunction.basis_projection (Polly, R. et al. Mol. Phys. 2004, 102, 2311).
@@ -225,7 +233,7 @@ def _reks_block_basis_projection(Ca_in, old_wfn, scf_wfn):
     R_procrustes = Vt_svd.T @ U_svd.T
     C_proj[:, active_cols] = C_g_act @ R_procrustes
 
-    if core.get_option("SCF", "REKS_REPORT_LEVEL") >= 4:
+    if _reports(4):
         max_offdiag = np.max(np.abs(R_procrustes - np.diag(np.diag(R_procrustes))))
         core.print_out(
             f"  REKS Procrustes: max|R_offdiag| = {max_offdiag:.6e} "
@@ -331,8 +339,7 @@ def read_guess(scf_wfn, old_wfn, read_filename, scf_molecule):
         _apply_mo_swaps(Ca_in, swaps)
         if Cb_in is not Ca_in:
             _apply_mo_swaps(Cb_in, swaps)
-        core.print_out(f"  GUESS READ: active window {list(window)} -> MO columns {dest} "
-                       f"(swaps {swaps})\n")
+        _report(f"  GUESS READ: active window {list(window)} -> MO columns {dest} (swaps {swaps})\n")
 
     # Orbitals are copied only when basis name, size and geometry all match; otherwise they are
     # re-orthonormalized against the new S (basis projection).
@@ -345,11 +352,11 @@ def read_guess(scf_wfn, old_wfn, read_filename, scf_molecule):
 
     # Dispatch on (same basis?, same geometry?, old wfn is REKS?): copy, transport, project, or both.
     if same_basis_name and same_geometry:
-        core.print_out(f"  Reading orbitals from file {read_filename}, no projection.\n\n")
+        _report(f"  Reading orbitals from file {read_filename}, no projection.\n\n")
         pCa, pCb = Ca_in, Cb_in
 
-    elif old_is_reks and same_basis_name and not same_geometry:
-        core.print_out(
+    elif old_is_reks and same_basis_name:
+        _report(
             f"  Reading orbitals from file {read_filename}, following orbitals to the new\n"
             "  geometry (diabatic transport: fixed MO coefficients + block Lowdin).\n\n")
         core.timer_on("REKS: guess geometry follow")
@@ -360,9 +367,8 @@ def read_guess(scf_wfn, old_wfn, read_filename, scf_molecule):
 
     elif old_is_reks and same_geometry:
         # Pair-preserving Werner projection.
-        core.print_out(
-            f"  Reading orbitals from file {read_filename}, projecting to new basis.\n")
-        core.print_out("  Computing basis projection from %s to %s\n\n" % (
+        _report(f"  Reading orbitals from file {read_filename}, projecting to new basis.\n")
+        _report("  Computing basis projection from %s to %s\n\n" % (
             old_wfn.basisset().name(), scf_wfn.basisset().name()))
         core.timer_on("REKS: guess basis projection")
         pCa = _reks_block_basis_projection(Ca_in, old_wfn, scf_wfn)
@@ -371,7 +377,7 @@ def read_guess(scf_wfn, old_wfn, read_filename, scf_molecule):
 
     elif old_is_reks:
         # Project at old geometry, then transport.
-        core.print_out(
+        _report(
             f"  Reading orbitals from file {read_filename}, projecting to new basis then\n"
             "  following to new geometry.\n\n")
         core.timer_on("REKS: guess basis+geometry projection")
@@ -385,21 +391,17 @@ def read_guess(scf_wfn, old_wfn, read_filename, scf_molecule):
 
     else:
         if not same_basis_name:
-            core.print_out(
-                f"  Reading orbitals from file {read_filename}, projecting to new basis.\n")
-            core.print_out("  Computing basis projection from %s to %s\n\n" % (
+            _report(f"  Reading orbitals from file {read_filename}, projecting to new basis.\n")
+            _report("  Computing basis projection from %s to %s\n\n" % (
                 old_wfn.basisset().name(), scf_wfn.basisset().name()))
         else:
-            core.print_out(
-                f"  Reading orbitals from file {read_filename}, projecting to new geometry.\n")
-            core.print_out(
-                "  Same basis name but atoms moved; cross-geometry basis_projection\n"
-                "  (Polly et al., Mol. Phys. 102, 2311 (2004)).\n\n")
+            _report(f"  Reading orbitals from file {read_filename}, projecting to new geometry.\n")
+            _report("  Same basis name but atoms moved; cross-geometry basis_projection\n"
+                    "  (Polly et al., Mol. Phys. 102, 2311 (2004)).\n\n")
         # Full MO set.
-        noccpi_a = old_wfn.nmopi()
-        noccpi_b = old_wfn.nmopi()
-        pCa = scf_wfn.basis_projection(Ca_in, noccpi_a, old_wfn.basisset(), scf_wfn.basisset())
-        pCb = scf_wfn.basis_projection(Cb_in, noccpi_b, old_wfn.basisset(), scf_wfn.basisset())
+        nmopi = old_wfn.nmopi()
+        pCa = scf_wfn.basis_projection(Ca_in, nmopi, old_wfn.basisset(), scf_wfn.basisset())
+        pCb = scf_wfn.basis_projection(Cb_in, nmopi, old_wfn.basisset(), scf_wfn.basisset())
 
     scf_wfn.guess_Ca(pCa)
     scf_wfn.guess_Cb(pCb)
@@ -436,7 +438,7 @@ def read_guess(scf_wfn, old_wfn, read_filename, scf_molecule):
                             sec_fon = None
                         if sec_fon is not None:
                             scf_wfn.guess_fon(sec_fon, s)
-                            if core.get_option("SCF", "REKS_REPORT_LEVEL") >= 4:
+                            if _reports(4):
                                 fon_flat = sec_fon.to_array().flatten().tolist()
                                 core.print_out(
                                     f"  REKS READ: transporting {sec_tag}FON {fon_flat} "
@@ -450,22 +452,19 @@ def read_guess(scf_wfn, old_wfn, read_filename, scf_molecule):
                                 upper_mat = None
                             if upper_mat is not None:
                                 scf_wfn.guess_fon_upper(gen, upper_mat, s)
-                                if core.get_option("SCF", "REKS_REPORT_LEVEL") >= 4:
+                                if _reports(4):
                                     upper_flat = upper_mat.to_array().flatten().tolist()
                                     core.print_out(
                                         f"  REKS READ: transporting {sec_tag}{name} {upper_flat} "
                                         f"from saved wavefunction\n")
                 else:
-                    core.print_out(
-                        f"  REKS READ: active space mismatch "
-                        f"({old_n_e},{old_n_o}) -> ({new_n_e},{new_n_o}); "
-                        f"FON not restored, falling back to default\n")
+                    _report(f"  REKS READ: active space mismatch "
+                            f"({old_n_e},{old_n_o}) -> ({new_n_e},{new_n_o}); "
+                            f"FON not restored, falling back to default\n")
             except Exception as _fon_err:
-                core.print_out(
-                    f"  REKS READ: FON metadata missing ({_fon_err}); "
-                    f"falling back to default\n")
+                _report(f"  REKS READ: FON metadata missing ({_fon_err}); falling back to default\n")
         else:
-            core.print_out(
+            _report(
                 "  REKS READ: saved wavefunction has no FON slot; "
                 "falling back to default (cold-start convergence expected)\n")
         _transport_env_state(scf_wfn, old_wfn, pCa, swaps)
@@ -499,7 +498,7 @@ def _transport_env_state(scf_wfn, old_wfn, Ca_guess, swaps):
     old_ncore = (old_wfn.nalpha() + old_wfn.nbeta() - n_e) // 2
     old_act = list(range(old_ncore, old_ncore + int(round(old_wfn.scalar_variable("REKS N ACTIVE ORBITALS")))))
     if len(old_act) != len(act) or G.shape != (len(act), len(act)):
-        core.print_out("  REKS READ: SI-state polarizer not transported (another active space)\n")
+        _report("  REKS READ: SI-state polarizer not transported (another active space)\n")
         return
 
     S12 = np.asarray(core.MintsHelper(old_wfn.basisset()).ao_overlap(old_wfn.basisset(), scf_wfn.basisset()).np)
@@ -507,16 +506,16 @@ def _transport_env_state(scf_wfn, old_wfn, Ca_guess, swaps):
     M = C_old.T @ S12 @ np.asarray(Ca_guess.np)[:, act]
     if not swaps and all(int(np.argmax(np.abs(M[i]))) == i and M[i, i] > 0.0 for i in range(len(act))):
         scf_wfn.guess_env_state(core.Matrix.from_array(G), vec, meta, True)
-        core.print_out("  REKS READ: SI-state polarizer transported (active density, SI vector)\n")
+        _report("  REKS READ: SI-state polarizer transported (active density, SI vector)\n")
         return
 
     span = float(np.linalg.svd(M, compute_uv=False).min())
     first = span >= _ENV_STATE_SPAN_MIN
     scf_wfn.guess_env_state(core.Matrix.from_array(M.T @ G @ M), None, meta, first)
     reason = "GUESS_ACTIVE_WINDOW" if swaps else "the guess active orbitals do not continue the saved ones"
-    core.print_out(f"  REKS READ: SI-state polarizer transported as its density projected on the guess active "
-                   f"orbitals ({reason}; smallest active overlap singular value {span:.6f}: "
-                   f"{'first polarizer' if first else 'reference of the selection only'}); SI vector dropped\n")
+    _report(f"  REKS READ: SI-state polarizer transported as its density projected on the guess active "
+            f"orbitals ({reason}; smallest active overlap singular value {span:.6f}: "
+            f"{'first polarizer' if first else 'reference of the selection only'}); SI vector dropped\n")
 
 
 def missing_restart_error(name, read_filename):

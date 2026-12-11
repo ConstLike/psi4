@@ -2251,8 +2251,9 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             SSR OVERLAP SPARSE, SSR 1-RDM DIABATIC SPARSE, which are quadratic in the
             cassette dimension; SSR HAMILTONIAN and SSR OVERLAP SPARSE up to 8 active
             orbitals only), 4 = per-iteration traces, pool maps, solver internals,
-            the microstate energies of each cassette sorted by energy and SI matrices
-            wider than 150 configs (H and S up to 8 active orbitals), 5 = matrices over the config,
+            the microstate energies of each cassette sorted by energy, the Lagrangian/ERI
+            table and the SI Hamiltonian and overlap matrices (up to 8 active orbitals),
+            5 = matrices over the config,
             microstate and orbital axes. Default 2. -*/
         options.add_int("REKS_REPORT_LEVEL", 2);
         /*- Enable the TRAH solver, a trust-region Newton step on the joint active-active

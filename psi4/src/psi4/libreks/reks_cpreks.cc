@@ -33,6 +33,7 @@
 #include "reks_report.h"
 #include "reks_report_level.h"
 #include "reks_si.h"
+#include "reks_stage.h"
 #include "psi4/libfock/jk.h"
 #include "psi4/libmints/matrix.h"
 #include "psi4/liboptions/liboptions.h"
@@ -3115,26 +3116,24 @@ class DfRowJK final : public RowJK {
                     yielded = true;
                 }
                 if (freed > 0 || yielded) {
-                    const double GiB = 1024.0 * 1024.0 * 1024.0;
                     const double d = static_cast<double>(sizeof(double));
                     outfile->Printf(
                         "       CP-REKS DF rows: rss %.3f GiB, %.3f GiB free under SCF_MEM_SAFETY_FACTOR against "
                         "%.3f GiB for one shell: %.3f GiB of the DF tensors moved to disk (%s), %.3f GiB free, "
                         "%.3f GiB needed, W %s\n",
-                        static_cast<double>(rss_before) / GiB, avail_before * d / GiB, need_before * d / GiB,
-                        static_cast<double>(freed) / GiB, src_.label().c_str(), avail * d / GiB,
-                        (2 * outside + a + min_rows * b - held) * d / GiB, hold_W_ ? "held" : "streamed");
+                        gib(static_cast<double>(rss_before)), gib(avail_before * d), gib(need_before * d),
+                        gib(static_cast<double>(freed)), src_.label().c_str(), gib(avail * d),
+                        gib((2 * outside + a + min_rows * b - held) * d), hold_W_ ? "held" : "streamed");
                 }
                 // Nothing is left to yield: the pass runs on one auxiliary shell, the
                 // smallest footprint it has, rather than stopping the calculation.
                 if (nQ_new < min_rows) {
                     if (!one_shell_told_) {
-                        const double MiB = 1024.0 * 1024.0;
                         const double d = static_cast<double>(sizeof(double));
                         outfile->Printf(
-                            "       CP-REKS DF rows: %.3f MiB free under SCF_MEM_SAFETY_FACTOR against %.3f MiB for "
+                            "       CP-REKS DF rows: %.3f GiB free under SCF_MEM_SAFETY_FACTOR against %.3f GiB for "
                             "one shell; the passes take one shell anyway.\n",
-                            avail * d / MiB, (2 * outside + a + min_rows * b) * d / MiB);
+                            gib(avail * d), gib((2 * outside + a + min_rows * b) * d));
                         one_shell_told_ = true;
                     }
                     nQ_new = min_rows;

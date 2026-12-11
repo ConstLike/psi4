@@ -217,35 +217,6 @@ void TrahDriver::step(TrahStepContext& ctx) {
                         state_.initialized ? 1 : 0, state_.trust_radius);
         outfile->Printf("  [COMBINED_STEP]   guess_Ca_=%s  gvb_diis_active=%d\n",
                         ctx.has_guess_Ca ? "SET" : "nullptr", ctx.gvb_active ? 1 : 0);
-        outfile->Printf("  [E_MICRO] iter=%d", iter);
-        { int shown = 0;
-          for (int L : cass.microstates()) {
-              if (shown++ >= 8) break;
-              outfile->Printf(" E[%s]=%.6f", report::microstate_label(cass, L).c_str(), reel.E_L[L]);
-          } }
-        outfile->Printf("\n");
-        outfile->Printf("  [C_MICRO] iter=%d", iter);
-        { int shown = 0;
-          for (int L : cass.microstates()) {
-              if (shown++ >= 8) break;
-              outfile->Printf(" C[%s]=%.6f", report::microstate_label(cass, L).c_str(), reel.C_L[L]);
-          } }
-        outfile->Printf("\n");
-        outfile->Printf("  [FON] iter=%d", iter);
-        for (const auto& blk : blocks) {
-            const auto& gem = cass.geminals_active(blk.s, blk.gen);
-            const studio::FonFamilies& fam = cass.fon_families(blk.s);
-            for (size_t k = 0; k < gem.size(); ++k) {
-                const auto& fon = reel.fon_state[blk.s].layers[blk.gen][gem[k]];
-                const int w = fam.width(blk.gen, gem[k]);
-                outfile->Printf(" %s-FON%zu=(", cass.fon_channel(blk.gen, fam.slot(blk.gen, gem[k]), blk.s).c_str(),
-                                k);
-                for (int j = 0; j < w; ++j)
-                    outfile->Printf("%.8f%s", fon.n[j], j + 1 < w ? ", " : "");
-                outfile->Printf(")");
-            }
-        }
-        outfile->Printf("\n");
     }
 
     // First-call FON seed (gen 0): READ guess kept as-is, else set to the simplex

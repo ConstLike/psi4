@@ -291,10 +291,7 @@ MicroSolverConfig FonStep::block_config(const FonStepContext& ctx, int sec, int 
                                         bool seed) const {
     MicroSolverConfig cfg = cfg_;
     // seed: box [margin, 2 - margin]; otherwise [fon_lower_bound(REKS_<G>_FON, margin), 2 - margin].
-    if (!seed) {
-        cfg.lower_bound = fon_lower_bound(ctx.fon_lower[gen], cfg_.lower_bound);
-        cfg.collect_history = reports(5);
-    }
+    if (!seed) cfg.lower_bound = fon_lower_bound(ctx.fon_lower[gen], cfg_.lower_bound);
     cfg.blocks = fon_block_specs(ctx.sa_cassette.fon_families(sec), gen, cells, cfg.lower_bound, cfg.upper_bound);
     return cfg;
 }

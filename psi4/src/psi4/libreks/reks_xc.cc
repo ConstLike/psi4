@@ -793,7 +793,7 @@ void MicrostateXC::reserve_chi_cache(const MicrostateSet& set, size_t budget_dou
     c.values.assign(doubles, 0.0);
     if (reks::report::reports(4))
         outfile->Printf("       CP-REKS chi cache: %zu of %zu blocks, %.2f GiB (window %d)\n", c.n_blocks,
-                        nblocks, 8.0 * doubles / 1073741824.0, c.n_p);
+                        nblocks, gib(8.0 * doubles), c.n_p);
 }
 
 MicrostateChiCache* MicrostateXC::chi_cache_for(const MicrostateSet& set, int n_p) {
@@ -942,12 +942,11 @@ void MicrostateXC::build_response_scratch(const ResponseScratch::Shape& shape) {
     auto kernel = [&](const KernelWorker& kw) { return bin(kw.bin) + worker(kw.worker); };
     const size_t xc = vec(t0.eval_slab) + kernel(t0.kw) + kernel(t0.kw_memo) + kernel(t0.kw_x) +
                       (t0.xstrings ? t0.xstrings->table.size() : 0);
-    const double mib = 8.0 / 1048576.0;
     if (reks::report::reports(4))
-        outfile->Printf("       XC %s scratch: %d threads x %.1f MiB (point tables %.1f, functional %.1f); "
+        outfile->Printf("       XC %s scratch: %d threads x %.3f GiB (point tables %.3f, functional %.3f); "
                         "%d kernel slices, %d coefficient channels\n",
-                        response ? "response" : "pattern", shape.num_threads, mib * (points + xc),
-                        mib * points, mib * xc, nslices, ng);
+                        response ? "response" : "pattern", shape.num_threads, gib(8.0 * (points + xc)),
+                        gib(8.0 * points), gib(8.0 * xc), nslices, ng);
 }
 
 MicrostateSet cassette_microstate_set(const studio::Cassette& cassette, SharedMatrix Ca, int Ncore, int nact) {
@@ -1336,9 +1335,9 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
                         "(%zu microstates, %d strings); %d key batches of <= %d keys in %zu groups, class weights "
                         "%.3f GiB; %zu carriers (%zu on unweighted microstates), %.1f of %d pair entries nonzero "
                         "per carrier\n",
-                        n_memo, n_flagged, 8.0 * tab.values.size() / 1073741824.0, tab.width, n_eval, npat, n_grad,
+                        n_memo, n_flagged, gib(8.0 * tab.values.size()), tab.width, n_eval, npat, n_grad,
                         v.L_use.size(), v.n_strings, n_batches, nk_max, group_range.size(),
-                        8.0 * cw_peak / 1073741824.0, out.carriers, n_car_unweighted,
+                        gib(8.0 * cw_peak), out.carriers, n_car_unweighted,
                         out.carriers ? (double)out.carrier_nnz / out.carriers : 0.0, npair);
     const int chunk = batch_chunk(n_eval_max, max_points);
     const int chunk_memo = batch_chunk(n_memo_max, max_points);
@@ -2420,11 +2419,10 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
                               t0.accP.size() + t0.R.size() + t0.R2.size() + t0.I.size() + mat(t0.TA) + mat(t0.tC) +
                               mat(t0.U1) + mat(t0.Q) + mat(t0.Q2) + mat(t0.T2) + mat(t0.K);
         const size_t vals = t0.vals1.size() + t0.vals2.size();
-        const double mib = 8.0 / 1048576.0;
         if (reks::report::reports(4))
-            outfile->Printf("       XC gradient scratch: %d threads x %.1f MiB (point tables %.1f, functional "
-                            "values %.1f)\n",
-                            num_threads_, mib * (points + vals), mib * points, mib * vals);
+            outfile->Printf("       XC gradient scratch: %d threads x %.3f GiB (point tables %.3f, functional "
+                            "values %.3f)\n",
+                            num_threads_, gib(8.0 * (points + vals)), gib(8.0 * points), gib(8.0 * vals));
     }
 
     const std::vector<double> core_occ(Ncore, 1.0);

@@ -1853,7 +1853,6 @@ void print_microstate_energies(const studio::Cassette&      sa_cassette,
 void print_lagrangian_eri_table(const studio::Cassette&               cassette,
                                 const std::vector<double>&          lagrangians,
                                 const ActiveEriTiles&               pair_eris) {
-    if (!reports(2)) return;
     const int N = cassette.n_active_orbitals();
     if (N < 2) return;
 
@@ -1912,26 +1911,14 @@ void print_lagrangian_eri_table(const studio::Cassette&               cassette,
 
 namespace {
 
-/// True when the caller may print now; otherwise prints the "needs level N" line and
-/// returns false. nsi is the full config-axis dimension.
-bool si_matrix_reports(const char* title, int nsi) {
-    const int min_level = nsi > kSIMatrixReportDim ? 4 : 2;
-    if (reports(min_level)) return true;
-    if (reports(2))
-        outfile->Printf("\n    %s (%dx%d) not shown; needs REKS_REPORT_LEVEL %d\n", title,
-                        nsi, nsi, min_level);
-    return false;
-}
-
 /// nsi x nsi table labelled by si_config_name(cassette, K_indices[i]) when K_indices.size() == nsi, else
-/// by si_config_name(cassette, i); elem(i, j) supplies each entry. Gated by si_matrix_reports.
+/// by si_config_name(cassette, i); elem(i, j) supplies each entry.
 template <class Elem>
 void print_si_matrix(const studio::Cassette&   cassette,
                      const char*             title,
                      Elem                    elem,
                      int                     nsi,
                      const std::vector<int>& K_indices) {
-    if (!si_matrix_reports(title, nsi)) return;
     const int ncol = std::max(1, kSIBlockColumns);
     const int nblocks = (nsi + ncol - 1) / ncol;
     const bool use_slice = static_cast<int>(K_indices.size()) == nsi;
@@ -2314,9 +2301,6 @@ void print_memory_footprint(const std::string& tag, const ReportFrame& frame, in
         for (const auto& M : v) n += mat_elems(M);
         return n;
     };
-    auto elems_to_mib = [](std::size_t n) -> double {
-        return static_cast<double>(n) * 8.0 / 1048576.0;
-    };
 
     const studio::Reel& reel = frame.reel;
     const studio::Cassette& sa = frame.sa_cassette;
@@ -2370,7 +2354,7 @@ void print_memory_footprint(const std::string& tag, const ReportFrame& frame, in
     outfile->Printf("\n  ==> REKS Memory Footprint (%s) <==\n\n", tag.c_str());
     outfile->Printf("    Dimensions: nso=%d  Ncore=%d  n_active=%d  n_sa=%d  n_micro=%d  n_base=%d\n",
                     nso, frame.Ncore, n_active, n_sa, n_micro, n_base);
-    outfile->Printf("    %-22s  %6s  %20s  %12s\n", "Pool", "Count", "Dim", "MiB");
+    outfile->Printf("    %-22s  %6s  %20s  %12s\n", "Pool", "Count", "Dim", "[GiB]");
     outfile->Printf("    ---------------------------------------------------------------------\n");
 
     auto row_vec = [&](const char* name, const std::vector<SharedMatrix>& v, std::size_t e) {
@@ -2379,14 +2363,14 @@ void print_memory_footprint(const std::string& tag, const ReportFrame& frame, in
         for (const auto& M : v) { if (M) { r = M->rowspi()[0]; c = M->colspi()[0]; break; } }
         char dim[24];
         std::snprintf(dim, sizeof(dim), "%d x %d", r, c);
-        outfile->Printf("    %-22s  %6d  %20s  %12.2f\n", name, cnt, dim, elems_to_mib(e));
+        outfile->Printf("    %-22s  %6d  %20s  %12.3f\n", name, cnt, dim, gib(8.0 * e));
     };
     auto row_mat = [&](const char* name, const SharedMatrix& M, std::size_t e) {
         int r = M ? M->rowspi()[0] : 0;
         int c = M ? M->colspi()[0] : 0;
         char dim[24];
         std::snprintf(dim, sizeof(dim), "%d x %d", r, c);
-        outfile->Printf("    %-22s  %6d  %20s  %12.2f\n", name, M ? 1 : 0, dim, elems_to_mib(e));
+        outfile->Printf("    %-22s  %6d  %20s  %12.3f\n", name, M ? 1 : 0, dim, gib(8.0 * e));
     };
 
     row_mat("reel_.F_alpha_AO_buffer",  reel.F_alpha_AO_buffer, e_F_AO_a);
@@ -2416,9 +2400,72 @@ void print_memory_footprint(const std::string& tag, const ReportFrame& frame, in
         row_vec("jk_->wK()", jk->wK(), vec_elems(jk->wK()));
     }
     outfile->Printf("    ---------------------------------------------------------------------\n");
-    outfile->Printf("    %-22s  %6s  %20s  %12.2f\n", "TOTAL", "", "", elems_to_mib(e_total));
-    outfile->Printf("    [MEM] rss=%.1fMiB  peak=%.1fMiB\n\n", rss_now() / 1048576.0,
-                    rss_peak() / 1048576.0);
+    outfile->Printf("    %-22s  %6s  %20s  %12.3f\n", "TOTAL", "", "", gib(8.0 * e_total));
+    outfile->Printf("    [MEM] rss=%.3fGiB  peak=%.3fGiB\n\n", gib(rss_now()), gib(rss_peak()));
+}
+
+void print_microstate_trace(const studio::Cassette& sa_cassette, const studio::Reel& reel,
+                            const std::vector<studio::FonBlock>& blocks, int iteration) {
+    // "  [<tag>_MICRO] iter=<iteration> <tag>[label]=value[L] ..." over the SA microstates.
+    auto micro_line = [&](const char* tag, const std::vector<double>& value) {
+        outfile->Printf("  [%s_MICRO] iter=%d", tag, iteration);
+        for (int L : sa_cassette.microstates())
+            outfile->Printf(" %s[%s]=%.10f", tag, microstate_label(sa_cassette, L).c_str(), value[L]);
+        outfile->Printf("\n");
+    };
+    micro_line("E", reel.E_L);
+    micro_line("C", reel.C_L);
+    outfile->Printf("  [FON] iter=%d", iteration);
+    for (const auto& blk : blocks) {
+        const auto& cells = sa_cassette.geminals_active(blk.s, blk.gen);
+        const studio::FonFamilies& fam = sa_cassette.fon_families(blk.s);
+        for (size_t k = 0; k < cells.size(); ++k) {
+            const auto& fon = reel.fon_state[blk.s].layers[blk.gen][cells[k]];
+            const int w = fam.width(blk.gen, cells[k]);
+            outfile->Printf(" %s-FON%zu=(",
+                            sa_cassette.fon_channel(blk.gen, fam.slot(blk.gen, cells[k]), blk.s).c_str(), k);
+            for (int j = 0; j < w; ++j) outfile->Printf("%.8f%s", fon.n[j], j + 1 < w ? ", " : "");
+            outfile->Printf(")");
+        }
+    }
+    outfile->Printf("\n");
+}
+
+OrbitalWindow level_shift_window(int n_core, const std::vector<int>& active, int nmo) {
+    OrbitalWindow w;
+    w.n_core = n_core;
+    w.first_virt = active.empty() ? n_core : active.back() + 1;
+    for (int c = std::max(0, n_core - 4); c < n_core; ++c) w.mo.push_back(c);
+    w.mo.insert(w.mo.end(), active.begin(), active.end());
+    for (int v = w.first_virt; v < nmo && v < w.first_virt + 4; ++v) w.mo.push_back(v);
+    return w;
+}
+
+namespace {
+/// "core", "virt" or the active tag of MO i in the window.
+const char* window_tag(const OrbitalWindow& w, int i, const char* act) {
+    return i < w.n_core ? "core" : i >= w.first_virt ? "virt" : act;
+}
+}  // namespace
+
+void print_window_values(const OrbitalWindow& window, int iteration, const char* stage, const double* values,
+                         int stride) {
+    outfile->Printf("  [LEVEL_SHIFT] iter=%d %s", iteration, stage);
+    for (int i : window.mo)
+        outfile->Printf(" %s[%d]=%+.6f", window_tag(window, i, "act"), i, values[static_cast<size_t>(i) * stride]);
+    outfile->Printf("\n");
+}
+
+void print_window_overlap(const OrbitalWindow& window, int iteration, const char* title, double** U) {
+    outfile->Printf("  [LEVEL_SHIFT] iter=%d %s\n", iteration, title);
+    outfile->Printf("                       ");
+    for (int j : window.mo) outfile->Printf(" %9d", j);
+    outfile->Printf("\n");
+    for (int i : window.mo) {
+        outfile->Printf("           %s[%4d]", window_tag(window, i, "act "), i);
+        for (int j : window.mo) outfile->Printf(" %+9.4f", U[i][j]);
+        outfile->Printf("\n");
+    }
 }
 
 }  // namespace report

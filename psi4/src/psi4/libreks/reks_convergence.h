@@ -34,6 +34,8 @@
 #include <cmath>
 #include <utility>
 
+#include "reks_report_level.h"
+
 namespace psi {
 namespace reks {
 
@@ -46,10 +48,24 @@ struct ConvergenceTrace {
     int energy_oscillation_count = 0;   ///< cumulative dE sign-flip count
 };
 
+/// (max_{j != a} |U[a][j]|, its column j) over the N columns of row a; column -1 if every entry is 0.
+inline std::pair<double, int> row_max_offdiag(double** U, int a, int N) {
+    double max_mix = 0.0;
+    int max_j = -1;
+    for (int j = 0; j < N; ++j) {
+        if (j == a) continue;
+        if (std::abs(U[a][j]) > max_mix) {
+            max_mix = std::abs(U[a][j]);
+            max_j = j;
+        }
+    }
+    return {max_mix, max_j};
+}
+
 /// Staircase level-shift of F_MO diag + MOM-style reorder of U columns (max |U[i][j]| picks slot).
 class OrbitalGuard {
    public:
-    /// Active GVB pair found inverted in pre_diag (F_p > F_q with p < q).
+    /// Active GVB pair found inverted in pre_diag (F_p > F_q with p < q); recorded at report level 4.
     struct InvertedPair {
         int p;
         int q;
@@ -84,7 +100,8 @@ class OrbitalGuard {
 
         // Re-deal each unit's own staircase shifts by diagonal-F rank: the member with
         // the r-th smallest F_MO[p][p] takes the r-th smallest shift, so a lower-F
-        // orbital never carries a larger penalty into the diag-sort.
+        // orbital never carries a larger penalty into the diag-sort; the inverted pairs are listed at level 4.
+        const bool trace = report::reports(4);
         last_inverted_pairs_.clear();
         for (const auto& unit : units) {
             const int m = static_cast<int>(unit.size());
@@ -103,10 +120,10 @@ class OrbitalGuard {
             std::vector<double> sorted_shift = cur_shift;
             std::sort(sorted_shift.begin(), sorted_shift.end());
             for (int r = 0; r < m; ++r) last_all_shifts_[mo[order[r]]] = sorted_shift[r];
-            for (int a = 0; a < m; ++a)
-                for (int b = a + 1; b < m; ++b)
-                    if (Fv[a] > Fv[b])
-                        last_inverted_pairs_.push_back({unit[a], unit[b], Fv[a], Fv[b]});
+            if (trace)
+                for (int a = 0; a < m; ++a)
+                    for (int b = a + 1; b < m; ++b)
+                        if (Fv[a] > Fv[b]) last_inverted_pairs_.push_back({unit[a], unit[b], Fv[a], Fv[b]});
         }
 
         // Virtual block: flat shift one step above the highest active slot.
@@ -163,15 +180,7 @@ class OrbitalGuard {
         // max_active_mixing = max_{a in active_indices} max_{j != a} |U[a][j]|
         if (active_indices.empty()) return result;
         for (int a : active_indices) {
-            double max_mix = 0.0;
-            int max_j = -1;
-            for (int j = 0; j < N; ++j) {
-                if (j == a) continue;
-                if (std::abs(U[a][j]) > max_mix) {
-                    max_mix = std::abs(U[a][j]);
-                    max_j = j;
-                }
-            }
+            const auto [max_mix, max_j] = row_max_offdiag(U, a, N);
             if (max_mix > result.max_active_mixing) {
                 result.max_active_mixing = max_mix;
                 result.max_mixing_target = max_j;

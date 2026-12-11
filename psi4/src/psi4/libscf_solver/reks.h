@@ -330,9 +330,9 @@ class REKS : public HF {
     /// si_pools_[s]: the SI pool of run sector s, its one SI cassette or the union of its cassettes.
     void build_si_pools();
 
-    /// active_eri_pool_ over the SI coupling pairs and, after an SA run with two or more active
-    /// orbitals, every off-diagonal active pair; returns the pair count.
-    size_t build_active_eri_pool();
+    /// active_eri_pool_ over the SI coupling pairs and, at report level 4 after an SA run with two or
+    /// more active orbitals, every off-diagonal active pair.
+    void build_active_eri_pool();
 
     /// SI_REKS_ENV_STATE -> env_pol_ (cassette, input root = current root). Refuses a request
     /// without SI cassettes, more lists than SI cassettes, more than one root in total, a
@@ -829,8 +829,8 @@ class REKS : public HF {
     /// eigenvectors of the active block of build_active_fock(q = N_act / n_act) (a degenerate
     /// eigenspace in its basis closest to the current orbitals), each placed in the slot of
     /// largest overlap, positive diagonal. Null below two open geminals or without the reel J/K
-    /// cache. eigs / offdiag_norm receive the role-block eigenvalues and the Frobenius norm of
-    /// the role blocks' off-diagonal part.
+    /// cache. eigs / offdiag_norm, when non-null, receive the role-block eigenvalues and the
+    /// Frobenius norm of the role blocks' off-diagonal part.
     SharedMatrix same_role_canonicalizer(std::vector<double>* eigs = nullptr,
                                          double* offdiag_norm = nullptr) const;
 

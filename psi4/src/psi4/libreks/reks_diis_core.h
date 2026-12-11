@@ -31,6 +31,7 @@
 
 #include "reks_math.h"
 #include "reks_diis_policies.h"
+#include "reks_report_level.h"
 
 #include <vector>
 #include <utility>
@@ -55,13 +56,14 @@ class DiisCore {
     DiisCore() = default;
     explicit DiisCore(int max_vectors) : max_vectors_(max_vectors) {}
 
-    /// Appends error to the ring, setting last_max_error_ = max_k |error[k]|. Once the ring holds
-    /// max_vectors_ entries, overwrites the oldest-seq slot: the ring is the sliding window of
-    /// the last max_vectors_ stores. Precondition: every stored error has the same length;
+    /// Appends error to the ring, setting last_max_error_ = max_k |error[k]| at report level 4. Once
+    /// the ring holds max_vectors_ entries, overwrites the oldest-seq slot: the ring is the sliding
+    /// window of the last max_vectors_ stores. Precondition: every stored error has the same length;
     /// err_size_ is taken from the last store and indexes every slot.
     StoreResult store(std::vector<double> error) {
         const int n_err = static_cast<int>(error.size());
-        last_max_error_ = n_err > 0 ? std::abs(error[C_IDAMAX(n_err, error.data(), 1)]) : 0.0;
+        if (report::reports(4))
+            last_max_error_ = n_err > 0 ? std::abs(error[C_IDAMAX(n_err, error.data(), 1)]) : 0.0;
         err_size_ = n_err;
 
         Slot slot;

@@ -50,10 +50,6 @@ struct HeffResult;
 }
 namespace report {
 
-/// Largest SI matrix printed in the run report; wider ones need level 4. An nsi x nsi
-/// matrix costs ceil(nsi/kSIBlockColumns) * (nsi+1) lines.
-inline constexpr int kSIMatrixReportDim = 150;
-
 /// Largest TRAH Hessian block (joint, and the raw XC act-act block) printed at level 4.
 inline constexpr int kTrahHessianReportDim = 25;
 
@@ -99,6 +95,27 @@ void print_sa_diagnostics(const ReportFrame& frame, int iteration, ConvergenceTr
 
 /// One-line per-iter diagnostic: "[REKS] iter=.. E_SA=.. dE=.." + FON + Fock gaps.
 void print_iteration_diagnostics(const ReportFrame& frame, int iteration, ConvergenceTrace& trace);
+
+/// "[E_MICRO]" and "[C_MICRO]" lines (E_L, C_L of every SA microstate) and the "[FON]" line
+/// (the FON tuple of every cell of each FON block).
+void print_microstate_trace(const studio::Cassette& sa_cassette, const studio::Reel& reel,
+                            const std::vector<studio::FonBlock>& blocks, int iteration);
+
+/// Level-shift trace window: the last 4 core, every active and the first 4 virtual MO indices.
+struct OrbitalWindow {
+    std::vector<int> mo;
+    int n_core = 0;
+    int first_virt = 0;
+};
+
+OrbitalWindow level_shift_window(int n_core, const std::vector<int>& active, int nmo);
+
+/// "[LEVEL_SHIFT] iter=<iteration> <stage> core[i]=v act[i]=v virt[i]=v", v = values[i * stride].
+void print_window_values(const OrbitalWindow& window, int iteration, const char* stage, const double* values,
+                         int stride = 1);
+
+/// "[LEVEL_SHIFT] iter=<iteration> <title>" and U[i][j] over the window (rows = old MO, cols = new MO).
+void print_window_overlap(const OrbitalWindow& window, int iteration, const char* title, double** U);
 
 /// Per-active-orbital occupations plus orbital energies and the geminal pair partitioning of
 /// every scheme the cassette spans. One FON row per (active generation, scheme) the cassette
