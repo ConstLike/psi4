@@ -143,7 +143,7 @@ void TwoBodyAOInt::update_density(const std::vector<SharedMatrix>& D) {
                 double max_dens = 0.0;
                 for (int m = m_start; m < m_start + num_m; m++) {
                     for (int n = n_start; n < n_start + num_n; n++) {
-                        max_dens = std::max(max_dens, std::abs(Dp[m][n]));
+                        max_dens = std::max({max_dens, std::abs(Dp[m][n]), std::abs(Dp[n][m])});
                     }
                 }
                 max_dens_shell_pair_[i][M * nshell_ + N] = max_dens;
@@ -154,6 +154,8 @@ void TwoBodyAOInt::update_density(const std::vector<SharedMatrix>& D) {
     }
     timer_off("Update Density");
 
+    if (screening_type_ == ScreeningType::Density)
+        sieve_impl_ = [this](int M, int N, int R, int S) { return this->shell_significant_density(M, N, R, S); };
 }
 
 
@@ -231,16 +233,15 @@ void TwoBodyAOInt::setup_sieve() {
      * are present they must occupy the 2nd and/or 4th index.
      */
 
-    // Different approaches are possible, so we use a function pointer and set it once, to avoid logic later on
+    // The quartet test is a function pointer, so the screening type is not checked per quartet
     switch (screening_type_) {
         case ScreeningType::CSAM:
             sieve_impl_ = [this](int M, int N, int R, int S) { return this->shell_significant_csam(M, N, R, S); };
             break;
         case ScreeningType::Schwarz:
-            sieve_impl_ = [this](int M, int N, int R, int S) { return this->shell_significant_schwarz(M, N, R, S); };
-            break;
+        // Schwarz test until update_density supplies the densities of the density test
         case ScreeningType::Density:
-            sieve_impl_ = [this](int M, int N, int R, int S) { return this->shell_significant_density(M, N, R, S); };
+            sieve_impl_ = [this](int M, int N, int R, int S) { return this->shell_significant_schwarz(M, N, R, S); };
             break;
         case ScreeningType::None:   
             sieve_impl_ = [this](int M, int N, int R, int S) { return this->shell_significant_none(M, N, R, S); };

@@ -1365,11 +1365,6 @@ std::shared_ptr<Matrix> RSCFDeriv::hessian_response() {
                 }
             } else {
 #endif
-            std::shared_ptr<TwoBodyAOInt> ints(integral_->eri(1));
-
-            const std::vector<std::pair<int, int>>& shell_pairs = ints->shell_pairs();
-            size_t npairs = shell_pairs.size();
-
             std::vector<std::mutex> mutexes(3 * natom);
             for (int A = 0; A < 3 * natom; A += max_a) {
                 int nA = (A + max_a >= 3 * natom ? 3 * natom - A : max_a);
@@ -1398,6 +1393,7 @@ std::shared_ptr<Matrix> RSCFDeriv::hessian_response() {
                 std::vector<std::vector<std::vector<double>>> thread_temps;
                 for (int thread = 0; thread < nthreads; thread++) {
                     ints.push_back(std::shared_ptr<TwoBodyAOInt>(integral_->eri(1)));
+                    if (!ints.back()->sieve_initialized()) ints.back()->initialize_sieve();
                     std::vector<std::vector<double>> temps(4);
                     for (auto& t : temps) t.resize((size_t)nbuffers * maxnpair);
                     thread_temps.push_back(temps);
@@ -4216,6 +4212,7 @@ void USCFDeriv::JK_deriv1(std::shared_ptr<Matrix> D1,
         } else {
 #endif
         std::shared_ptr<TwoBodyAOInt> ints(integral_->eri(1));
+        if (!ints->sieve_initialized()) ints->initialize_sieve();
 
         const std::vector<std::pair<int, int> >& shell_pairs = ints->shell_pairs();
         size_t npairs = shell_pairs.size();

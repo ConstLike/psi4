@@ -228,6 +228,7 @@ SharedMatrix ExternalPotential::computePotentialMatrix(std::shared_ptr<BasisSet>
         auto fact2 = std::make_shared<IntegralFactory>(aux, zero, basis, basis);
         std::vector<std::shared_ptr<TwoBodyAOInt> > eri(nthreads);
         eri[0] = std::shared_ptr<TwoBodyAOInt>(fact2->eri());
+        if (!eri.front()->sieve_initialized()) eri.front()->initialize_sieve();
         for (int t = 1; t < nthreads; t++) eri[t] = std::shared_ptr<TwoBodyAOInt>(eri.front()->clone());
         auto V_diffuse = std::make_shared<Matrix>("External Potential (Diffuses)", nbf, nbf);
         auto Vp = V_diffuse->pointer();
@@ -411,6 +412,7 @@ std::vector<std::map<std::string, SharedMatrix>> ExternalPotential::computePoten
 
         std::vector<std::shared_ptr<TwoBodyAOInt> > eri(nthreads);
         eri[0] = std::shared_ptr<TwoBodyAOInt>(fact2->eri(1));
+        if (!eri.front()->sieve_initialized()) eri.front()->initialize_sieve();
         for (int t = 1; t < nthreads; t++) eri[t] = std::shared_ptr<TwoBodyAOInt>(eri.front()->clone());
         // Per thread and target: natom x 3 on the atoms, then naux_shell x 3 on the diffuse charges; per thread
         // the nine derivative buffers contracted with the charge coefficients.

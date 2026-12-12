@@ -24,6 +24,8 @@ pytestmark = [pytest.mark.psi, pytest.mark.api]
         pytest.param("MEM_DF", "INCORE"),
         pytest.param("MEM_DF", "OUT_OF_CORE"),
 
+        pytest.param("CD", "AUTO"),
+
         pytest.param("DFDIRJ+LINK", "AUTO"),
 
         pytest.param("DFDIRJ+COSX", "AUTO"),
@@ -69,6 +71,7 @@ def test_comprehensive_jk_screening(scf_type, scf_subtype, screening):
         "df_scf_guess": False,
         "basis": "cc-pvtz",
         "df_basis_scf": "cc-pvtz-jkfit",
+        "cholesky_tolerance": 1e-8,
         "print": 2,
     })
 
@@ -92,7 +95,7 @@ def test_comprehensive_jk_screening(scf_type, scf_subtype, screening):
         E = psi4.energy('scf')
   
         E_ref = 0.0
-        if scf_type in [ "DIRECT", "PK", "OUT_OF_CORE" ]:
+        if scf_type in [ "DIRECT", "PK", "OUT_OF_CORE", "CD" ]:
             E_ref = Eref["Singlet"]["Canonical"] 
         elif scf_type in [ "MEM_DF", "DISK_DF" ]:
             E_ref = Eref["Singlet"]["DF"]

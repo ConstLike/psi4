@@ -93,6 +93,7 @@ void CDJK::initialize_JK_core() {
     // Integral engine for computing CD integrals.
     // Note that this is shallow-const, the engine itself is mutable, only the shared_ptr isn't.
     const std::shared_ptr<TwoBodyAOInt> cderi = factory.eri();
+    if (!cderi->sieve_initialized()) cderi->initialize_sieve();
     
     int ntri = cderi->function_pairs().size();
     /// If user asks to read integrals from disk, just read them from disk.

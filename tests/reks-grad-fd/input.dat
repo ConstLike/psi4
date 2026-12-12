@@ -342,6 +342,29 @@ for m in (0, 2):
     compare_values(ref_h4[m], wfn.array_variable(f"SSR ROOT {m} (IN CASSETTE 0) TOTAL GRADIENT").np, 9,  #TEST
                    f"H4 (4,4) SI S{m} gradient")  #TEST
 
+# SCREENING NONE and DENSITY: gradients and NAC equal the CSAM ones; four-center, DF with K and wK (wB97X), diffuse charges.
+for screening, scf_type in (("none", "pk"), ("density", "direct")):
+    _, wfn = analytic("HHHH", R_h4, {**h4, "scf_type": scf_type, "si_reks_grad": [[0, 2]], "screening": screening}, "hf")
+    for m in (0, 2):
+        compare_values(ref_h4[m], wfn.array_variable(f"SSR ROOT {m} (IN CASSETTE 0) TOTAL GRADIENT").np, 9,  #TEST
+                       f"SCREENING {screening.upper()}: H4 (4,4) {scf_type.upper()} SI S{m} gradient")  #TEST
+blocks = {}
+for screening in ("csam", "none"):
+    _, wfn = analytic("HHHH", R_h4, {**h4, "scf_type": "df", "si_reks_grad": [[0, 2]], "si_reks_nac": [[[0, 1]]],
+                                     "screening": screening}, "wb97x")
+    d01 = wfn.array_variable("SSR ROOT 0 (IN CASSETTE 0) -> ROOT 1 (IN CASSETTE 0) NONADIABATIC COUPLING").np
+    blocks[screening] = [wfn.array_variable(f"SSR ROOT {m} (IN CASSETTE 0) TOTAL GRADIENT").np.copy() for m in (0, 2)]
+    blocks[screening].append(d01 * np.sign(d01.ravel()[np.argmax(np.abs(d01))]))
+for what, g_csam, g_none in zip(("S0 gradient", "S2 gradient", "S0/S1 NAC"), blocks["csam"], blocks["none"]):
+    compare_values(g_csam, g_none, 9, f"SCREENING NONE: H4 (4,4) wB97X/DF {what}")  #TEST
+_, wfn = analytic(["He", "H", "H"], R_heh2, {**h2o_pk, "si_reks_grad": [[1, 0, 2]], "reks_cpreks_conv": 1e-10,
+                                             "screening": "none"}, "hf",
+                  external_potentials=mixed(sites), restart_file="heh2_rohf.npy")
+for m in range(3):
+    compare_values(ref_sites[m], np.vstack([wfn.array_variable(f"SSR ROOT {m} (IN CASSETTE 0) CHARGE GRADIENT").np,  #TEST
+                                            wfn.array_variable(f"SSR ROOT {m} (IN CASSETTE 0) DIFFUSE GRADIENT 0").np]), 9,  #TEST
+                   f"SCREENING NONE: HF S{m} gradient on the point and diffuse charges")  #TEST
+
 # STO-3G SI S0: dertype=0 vs dertype=1, RHF guess from restart_file.
 mol = molecule_at("OHH", R_h2o)
 setup({"basis": "sto-3g", "reference": "rhf", "scf_type": "pk", "e_convergence": 1e-11, "d_convergence": 1e-10})

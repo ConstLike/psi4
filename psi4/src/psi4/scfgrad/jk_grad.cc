@@ -879,6 +879,7 @@ void DFJKGrad::build_Amn_terms(bool erf) {
     auto rifactory = std::make_shared<IntegralFactory>(auxiliary_, BasisSet::zero_ao_basis_set(), primary_, primary_);
     std::vector<std::shared_ptr<TwoBodyAOInt>> eri(df_ints_num_threads_);
     eri[0] = std::shared_ptr<TwoBodyAOInt>(erf ? rifactory->erf_eri(omega_) : rifactory->eri());
+    if (!eri.front()->sieve_initialized()) eri.front()->initialize_sieve();
     for (int t = 1; t < df_ints_num_threads_; t++) {
         eri[t] = std::shared_ptr<TwoBodyAOInt>(eri.front()->clone());
     }
@@ -1700,6 +1701,7 @@ void DFJKGrad::build_Amn_x_terms() {
     std::vector<std::shared_ptr<TwoBodyAOInt>> eri(df_ints_num_threads_);
     std::vector<std::shared_ptr<TwoBodyAOInt>> omega_eri(df_ints_num_threads_);
     eri[0] = std::shared_ptr<TwoBodyAOInt>(rifactory->eri(1));
+    if (!eri.front()->sieve_initialized()) eri.front()->initialize_sieve();
     if (any_omega) {
         omega_eri[0] = std::shared_ptr<TwoBodyAOInt>(rifactory->erf_eri(omega_, 1));
     }
@@ -3207,6 +3209,9 @@ void DirectJKGrad::compute_gradient() {
 std::map<std::string, std::vector<SharedMatrix>> DirectJKGrad::compute1(
     std::vector<std::shared_ptr<TwoBodyAOInt>>& ints) {
     int nthreads = ints.size();
+    for (auto& eri : ints) {
+        if (!eri->sieve_initialized()) eri->initialize_sieve();
+    }
 
     int natom = primary_->molecule()->natom();
     const int ns = n_slots_;
@@ -3589,6 +3594,9 @@ void DirectJKGrad::compute_hessian() {
 std::map<std::string, std::shared_ptr<Matrix>> DirectJKGrad::compute2(
     std::vector<std::shared_ptr<TwoBodyAOInt>>& ints) {
     int nthreads = ints.size();
+    for (auto& eri : ints) {
+        if (!eri->sieve_initialized()) eri->initialize_sieve();
+    }
 
     int natom = primary_->molecule()->natom();
 
