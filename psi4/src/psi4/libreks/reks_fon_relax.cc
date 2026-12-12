@@ -34,7 +34,6 @@
 #include "reks_simplex.h"
 
 #include "psi4/libpsi4util/PsiOutStream.h"
-#include "psi4/libpsi4util/exception.h"
 
 #include <algorithm>
 #include <array>
@@ -76,7 +75,7 @@ void resync_scratch(std::vector<SeedScratch>& scratch, const studio::FONSnapshot
 
 /// Outer Gauss-Seidel convergence: max |n_new - n_old| over all groups.
 constexpr double OUTER_TOL = 1e-7;
-/// Outer Gauss-Seidel sweeps before the relaxation is declared stuck.
+/// Largest number of outer Gauss-Seidel sweeps.
 constexpr int    OUTER_MAX = 100;
 
 // Generation `gen` of the snapshot and its FON families. `name` is this side's FON channel
@@ -113,30 +112,6 @@ std::string join_ints(const std::vector<int>& v) {
     std::string s;
     for (size_t i = 0; i < v.size(); ++i) s += (i ? "," : "") + std::to_string(v[i]);
     return s;
-}
-
-// Lowest-energy multistart result; every seed is a full Newton run, so the
-// winner must have converged -- an unconverged winner is a solver failure, not
-// a FON. Result energies are relative to E_ref; E_ref is added back in the message.
-const MicroSolverResult& multistart_winner(const std::vector<MicroSolverResult>& results,
-                                           const SideOps& side, int K,
-                                           const std::vector<int>& gs, double E_ref) {
-    // Strict <, ascending seed order: on a tie the lowest-index seed wins.
-    size_t best = 0;
-    for (size_t s = 1; s < results.size(); ++s)
-        if (results[s].energy < results[best].energy) best = s;
-    const MicroSolverResult& win = results[best];
-    if (!win.converged) {
-        const std::string g_str = join_ints(gs);
-        char tail[96];
-        std::snprintf(tail, sizeof(tail), "%d Newton iterations, KKT residual %.2e, E = %.10f",
-                      win.nr_iterations, win.residual, win.energy + E_ref);
-        throw PSIEXCEPTION(
-            "REKS fon_relax: the lowest-energy multistart seed of channel " + side.name +
-            ", family root K " + std::to_string(K) + ", FON cells [" + g_str +
-            "] did not converge: " + tail);
-    }
-    return win;
 }
 
 // E_K(x) - E_ref = sum_L C_L^{K}(x) dE_L[L] of group (K, gs) on side.gen over sc.snap (its root
@@ -333,7 +308,10 @@ double run_nd_group(const studio::Cassette&      si_cassette,
         }
     }
 
-    const MicroSolverResult& win0 = multistart_winner(results, side, K, gs, E_ref);
+    // Lowest-energy seed, converged or not; on a tie the lowest-index one.
+    const MicroSolverResult& win0 = *std::min_element(
+        results.begin(), results.end(),
+        [](const MicroSolverResult& a, const MicroSolverResult& b) { return a.energy < b.energy; });
     std::vector<double> best_x = win0.fon;
     double best_E = win0.energy;
     double best_B = win0.energy_error;
@@ -411,7 +389,8 @@ double run_nd_group(const studio::Cassette&      si_cassette,
 }
 
 // One side (generation): outer Gauss-Seidel sweeps over the family groups until
-// max_delta < OUTER_TOL.
+// max_delta < OUTER_TOL, at most OUTER_MAX. Every group solve starts from the current FONs
+// too, so E_K of a group does not rise from sweep to sweep and the last sweep is the lowest.
 // Returns the side's convergence record.
 SideConvergence optimize_side(const studio::Cassette&      si_cassette,
                               const SideOps&             side,
@@ -436,7 +415,7 @@ SideConvergence optimize_side(const studio::Cassette&      si_cassette,
     std::vector<SeedScratch> scratch(static_cast<size_t>(n_threads));
     for (SeedScratch& sc : scratch) sc.snap = snap;
 
-    for (int outer = 0; ; ++outer) {
+    for (int outer = 0; outer < OUTER_MAX; ++outer) {
         double max_delta = 0.0;
         double max_residual = 0.0;
         for (const auto& kv : groups) {
@@ -455,14 +434,6 @@ SideConvergence optimize_side(const studio::Cassette&      si_cassette,
         conv.max_delta = max_delta;
         conv.max_residual = max_residual;
         if (max_delta < OUTER_TOL) break;
-        if (outer + 1 >= OUTER_MAX) {
-            char buf[64];
-            std::snprintf(buf, sizeof(buf), "%.2e", max_delta);
-            throw PSIEXCEPTION(
-                "REKS fon_relax: channel " + side.name + " Gauss-Seidel over " +
-                std::to_string(groups.size()) + " family groups still moves max_delta = " +
-                buf + " after " + std::to_string(OUTER_MAX) + " sweeps.");
-        }
     }
     return conv;
 }

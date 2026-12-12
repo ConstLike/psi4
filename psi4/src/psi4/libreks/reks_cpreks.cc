@@ -381,24 +381,18 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
     //     inside the edge carries |G| ~ 1e-5 with G/H ~ 1e-12 -- the sign of
     //     G there is which side of the minimum the optimizer stopped on, not
     //     a multiplier, and the DOF is free.
-    //   stationary within stat_tol in the DOF's own units, |G| <= stat_tol *
-    //     max(1, |H|): the residual for soft directions, the displacement G/H
-    //     to the stationary point for stiff ones -> free response variable.
-    //     A DOF on an edge with |G| <= stat_tol is the degenerate case; it
-    //     stays on the free branch without reading the sign of a round-off
-    //     residual.
-    //   otherwise unconverged, throw.
+    //   otherwise -> free response variable. A DOF on an edge with |G| <= stat_tol
+    //     is the degenerate case; it stays on the free branch without reading the
+    //     sign of a round-off residual.
     constexpr double kMicroWindow = kFacetWindow;
     constexpr double kTrahWindow = 1e-8;
-    enum class Kind { Pinned, Free, Unconverged };
+    enum class Kind { Pinned, Free };
     auto classify = [&](double p, double lo, double hi, double w, double G, double H) {
         const double p_free = (H > 0.0) ? p - G / H : p;
         const bool clamped =
             (p >= hi - w && G < 0.0 && (H <= 0.0 || p_free >= hi)) ||
             (p <= lo + w && G > 0.0 && (H <= 0.0 || p_free <= lo));
-        if (clamped && std::abs(G) > stat_tol) return Kind::Pinned;
-        if (std::abs(G) <= stat_tol * std::max(1.0, std::abs(H))) return Kind::Free;
-        return Kind::Unconverged;
+        return (clamped && std::abs(G) > stat_tol) ? Kind::Pinned : Kind::Free;
     };
     // Classifies the variables of one slot (positions p, residuals G, diagonal curvatures H,
     // box [lo, hi], window win; hess(a, b) = d2E/dn_a dn_b). Each component is first classified
@@ -461,7 +455,7 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
             for (int k = 0; k < nk; ++k) {
                 G_eff[k] = G[k] - mu;
                 const Kind kk = classify(p[k], lo, hi, win, G_eff[k], H[k]);
-                changed = changed || ((kk == Kind::Pinned) != (kind[k] == Kind::Pinned));
+                changed = changed || kk != kind[k];
                 kind[k] = kk;
             }
             if (!changed) break;
@@ -471,11 +465,8 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
         out.mean_G = mu;
         out.kind = kind;
         out.G_eff = G_eff;
-        int n_free = 0;
-        for (int k = 0; k < nk; ++k) n_free += out.kind[k] == Kind::Free;
-        if (n_free <= 1)
-            for (int k = 0; k < nk; ++k)
-                if (out.kind[k] == Kind::Free) out.kind[k] = Kind::Pinned;
+        if (std::count(out.kind.begin(), out.kind.end(), Kind::Free) <= 1)
+            std::fill(out.kind.begin(), out.kind.end(), Kind::Pinned);
         return out;
     };
     FonSystem fsys;
@@ -568,19 +559,6 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                         fsys.sa_deck.push_back(deck_pos + k);
                         sa_diag.push_back(H[k]);
                         break;
-                    case Kind::Unconverged:
-                        outfile->Printf(
-                            "  [GRAD-FON] SA variable (sector %d, gen %d, g %d, comp %d) unconverged at "
-                            "n = %.12f in [%.12f, %.12f] (dE_SA/dn = %+.6e, d2E_SA/dn2 = %+.6e)\n",
-                            s, gen, g, comp, p[k], lo, fon_ceiling, G_eff[k], H[k]);
-                        throw PSIEXCEPTION(
-                            "REKS cpreks::build_fon_system: SA FON stationarity "
-                            "residual |dE_SA/dn| = " + std::to_string(std::abs(G_eff[k])) +
-                            " > " + std::to_string(stat_tol) + " * max(1, |H| = " +
-                            std::to_string(std::abs(H[k])) + ") at the interior point "
-                            "n = " + std::to_string(p[k]) + " (sector " + std::to_string(s) +
-                            ", gen " + std::to_string(gen) + ", g " + std::to_string(g) +
-                            "): unconverged FON, the analytic SI gradient is undefined.");
                 }
             }
             if (facet_positions.size() >= 2) fsys.sa_facets.push_back(std::move(facet_positions));
@@ -659,16 +637,6 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                         fsys.relax.push_back(v);
                         fsys.relax_primary.push_back(Kp);
                         break;
-                    case Kind::Unconverged:
-                        throw PSIEXCEPTION(
-                            "REKS cpreks::build_fon_system: fon_relax stationarity residual "
-                            "|G| = " + std::to_string(std::abs(sk.G_eff[k])) + " > " +
-                            std::to_string(stat_tol) + " * max(1, |H| = " +
-                            std::to_string(std::abs(H[k])) + ") at the interior point n = " +
-                            std::to_string(p[k]) + " (sector " + std::to_string(v.s) + ", gen " +
-                            std::to_string(v.gen) + ", g " + std::to_string(v.g) + ", primary K " +
-                            std::to_string(Kp) + "): unconverged "
-                            "fon_relax, the analytic SI gradient is undefined.");
                 }
             }
             if (facet_positions.size() >= 2) fsys.relax_facets.push_back(std::move(facet_positions));

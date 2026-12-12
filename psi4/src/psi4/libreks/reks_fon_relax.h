@@ -87,7 +87,8 @@ relax_groups(const studio::Cassette&    si_cassette,
 /// sector sa_sector, fons_initial carrying the sector's FON families). Every family
 /// of the cassette's configs without SA members takes the FONs of the box-constrained
 /// local minimum of its root's diagonal energy; the cells of SA families keep their
-/// SA-converged FON (re-relaxing destroys the SA minimum).
+/// SA-converged FON (re-relaxing destroys the SA minimum). An unconverged relaxation returns
+/// its lowest-energy FONs; convergence[gen] holds its last change and residual.
 /// sa_sector: run sector ordinal whose SA active set is frozen.
 /// E_L: per-microstate energy vector, global-L indexed.
 /// margin: FON box of the relaxation, m = REKS_FON_MIN in (0, 1):

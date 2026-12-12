@@ -3844,7 +3844,7 @@ void REKS::compute_si() {
             reks::report::append_legend(
                 buf, "Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.\n"
                      "Iterations = passes until no occupation changes by more than " + tol +
-                     "; Last change = largest change in the last pass;\nResidual = largest first-order optimality residual." +
+                     ", at most 100; Last change = largest change in the last pass;\nResidual = largest first-order optimality residual." +
                      occ_legend);
             fon_buf = std::move(buf);
         }

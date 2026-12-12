@@ -155,8 +155,7 @@ struct FonSystem {
 
 /// Build the FON block from the deck's v-range, each DOF classified against the
 /// box its optimizer converged it in: frozen when clamped on a box edge with
-/// the residual pushing through it, free when stationary within stat_tol in
-/// the DOF's own units. The SA box is the SCF's,
+/// the residual, above stat_tol, pushing through it, free otherwise. The SA box is the SCF's,
 /// [fon_lower_bound(sa_fon_floor[gen], fon_margin), 2 - fon_margin] with
 /// sa_fon_floor = REKS_<G>_FON and fon_margin = REKS_FON_MIN,
 /// applied to every occupation of a slot including the dependent one, 2 - sum_comp n;
@@ -164,11 +163,9 @@ struct FonSystem {
 /// (FonSystem::sa_facets) and the components are classified on its tangent.
 /// The relax box is fon_relax's, [fon_margin, 2 - fon_margin] (relax_facets likewise).
 /// relax_pools[s] must be the SI pool of run sector s the energy run's fon_relax used (the
-/// deck derived relax_vars from it); variable (s, ...) is read in fon_state[s]. Throws on a
-/// DOF that is neither frozen nor free (unconverged FON, or a primary-K attribution that
-/// disagrees with what fon_relax converged). env (null without environment terms) adds K_nn
-/// to the SA curvatures: to the diagonal and the mixed elements the classification reads and
-/// to H_nn.
+/// deck derived relax_vars from it); variable (s, ...) is read in fon_state[s]. env (null
+/// without environment terms) adds K_nn to the SA curvatures: to the diagonal and the mixed
+/// elements the classification reads and to H_nn.
 FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                            const studio::Cassette& sa_cassette,
                            const std::vector<studio::Cassette>& relax_pools,
