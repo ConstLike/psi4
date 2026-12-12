@@ -153,6 +153,7 @@ from psi4 import core
 from . import p4util, qcdb
 from .constants import constants, nppp10, pp
 from .p4util.exceptions import ValidationError
+from .procrouting.scf_proc import reks_proc
 from .task_base import AtomicComputer, BaseComputer, ComputerEnum, EnergyGradientHessianWfnReturn
 from .driver_cbs import CompositeComputer
 
@@ -1319,6 +1320,14 @@ class FiniteDifferenceComputer(BaseComputer):
         instructions = "\n" + p4util.banner(f" FiniteDifference Computations", strNotOutfile=True) + "\n"
         logger.debug(instructions)
         core.print_out(instructions)
+
+        # REKS points run in this process: the reference, first in the list, writes its converged
+        # orbitals and every displacement reads them.
+        if client is None and self.computer is FDComputerEnum.atomic:
+            for label, t in self.task_list.items():
+                if t.keywords.get("SCF__REFERENCE", t.keywords.get("REFERENCE")) == "REKS":
+                    t.keywords = reks_proc.findif_point_keywords(t.keywords, self.molecule.name() or "findif",
+                                                                 displaced=(label != "reference"))
 
         with p4util.hold_options_state():
             for t in self.task_list.values():

@@ -79,6 +79,63 @@ h4_chain(1.6)
 e_sa, _ = reks44("6-31g", "read", "h4_rks.npy")
 compare_values(e_ref[("6-31g", 1.6)], e_sa, 8, "READ RKS new geometry E_SA")  #TEST
 
+# H4 without symmetry, d functions on H, spherical and Cartesian: orbitals read in a rotated and translated
+# frame start at the energy of the unmoved molecule.
+R_h4 = np.array([[0.00, 0.00, 0.00], [0.10, 0.00, 1.70], [0.00, 1.55, 2.45], [-0.15, 1.65, 4.20]])
+dR_h4 = np.array([[0.02, 0.00, -0.03], [0.00, 0.03, 0.01], [0.05, -0.02, 0.00], [0.00, 0.04, 0.03]])
+cos_r, sin_r = np.cos(1.9), np.sin(1.9)
+rotation = (np.array([[cos_r, -sin_r, 0], [sin_r, cos_r, 0], [0, 0, 1]])
+            @ np.array([[1, 0, 0], [0, cos_r, -sin_r], [0, sin_r, cos_r]]))
+shift = np.array([1.1, -0.4, 2.3])
+
+
+def reks22_hf(mol, basis, extra=None, **kwargs):
+    core.clean()
+    core.clean_options()
+    set_num_threads(1)
+    set_options({"basis": basis, "reference": "reks", "reks": [2, 2], "scf_type": "pk",
+                 "e_convergence": 10, "d_convergence": 8, **(extra or {})})
+    return energy("hf", molecule=mol, return_wfn=True, **kwargs)
+
+
+def h4_frame(R, restart=None, basis="cc-pvtz", **extra):
+    """(E_SA of iteration 1, converged E_SA, iterations, wfn) of H4 (4,4) at R (bohr)."""
+    mol = geometry("0 1\nunits bohr\nsymmetry c1\nno_com\nno_reorient\n" + "\n".join(
+        f"H {x:.14f} {y:.14f} {z:.14f}" for x, y, z in R), name="h4_frame")
+    kwargs = {"restart_file": restart} if restart else {}
+    e, wfn = reks22_hf(mol, basis, {"reks": [4, 4], **extra}, **kwargs)
+    return np.ravel(wfn.variable("SCF TOTAL ENERGIES"))[0], e, int(variable("SCF ITERATIONS")), wfn
+
+
+for puream, e_h4, e_h4_moved, e_h4_dz in ((True, -1.846252785410, -1.841071199299, -1.826033820036),  #TEST
+                                          (False, -1.847477238674, -1.842259717927, -1.826033820036)):  #TEST
+    form = "spherical" if puream else "Cartesian"
+    h4_frame(R_h4, puream=puream, reference="rhf")[3].to_file("h4_frame_rhf")
+    h4_frame(R_h4, puream=puream)[3].to_file("h4_frame_reks")
+    R_rotated = R_h4 @ rotation.T + shift
+    e_1, e_sa, n_iter, _ = h4_frame(R_rotated, "h4_frame_reks.npy", puream=puream)
+    compare_values(e_h4, e_1, 8, f"READ REKS, rotated frame, {form}: iteration 1")  #TEST
+    compare_values(e_h4, e_sa, 8, f"READ REKS, rotated frame, {form}: E_SA")  #TEST
+    compare_values(True, n_iter <= 2, f"READ REKS, rotated frame, {form}: iterations")  #TEST
+    try:
+        h4_frame(R_rotated, "h4_frame_reks.npy", puream=not puream)
+        refusal = ""
+    except ValidationError as err:
+        refusal = str(err)
+    compare_values(True, "PUREAM" in refusal, f"READ REKS, rotated frame, {form} orbitals under the other PUREAM: refused")  #TEST
+    _, e_sa, _, _ = h4_frame((R_h4 + dR_h4) @ rotation.T + shift, "h4_frame_reks.npy", puream=puream)
+    compare_values(e_h4_moved, e_sa, 8, f"READ REKS, rotated frame and displaced atoms, {form}: E_SA")  #TEST
+    _, e_sa, _, _ = h4_frame(R_h4 * [-1, 1, 1], "h4_frame_reks.npy", puream=puream)
+    compare_values(e_h4, e_sa, 8, f"READ REKS, reflected molecule, {form}: E_SA")  #TEST
+    for source in ("rhf", "reks"):
+        basis = "cc-pvtz" if source == "rhf" else "cc-pvdz"
+        e_fixed, _, _, _ = h4_frame(R_h4, f"h4_frame_{source}.npy", puream=puream, basis=basis)
+        e_1, e_sa, _, _ = h4_frame(R_rotated, f"h4_frame_{source}.npy", puream=puream, basis=basis)
+        compare_values(e_fixed, e_1, 8, f"READ {source.upper()} into {basis}, rotated frame, {form}: iteration 1")  #TEST
+        compare_values(e_h4 if source == "rhf" else e_h4_dz, e_sa, 8,  #TEST
+                       f"READ {source.upper()} into {basis}, rotated frame, {form}: E_SA")  #TEST
+core.clean()
+
 # REKS(4,4) orbitals read into REKS(2,2): E_SA(READ) = E_SA(SAD).
 h4_chain(1.5)
 reks22 = {"reks": [2, 2]}
@@ -100,15 +157,6 @@ e_uhf, _ = reks44("6-31g", "read", "h4_uhf.npy")
 compare_values(e_ref[("6-31g", 1.5)], e_uhf, 8, "READ UHF E_SA")  #TEST
 e_sa, _ = reks44("6-31g", "read", "h4_uhf_permuted.npy")
 compare_values(e_uhf, e_sa, 12, "READ UHF permuted beta E_SA")  #TEST
-
-
-def reks22_hf(mol, basis, extra=None, **kwargs):
-    core.clean()
-    core.clean_options()
-    set_num_threads(1)
-    set_options({"basis": basis, "reference": "reks", "reks": [2, 2], "scf_type": "pk",
-                 "e_convergence": 10, "d_convergence": 8, **(extra or {})})
-    return energy("hf", molecule=mol, return_wfn=True, **kwargs)
 
 
 # LiH REKS(2,2), Li 1s core: 6-31G orbitals projected into cc-pVDZ, E_SA(READ) = E_SA(SAD).

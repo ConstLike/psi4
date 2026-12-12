@@ -35,6 +35,7 @@ import shutil
 from typing import List, Tuple
 
 import numpy as np
+from qcelemental.molutil import kabsch_align
 
 from psi4 import core
 
@@ -238,6 +239,73 @@ def _reks_block_basis_projection(Ca_in, old_wfn, scf_wfn):
     return core.Matrix.from_array(C_proj)
 
 
+def _shell_rotations(basis, Q):
+    """Rotation matrices D of the basis shells under the proper rotation Q, {am: D}.
+
+        chi_m(Q^T r) = sum_n chi_n(r) D_nm   (r from the shell centre)
+
+    D depends on the angular momentum and on the spherical / Cartesian form only. For each
+    am it is solved from the values of one shell, the one with the smallest exponent, at
+    points around its centre; a point and its rotated image have the same radial factor.
+    """
+    shells = {}
+    for s in range(basis.nshell()):
+        shell = basis.shell(s)
+        alpha = min(shell.exp(p) for p in range(shell.nprimitive))
+        if shell.am not in shells or alpha < shells[shell.am][0]:
+            shells[shell.am] = (alpha, s)
+
+    atoms = np.array(basis.molecule().geometry())
+    rotations = {}
+    for am, (_, s) in shells.items():
+        shell = basis.shell(s)
+        first = basis.shell_to_basis_function(s)
+        cols = slice(first, first + shell.nfunction)
+        center = atoms[basis.shell_to_center(s)]
+        points = np.random.default_rng(0).normal(size=(4 * shell.ncartesian, 3))
+        values, rotated = (np.array([basis.compute_phi(*(center + r))[cols] for r in x])
+                           for x in (points, points @ Q))
+        rotations[am] = np.linalg.lstsq(values, rotated, rcond=None)[0]
+    return rotations
+
+
+def _follow_frame(old_wfn, molecule):
+    """Carry the saved run old_wfn, in place, along the rigid motion of its atoms to `molecule`.
+
+        R_new ~ Q R_old + t,   chi_m(Q^T r) = sum_n chi_n(r) D_nm,   C -> D C
+
+    Q, t: least-squares fit over proper rotations (Kabsch). The motion is applied when it
+    accounts for more than half of the squared displacement of the atoms; otherwise (an
+    internal distortion, another atom sequence) old_wfn stays as saved.
+    """
+    old_mol = old_wfn.molecule()
+    symbols, old_symbols = ([mol.symbol(a) for a in range(mol.natom())] for mol in (molecule, old_mol))
+    if symbols != old_symbols:
+        return
+    old = np.array(old_mol.geometry())
+    new = np.array(molecule.geometry())
+    _, U, shift = kabsch_align(new, old)
+    moved = (old - shift) @ U
+    if np.sum((new - moved)**2) >= 0.5 * np.sum((new - old)**2):
+        return
+
+    basis = old_wfn.basisset()
+    D = _shell_rotations(basis, U.T)
+    for C in (old_wfn.Ca(), old_wfn.Cb()):
+        for s in range(basis.nshell()):
+            first = basis.shell_to_basis_function(s)
+            rows = slice(first, first + basis.shell(s).nfunction)
+            C.np[rows] = D[basis.shell(s).am] @ C.np[rows]
+
+    for a, step in enumerate(moved - old):
+        basis.move_atom(a, core.Vector3(*step))
+    old_mol.fix_com(True)
+    old_mol.fix_orientation(True)
+    old_mol.set_geometry(core.Matrix.from_array(moved))
+    old_mol.update_geometry()
+    _report("  GUESS READ: saved orbitals carried along the rigid motion of the molecule\n")
+
+
 def _geometry_follow_projection(Ca_in, target_wfn, n_low=None):
     """Diabatic transport: fixed MO coefficients, block Lowdin vs new S.
 
@@ -307,17 +375,19 @@ def validate_active_window(scf_wfn):
 
 def read_guess(scf_wfn, old_wfn, read_filename, scf_molecule):
     """Set the REKS guess orbitals and FONs of scf_wfn from old_wfn."""
-    # REKS needs the full MO set (active virtuals carry occupation).
     old_is_reks = (old_wfn.name() == "REKS")
 
-    Ca_in = old_wfn.Ca_subset("SO", "ALL")
-    Cb_in = old_wfn.Cb_subset("SO", "ALL")
     # Rows of the saved orbitals must match the source basis as rebuilt under this run's PUREAM.
-    if Ca_in.rowdim().sum() != old_wfn.basisset().nbf():
+    n_rows = old_wfn.Ca().rowdim().sum()
+    if n_rows != old_wfn.basisset().nbf():
         raise ValidationError(
-            f"GUESS READ: the saved orbitals have {Ca_in.rowdim().sum()} basis-function rows, but the "
+            f"GUESS READ: the saved orbitals have {n_rows} basis-function rows, but the "
             f"source basis rebuilt under this run's PUREAM has {old_wfn.basisset().nbf()}; the file "
             "was written with the other PUREAM setting. Use the PUREAM of the source calculation.")
+    _follow_frame(old_wfn, scf_molecule)
+    # Full MO set: active virtuals carry occupation.
+    Ca_in =old_wfn.Ca_subset("SO", "ALL")
+    Cb_in = old_wfn.Cb_subset("SO", "ALL")
 
     window = core.get_option('SCF', 'GUESS_ACTIVE_WINDOW')
     swaps = []
@@ -565,15 +635,35 @@ def stage_restart_npy(molecule, restart_file, caller, announce=True):
             core.print_out(f"  {caller}: seeding orbital guess from {src} (GUESS set to READ).\n")
 
 
-def clear_guess_active_window(caller):
+def findif_point_keywords(keywords, label, displaced):
+    """Keywords of one point of a finite difference whose points run in one process.
+
+    All points share the checkpoint of WRITER_FILE_LABEL (`label` when unset). The
+    reference point keeps the guess of the run and its GUESS_ACTIVE_WINDOW and writes
+    its converged orbitals; a displaced point reads those, already in the window order.
+    A reference point that reads its guess finds it only under the label of the run.
+    GUESS is passed as the plain option: p4util.set_options skips SCF__GUESS READ.
+    """
+    point = dict(keywords)
+    guess = point.pop("SCF__GUESS", point.get("GUESS"))
+    if displaced:
+        guess = "READ"
+        for key in ("GUESS_ACTIVE_WINDOW", "SCF__GUESS_ACTIVE_WINDOW"):
+            point.pop(key, None)
+    if guess is not None:
+        point["GUESS"] = guess
+    if displaced or guess != "READ":
+        point.setdefault("WRITER_FILE_LABEL", label)
+    return point
+
+
+def clear_guess_active_window():
     """Clear the SCF READ-guess active window, GUESS_ACTIVE_WINDOW.
 
-    It is a one-time permutation applied on GUESS=READ; left set, it
-    re-permutes already-ordered orbitals and flip-flops the active space at
-    every findif point. A single analytic computation reads the restart file
-    once and keeps it.
+    The window is a one-time permutation on GUESS READ; left set, it would permute
+    already-ordered orbitals again at every later point.
     """
-    if core.get_global_option('GUESS_ACTIVE_WINDOW'):
-        core.print_out(f"  {caller}: clearing SCF GUESS_ACTIVE_WINDOW "
+    if core.get_option('SCF', 'GUESS_ACTIVE_WINDOW'):
+        core.print_out("  optimize: clearing SCF GUESS_ACTIVE_WINDOW "
                        "(orbitals are reused already-ordered each point).\n")
         core.set_local_option('SCF', 'GUESS_ACTIVE_WINDOW', [])

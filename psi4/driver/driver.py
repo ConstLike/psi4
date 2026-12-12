@@ -770,7 +770,7 @@ def gradient(name, **kwargs):
                     "pairs produce no gradients or couplings in FD mode.\n")
 
     # Orbital restart for finite differences: stage the user file before planning so
-    # every displacement reads it. Pin the label so the points resolve the staged
+    # the undisplaced point reads it. Pin the label so the points resolve the staged
     # checkpoint. Skipped for many-body (BSSE) per-fragment checkpoints.
     label_pinned = False
     if kwargs.get('bsse_type') is None and 'restart_file' in kwargs:
@@ -789,10 +789,7 @@ def gradient(name, **kwargs):
         return plan
 
     elif not isinstance(plan, AtomicComputer):
-        # Advanced "Computer" active: many points read the staged checkpoint in turn,
-        # so the one-time READ-guess reorderings are dropped before the first.
-        if kwargs.get('bsse_type') is None and 'restart_file' in kwargs:
-            reks_proc.clear_guess_active_window('gradient')
+        # Advanced "Computer" active
         plan.compute()
         return plan.get_psi_results(return_wfn=return_wfn)
 
@@ -1409,8 +1406,6 @@ def optimize(name, **kwargs):
         if 'restart_file' in kwargs:
             reks_proc.stage_restart_npy(molecule, kwargs.pop('restart_file'), 'optimize')
 
-    reks_proc.clear_guess_active_window('optimize')
-
     if core.get_option('OPTKING', 'OPT_RESTART'):
         # Recreate all of optking's internal classes to restart an optimization
         # This has not been well tested - Experimental
@@ -1458,6 +1453,8 @@ def optimize(name, **kwargs):
 
         # Compute the gradient - no longer need to worry about opt_data being wiped
         G, wfn = gradient(lowername, return_wfn=True, molecule=molecule, **kwargs)
+        # The first gradient has written its orbitals in the window order.
+        reks_proc.clear_guess_active_window()
         thisenergy = core.variable('CURRENT ENERGY')
         opt_object.E = thisenergy
         opt_object.gX = G.np
@@ -1677,7 +1674,7 @@ def hessian(name, **kwargs):
                 f"    psi4.frequencies('{lowername}', dertype=0)")
 
     # Orbital restart for finite differences: stage the user file before planning so
-    # every displacement reads it. Pin the label so the points resolve the staged
+    # the undisplaced point reads it. Pin the label so the points resolve the staged
     # checkpoint. Skipped for many-body (BSSE) per-fragment checkpoints.
     if kwargs.get('bsse_type') is None and 'restart_file' in kwargs:
         if core.get_global_option('WRITER_FILE_LABEL') == '':
@@ -1694,10 +1691,7 @@ def hessian(name, **kwargs):
         return plan
 
     elif not isinstance(plan, AtomicComputer):
-        # Advanced "Computer" active: many points read the staged checkpoint in turn,
-        # so the one-time READ-guess reorderings are dropped before the first.
-        if kwargs.get('bsse_type') is None and 'restart_file' in kwargs:
-            reks_proc.clear_guess_active_window('hessian')
+        # Advanced "Computer" active
         plan.compute()
         return plan.get_psi_results(return_wfn=return_wfn)
 
