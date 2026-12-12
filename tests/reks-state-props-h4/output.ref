@@ -1,9 +1,9 @@
 
     -----------------------------------------------------------------------
           Psi4: An Open-Source Ab Initio Electronic Structure Package
-                               Psi4 1.12a1.dev724 
+                               Psi4 1.12a1.dev730 
 
-                         Git: Rev {kk/reks.v42} b9bba3d 
+                         Git: Rev {kk/reks.v42} ba5f806 
 
 
     D. G. A. Smith, L. A. Burns, A. C. Simmonett, R. M. Parrish,
@@ -32,9 +32,9 @@
     -----------------------------------------------------------------------
 
 
-    Psi4 started on: Saturday, 12 December 2026 01:59AM
+    Psi4 started on: Sunday, 13 December 2026 12:12AM
 
-    Process ID: 78076
+    Process ID: 75010
     Host:       constlike
     PSIDATADIR: /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4
     Memory:     500.0 MiB
@@ -268,7 +268,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:40 2026
+*** at Sun Dec 13 00:12:51 2026
 
    => Loading Basis Set <=
 
@@ -583,7 +583,7 @@ Scratch directory: /tmp/
            1  (b,d)       1.998435/0.001565
       --------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -919,14 +919,14 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:40 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:51 2026
 Module time:
-	user time   =       0.05 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.06 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.05 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.06 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 
 Scratch directory: /tmp/
@@ -938,7 +938,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:40 2026
+*** at Sun Dec 13 00:12:51 2026
 
    => Loading Basis Set <=
 
@@ -1249,7 +1249,7 @@ Scratch directory: /tmp/
            1  (b,d)       1.998456/0.001544
       --------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -1508,14 +1508,14 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:40 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:51 2026
 Module time:
 	user time   =       0.06 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.13 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.14 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 
 Scratch directory: /tmp/
@@ -1527,7 +1527,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:40 2026
+*** at Sun Dec 13 00:12:51 2026
 
    => Loading Basis Set <=
 
@@ -1838,7 +1838,7 @@ Scratch directory: /tmp/
            1  (b,d)       1.998414/0.001586
       --------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -2097,13 +2097,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:40 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:51 2026
 Module time:
-	user time   =       0.05 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	user time   =       0.06 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.20 seconds =       0.00 minutes
+	user time   =       0.22 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
     SI roots follow under F = 2.5e-04 (max shift 5.61e-04)................................PASSED
@@ -2117,7 +2117,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:40 2026
+*** at Sun Dec 13 00:12:51 2026
 
    => Loading Basis Set <=
 
@@ -2428,7 +2428,7 @@ Scratch directory: /tmp/
            1  (b,d)       1.998477/0.001523
       --------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -2687,13 +2687,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:40 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:51 2026
 Module time:
-	user time   =       0.05 seconds =       0.00 minutes
+	user time   =       0.06 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.28 seconds =       0.00 minutes
+	user time   =       0.30 seconds =       0.01 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 
@@ -2706,7 +2706,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:40 2026
+*** at Sun Dec 13 00:12:51 2026
 
    => Loading Basis Set <=
 
@@ -3016,7 +3016,7 @@ Scratch directory: /tmp/
            1  (b,d)       1.998393/0.001607
       --------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -3275,14 +3275,14 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:40 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:51 2026
 Module time:
 	user time   =       0.06 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.37 seconds =       0.01 minutes
-	system time =       0.02 seconds =       0.00 minutes
+	user time   =       0.39 seconds =       0.01 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
     SI roots follow under F = 5.0e-04 (max shift 1.16e-03)................................PASSED
 
@@ -3309,7 +3309,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:40 2026
+*** at Sun Dec 13 00:12:51 2026
 
    => Loading Basis Set <=
 
@@ -3632,7 +3632,7 @@ gradient() will perform analytic gradient computation.
            1  (b,d)       1.998435/0.001565
       --------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -3968,18 +3968,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:40 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:51 2026
 Module time:
-	user time   =       0.05 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	user time   =       0.06 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.44 seconds =       0.01 minutes
+	user time   =       0.47 seconds =       0.01 minutes
 	system time =       0.02 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:40 2026
+*** at Sun Dec 13 00:12:51 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -4026,13 +4026,13 @@ Total time:
 
       Returned gradient of S1 (cassette 0).
 
-*** tstop() called on constlike at Sat Dec 12 01:59:40 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:51 2026
 Module time:
-	user time   =       0.01 seconds =       0.00 minutes
+	user time   =       0.00 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.45 seconds =       0.01 minutes
+	user time   =       0.47 seconds =       0.01 minutes
 	system time =       0.02 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
     gradient(): wfn CURRENT DIPOLE == followed relaxed dipole.............................PASSED
@@ -4049,7 +4049,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:40 2026
+*** at Sun Dec 13 00:12:51 2026
 
    => Loading Basis Set <=
 
@@ -4367,7 +4367,7 @@ gradient() will perform analytic gradient computation.
            1  (b,d)       1.998435/0.001565
       --------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -4662,18 +4662,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:40 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:51 2026
 Module time:
-	user time   =       0.05 seconds =       0.00 minutes
+	user time   =       0.06 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.52 seconds =       0.01 minutes
+	user time   =       0.56 seconds =       0.01 minutes
 	system time =       0.02 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:40 2026
+*** at Sun Dec 13 00:12:51 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -4720,13 +4720,13 @@ Total time:
 
       Returned gradient of S1 (cassette 0).
 
-*** tstop() called on constlike at Sat Dec 12 01:59:40 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:51 2026
 Module time:
 	user time   =       0.00 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.52 seconds =       0.01 minutes
+	user time   =       0.56 seconds =       0.01 minutes
 	system time =       0.02 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
     gradient() without property request: no relaxed dipole................................PASSED
@@ -4741,7 +4741,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:40 2026
+*** at Sun Dec 13 00:12:51 2026
 
    => Loading Basis Set <=
 
@@ -5059,7 +5059,7 @@ Scratch directory: /tmp/
            1  (b,d)       1.998435/0.001565
       --------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -5318,13 +5318,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:40 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:51 2026
 Module time:
 	user time   =       0.06 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.60 seconds =       0.01 minutes
+	user time   =       0.64 seconds =       0.01 minutes
 	system time =       0.02 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
     energy() selector: no relaxed dipole published........................................PASSED
@@ -5339,7 +5339,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:40 2026
+*** at Sun Dec 13 00:12:51 2026
 
    => Loading Basis Set <=
 
@@ -5649,7 +5649,7 @@ Scratch directory: /tmp/
            1  (b,d)       1.998435/0.001565
       --------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -5908,15 +5908,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:41 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:51 2026
 Module time:
-	user time   =       0.05 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	user time   =       0.06 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.67 seconds =       0.01 minutes
-	system time =       0.03 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	user time   =       0.72 seconds =       0.01 minutes
+	system time =       0.02 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
     SA: CURRENT DIPOLE absent on wfn and core.............................................PASSED
     SA: no SCF DIPOLE of the ensemble density.............................................PASSED
 
@@ -5931,7 +5931,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:41 2026
+*** at Sun Dec 13 00:12:51 2026
 
    => Loading Basis Set <=
 
@@ -6523,14 +6523,14 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:44 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:55 2026
 Module time:
-	user time   =       3.40 seconds =       0.06 minutes
-	system time =       0.01 seconds =       0.00 minutes
-	total time  =          3 seconds =       0.05 minutes
-Total time:
-	user time   =       4.09 seconds =       0.07 minutes
+	user time   =       3.53 seconds =       0.06 minutes
 	system time =       0.04 seconds =       0.00 minutes
+	total time  =          4 seconds =       0.07 minutes
+Total time:
+	user time   =       4.27 seconds =       0.07 minutes
+	system time =       0.06 seconds =       0.00 minutes
 	total time  =          4 seconds =       0.07 minutes
     E_S0, E_T1, E_Q1......................................................................PASSED
     two neighbouring spin pairs...........................................................PASSED
@@ -6539,7 +6539,7 @@ Total time:
     SSR HEISENBERG J SPIN SECTORS = [[0, 2], [2, 4]]......................................PASSED
     antiferromagnetic chain: J < 0........................................................PASSED
 
-    Psi4 stopped on: Saturday, 12 December 2026 01:59AM
-    Psi4 wall time for execution: 0:00:04.16
+    Psi4 stopped on: Sunday, 13 December 2026 12:12AM
+    Psi4 wall time for execution: 0:00:04.41
 
 *** Psi4 exiting successfully. Buy a developer a beer!

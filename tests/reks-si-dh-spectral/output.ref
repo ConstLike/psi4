@@ -1,9 +1,9 @@
 
     -----------------------------------------------------------------------
           Psi4: An Open-Source Ab Initio Electronic Structure Package
-                               Psi4 1.12a1.dev724 
+                               Psi4 1.12a1.dev730 
 
-                         Git: Rev {kk/reks.v42} b9bba3d 
+                         Git: Rev {kk/reks.v42} ba5f806 
 
 
     D. G. A. Smith, L. A. Burns, A. C. Simmonett, R. M. Parrish,
@@ -32,9 +32,9 @@
     -----------------------------------------------------------------------
 
 
-    Psi4 started on: Saturday, 12 December 2026 01:59AM
+    Psi4 started on: Sunday, 13 December 2026 12:13AM
 
-    Process ID: 78202
+    Process ID: 75142
     Host:       constlike
     PSIDATADIR: /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4
     Memory:     500.0 MiB
@@ -450,7 +450,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:51 2026
+*** at Sun Dec 13 00:13:05 2026
 
    => Loading Basis Set <=
 
@@ -627,19 +627,19 @@ Properties computed using the SCF density matrix
 
  ------------------------------------------------------------------------------------
 
-*** tstop() called on constlike at Sat Dec 12 01:59:52 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:05 2026
 Module time:
 	user time   =       0.23 seconds =       0.00 minutes
 	system time =       0.04 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
 Total time:
 	user time   =       0.23 seconds =       0.00 minutes
 	system time =       0.04 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_asym_seed.npy> to </tmp/output.h4_asym.78202.180.npy> for internal processing
+ Copying restart file <h4_asym_seed.npy> to </tmp/output.h4_asym.75142.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -648,7 +648,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:52 2026
+*** at Sun Dec 13 00:13:05 2026
 
    => Loading Basis Set <=
 
@@ -876,7 +876,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h4_asym.78202.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4_asym.75142.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -1012,7 +1012,7 @@ Scratch directory: /tmp/
            1  (b,d)       2.000000/0.000000   2.000000/0.000000   2.000000/0.000000
       -----------------------------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -1180,7 +1180,7 @@ Computation Completed
       Primary references of the REKS/SSR methods used in this run and, under Analysis, of the analysis
       methods whose tables were printed (ACS style).
 
-*** tstop() called on constlike at Sat Dec 12 01:59:52 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:05 2026
 Module time:
 	user time   =       0.03 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
@@ -1188,7 +1188,7 @@ Module time:
 Total time:
 	user time   =       0.28 seconds =       0.00 minutes
 	system time =       0.04 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
     H4 2S=0: Spectral dressed SI energies.................................................PASSED
 
     H4 2S=0: U_r of rank 16 (n = 18)
@@ -1213,7 +1213,7 @@ Total time:
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_asym_seed.npy> to </tmp/output.h4_asym.78202.180.npy> for internal processing
+ Copying restart file <h4_asym_seed.npy> to </tmp/output.h4_asym.75142.180.npy> for internal processing
   PE does not make use of molecular symmetry: further calculations in C1 point group.
   PE geometry must align with POTFILE keyword: resetting coordinates with fixed origin and orientation.
    => Libint2 <=
@@ -1224,7 +1224,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:52 2026
+*** at Sun Dec 13 00:13:05 2026
 
    => Loading Basis Set <=
 
@@ -1461,7 +1461,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h4_asym.78202.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4_asym.75142.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -1610,7 +1610,7 @@ Scratch directory: /tmp/
            1  (b,d)       2.000000/0.000000   2.000000/0.000000   2.000000/0.000000
       -----------------------------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -1778,7 +1778,7 @@ Computation Completed
       Primary references of the REKS/SSR methods used in this run and, under Analysis, of the analysis
       methods whose tables were printed (ACS style).
 
-*** tstop() called on constlike at Sat Dec 12 01:59:52 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:05 2026
 Module time:
 	user time   =       0.03 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
@@ -1786,7 +1786,7 @@ Module time:
 Total time:
 	user time   =       0.33 seconds =       0.01 minutes
 	system time =       0.04 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
     H4 + point charges 2S=0: Spectral dressed SI energies.................................PASSED
 
     H4 + point charges 2S=0: U_r of rank 16 (n = 18)
@@ -1811,7 +1811,7 @@ Total time:
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_asym_seed.npy> to </tmp/output.h4_asym.78202.180.npy> for internal processing
+ Copying restart file <h4_asym_seed.npy> to </tmp/output.h4_asym.75142.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -1820,7 +1820,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:52 2026
+*** at Sun Dec 13 00:13:05 2026
 
    => Loading Basis Set <=
 
@@ -2048,7 +2048,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h4_asym.78202.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4_asym.75142.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -2184,7 +2184,7 @@ Scratch directory: /tmp/
            1  (b,d)       2.000000/0.000000   2.000000/0.000000   2.000000/0.000000
       -----------------------------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -2368,15 +2368,15 @@ Computation Completed
       Primary references of the REKS/SSR methods used in this run and, under Analysis, of the analysis
       methods whose tables were printed (ACS style).
 
-*** tstop() called on constlike at Sat Dec 12 01:59:52 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:05 2026
 Module time:
-	user time   =       0.02 seconds =       0.00 minutes
+	user time   =       0.03 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.38 seconds =       0.01 minutes
-	system time =       0.04 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	user time   =       0.39 seconds =       0.01 minutes
+	system time =       0.05 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
 
     H4 Scalar 2S=0: U_r of rank 16 (n = 18)
     H4 Scalar 2S=0: X^T H X = diag E......................................................PASSED
@@ -2398,7 +2398,7 @@ Total time:
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <c2h4_reks44_grad_dfsg1_R2.320.npy> to </tmp/output.c2h4_asym.78202.180.npy> for internal processing
+ Copying restart file <c2h4_reks44_grad_dfsg1_R2.320.npy> to </tmp/output.c2h4_asym.75142.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -2407,7 +2407,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:52 2026
+*** at Sun Dec 13 00:13:05 2026
 
    => Loading Basis Set <=
 
@@ -2671,7 +2671,7 @@ Scratch directory: /tmp/
     atoms 1-2 entry C          line   111 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
     atoms 3-6 entry H          line    44 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
 
-  Reading orbitals from file /tmp/output.c2h4_asym.78202.180.npy, following orbitals to the new
+  Reading orbitals from file /tmp/output.c2h4_asym.75142.180.npy, following orbitals to the new
   geometry (diabatic transport: fixed MO coefficients + block Lowdin).
 
   ==> Integral Setup <==
@@ -2839,7 +2839,7 @@ Scratch directory: /tmp/
            1  (b,d)       1.999648/0.000352   1.999842/0.000158
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -2921,15 +2921,15 @@ Computation Completed
       Primary references of the REKS/SSR methods used in this run and, under Analysis, of the analysis
       methods whose tables were printed (ACS style).
 
-*** tstop() called on constlike at Sat Dec 12 01:59:53 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:06 2026
 Module time:
-	user time   =       0.88 seconds =       0.01 minutes
+	user time   =       0.94 seconds =       0.02 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       1.29 seconds =       0.02 minutes
+	user time   =       1.35 seconds =       0.02 minutes
 	system time =       0.06 seconds =       0.00 minutes
-	total time  =          2 seconds =       0.03 minutes
+	total time  =          1 seconds =       0.02 minutes
     C2H4 BHHLYP/DF: Spectral dressed S0, S1...............................................PASSED
 
     C2H4 BHHLYP/DF: U_r of rank 16 (n = 18)
@@ -2940,7 +2940,7 @@ Total time:
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <c2h4_bhhlyp_spectral.npy> to </tmp/output.c2h4_asym.78202.180.npy> for internal processing
+ Copying restart file <c2h4_bhhlyp_spectral.npy> to </tmp/output.c2h4_asym.75142.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -2949,7 +2949,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:53 2026
+*** at Sun Dec 13 00:13:06 2026
 
    => Loading Basis Set <=
 
@@ -3158,7 +3158,7 @@ Scratch directory: /tmp/
     atoms 1-2 entry C          line   111 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
     atoms 3-6 entry H          line    44 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
 
-  Reading orbitals from file /tmp/output.c2h4_asym.78202.180.npy, no projection.
+  Reading orbitals from file /tmp/output.c2h4_asym.75142.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -3329,7 +3329,7 @@ Scratch directory: /tmp/
            1  (b,d)       1.869851/0.130149   1.986418/0.013582
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -3409,15 +3409,15 @@ Computation Completed
       Primary references of the REKS/SSR methods used in this run and, under Analysis, of the analysis
       methods whose tables were printed (ACS style).
 
-*** tstop() called on constlike at Sat Dec 12 01:59:53 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:06 2026
 Module time:
 	user time   =       0.10 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       1.41 seconds =       0.02 minutes
+	user time   =       1.47 seconds =       0.02 minutes
 	system time =       0.06 seconds =       0.00 minutes
-	total time  =          2 seconds =       0.03 minutes
+	total time  =          1 seconds =       0.02 minutes
     C2H4 HF/DF: Spectral dressed S0, S1...................................................PASSED
 
     C2H4 HF/DF: U_r of rank 16 (n = 18)
@@ -3437,7 +3437,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:53 2026
+*** at Sun Dec 13 00:13:06 2026
 
    => Loading Basis Set <=
 
@@ -3673,7 +3673,7 @@ gradient() will perform analytic gradient computation.
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h4_asym.78202.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4_asym.75142.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -3809,7 +3809,7 @@ gradient() will perform analytic gradient computation.
            1  (b,d)       2.000000/0.000000   2.000000/0.000000   2.000000/0.000000
       -----------------------------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -3994,18 +3994,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:53 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:06 2026
 Module time:
 	user time   =       0.03 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       1.47 seconds =       0.02 minutes
+	user time   =       1.52 seconds =       0.03 minutes
 	system time =       0.07 seconds =       0.00 minutes
-	total time  =          2 seconds =       0.03 minutes
+	total time  =          1 seconds =       0.02 minutes
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:53 2026
+*** at Sun Dec 13 00:13:06 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -4224,15 +4224,15 @@ Total time:
       Primary references of the REKS/SSR methods used in this run and, under Analysis, of the analysis
       methods whose tables were printed (ACS style).
 
-*** tstop() called on constlike at Sat Dec 12 01:59:53 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:06 2026
 Module time:
-	user time   =       0.01 seconds =       0.00 minutes
+	user time   =       0.00 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       1.48 seconds =       0.02 minutes
+	user time   =       1.53 seconds =       0.03 minutes
 	system time =       0.07 seconds =       0.00 minutes
-	total time  =          2 seconds =       0.03 minutes
+	total time  =          1 seconds =       0.02 minutes
     Spectral H4 T1 gradient...............................................................PASSED
     Spectral H4 T2 gradient...............................................................PASSED
 
@@ -4249,7 +4249,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:53 2026
+*** at Sun Dec 13 00:13:06 2026
 
    => Loading Basis Set <=
 
@@ -4494,7 +4494,7 @@ gradient() will perform analytic gradient computation.
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h4_asym.78202.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4_asym.75142.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -4643,7 +4643,7 @@ gradient() will perform analytic gradient computation.
            1  (b,d)       2.000000/0.000000   2.000000/0.000000   2.000000/0.000000
       -----------------------------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -4829,18 +4829,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:53 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:06 2026
 Module time:
 	user time   =       0.03 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       1.53 seconds =       0.03 minutes
+	user time   =       1.58 seconds =       0.03 minutes
 	system time =       0.07 seconds =       0.00 minutes
-	total time  =          2 seconds =       0.03 minutes
+	total time  =          1 seconds =       0.02 minutes
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:53 2026
+*** at Sun Dec 13 00:13:06 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -5110,15 +5110,15 @@ Total time:
       Primary references of the REKS/SSR methods used in this run and, under Analysis, of the analysis
       methods whose tables were printed (ACS style).
 
-*** tstop() called on constlike at Sat Dec 12 01:59:53 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:06 2026
 Module time:
 	user time   =       0.00 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       1.53 seconds =       0.03 minutes
+	user time   =       1.59 seconds =       0.03 minutes
 	system time =       0.07 seconds =       0.00 minutes
-	total time  =          2 seconds =       0.03 minutes
+	total time  =          1 seconds =       0.02 minutes
     Spectral H4 + point charges S0 gradient...............................................PASSED
     Spectral H4 + point charges S1 gradient...............................................PASSED
 
@@ -5133,7 +5133,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:53 2026
+*** at Sun Dec 13 00:13:06 2026
 
    => Loading Basis Set <=
 
@@ -5355,7 +5355,7 @@ gradient() will perform analytic gradient computation.
     atoms 1-2 entry C          line   111 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
     atoms 3-6 entry H          line    44 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
 
-  Reading orbitals from file /tmp/output.c2h4_asym.78202.180.npy, no projection.
+  Reading orbitals from file /tmp/output.c2h4_asym.75142.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -5510,7 +5510,7 @@ gradient() will perform analytic gradient computation.
            1  (b,d)       1.869851/0.130149   1.986418/0.013582
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -5597,7 +5597,7 @@ gradient() will perform analytic gradient computation.
         10     9.843e-06     2.220e-05        3       0.00
         11     2.514e-06     5.737e-06        3       0.00
         12     5.381e-07     1.196e-06        3       0.00
-        13     9.839e-08     2.249e-07        3       0.01
+        13     9.839e-08     2.249e-07        3       0.00
         14     1.806e-08     4.170e-08        3       0.01
         15     2.854e-09     6.597e-09        3       0.01
         16     4.703e-10     1.131e-09        2       0.01
@@ -5671,18 +5671,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:53 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:06 2026
 Module time:
-	user time   =       0.07 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	user time   =       0.08 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       1.63 seconds =       0.03 minutes
-	system time =       0.07 seconds =       0.00 minutes
-	total time  =          2 seconds =       0.03 minutes
+	user time   =       1.69 seconds =       0.03 minutes
+	system time =       0.08 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:53 2026
+*** at Sun Dec 13 00:13:06 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -6083,13 +6083,13 @@ Total time:
       Primary references of the REKS/SSR methods used in this run and, under Analysis, of the analysis
       methods whose tables were printed (ACS style).
 
-*** tstop() called on constlike at Sat Dec 12 01:59:53 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:07 2026
 Module time:
-	user time   =       0.01 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	user time   =       0.02 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       1.65 seconds =       0.03 minutes
+	user time   =       1.71 seconds =       0.03 minutes
 	system time =       0.08 seconds =       0.00 minutes
 	total time  =          2 seconds =       0.03 minutes
     Spectral C2H4 HF S0 gradient..........................................................PASSED
@@ -6109,7 +6109,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:53 2026
+*** at Sun Dec 13 00:13:07 2026
 
    => Loading Basis Set <=
 
@@ -6386,7 +6386,7 @@ gradient() will perform analytic gradient computation.
     atoms 1-2 entry C          line   111 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
     atoms 3-6 entry H          line    44 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
 
-  Reading orbitals from file /tmp/output.c2h4_asym.78202.180.npy, no projection.
+  Reading orbitals from file /tmp/output.c2h4_asym.75142.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -6534,7 +6534,7 @@ gradient() will perform analytic gradient computation.
            1  (b,d)       1.999648/0.000352   1.999842/0.000158
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -6623,8 +6623,8 @@ gradient() will perform analytic gradient computation.
         13     3.924e-07     7.692e-07        2       0.17
         14     6.102e-08     1.196e-07        2       0.18
         15     8.202e-09     1.607e-08        2       0.19
-        16     1.185e-09     2.328e-09        1       0.20
-        17     3.846e-10     3.846e-10        1       0.21
+        16     1.185e-09     2.328e-09        1       0.21
+        17     3.846e-10     3.846e-10        1       0.22
         18     5.680e-11     5.680e-11        0       0.22
       ----------------------------------------------------
       Z-vectors converged in 18 iterations.
@@ -6688,18 +6688,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:54 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:07 2026
 Module time:
-	user time   =       0.63 seconds =       0.01 minutes
-	system time =       0.01 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	user time   =       0.65 seconds =       0.01 minutes
+	system time =       0.02 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       2.31 seconds =       0.04 minutes
-	system time =       0.09 seconds =       0.00 minutes
-	total time  =          3 seconds =       0.05 minutes
+	user time   =       2.38 seconds =       0.04 minutes
+	system time =       0.10 seconds =       0.00 minutes
+	total time  =          2 seconds =       0.03 minutes
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:54 2026
+*** at Sun Dec 13 00:13:07 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -6810,7 +6810,7 @@ Total time:
     wK tasked:                  No
     OpenMP threads:              1
     Integrals threads:           1
-    Memory [MiB]:              347
+    Memory [MiB]:              356
     Schwarz Cutoff:          0E+00
     Fitting Condition:       1E-10
 
@@ -7010,15 +7010,15 @@ Total time:
       Primary references of the REKS/SSR methods used in this run and, under Analysis, of the analysis
       methods whose tables were printed (ACS style).
 
-*** tstop() called on constlike at Sat Dec 12 01:59:54 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:07 2026
 Module time:
-	user time   =       0.07 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.08 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       2.38 seconds =       0.04 minutes
+	user time   =       2.46 seconds =       0.04 minutes
 	system time =       0.10 seconds =       0.00 minutes
-	total time  =          3 seconds =       0.05 minutes
+	total time  =          2 seconds =       0.03 minutes
     Spectral C2H4 BHHLYP S0 gradient......................................................PASSED
     Spectral C2H4 BHHLYP S0 relaxed dipole................................................PASSED
     Spectral C2H4 BHHLYP S1 gradient......................................................PASSED
@@ -7033,7 +7033,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:54 2026
+*** at Sun Dec 13 00:13:07 2026
 
    => Loading Basis Set <=
 
@@ -7211,15 +7211,15 @@ Properties computed using the SCF density matrix
 
  ------------------------------------------------------------------------------------
 
-*** tstop() called on constlike at Sat Dec 12 01:59:54 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:07 2026
 Module time:
-	user time   =       0.05 seconds =       0.00 minutes
+	user time   =       0.06 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       2.46 seconds =       0.04 minutes
+	user time   =       2.54 seconds =       0.04 minutes
 	system time =       0.10 seconds =       0.00 minutes
-	total time  =          3 seconds =       0.05 minutes
+	total time  =          2 seconds =       0.03 minutes
 
 Scratch directory: /tmp/
   gradient: seeding orbital guess from h6_asym_seed.npy (GUESS set to READ).
@@ -7232,7 +7232,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:54 2026
+*** at Sun Dec 13 00:13:07 2026
 
    => Loading Basis Set <=
 
@@ -7356,7 +7356,7 @@ gradient() will perform analytic gradient computation.
     S_half_                      1               12 x 12         0.000
     ---------------------------------------------------------------------
     TOTAL                                                        0.000
-    [MEM] rss=0.128GiB  peak=0.216GiB
+    [MEM] rss=0.121GiB  peak=0.221GiB
 
 
    =========================================================================
@@ -7658,7 +7658,7 @@ gradient() will perform analytic gradient computation.
     Keyword: BASIS
     atoms 1-6 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h6_asym.78202.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h6_asym.75142.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -7771,7 +7771,7 @@ gradient() will perform analytic gradient computation.
            virt[   9]   +0.0001   -0.0001   -0.0003   -0.0133   +0.0172   -0.0217   +0.0006   -0.0044   -0.0062   +0.9995
   [FORM_C] iter=1 post_diag: eps= -0.513765 -0.514419 -0.514056 -0.222782 -0.214647 -0.223361 max_mix=0.0218 mix_target=9 swaps=0
   [FORM_C] iter=1 U_diag: U(0,0)=0.999935 U(1,1)=0.999750 U(2,2)=0.999790 U(3,3)=0.999548 U(4,4)=0.999365 U(5,5)=0.999258 | offdiag: U(0,1)=-0.000057 U(0,2)=0.000509 U(0,3)=-0.000645 U(0,4)=-0.011185 U(0,5)=-0.000696 U(1,2)=0.000040 U(1,3)=-0.019470 U(1,4)=-0.000011 U(1,5)=0.010832 U(2,3)=0.002546 U(2,4)=0.020155 U(2,5)=0.000677 U(3,4)=0.000650 U(3,5)=-0.000097 U(4,5)=0.000796
-[TIME] iter=1  total=2.904ms  form_G=1.217ms  build_sa_focks=0.131ms  build_sa_focks_MO=0.055ms  compute_sa_energies=0.375ms  compute_weighting_factors=0.022ms  form_F=0.634ms  build_generalized_fock=0.025ms  form_C=0.700ms  form_D=0.018ms  build_base_densities=0.006ms  gvb_fon_step=0.579ms  jk_compute_sa=0.049ms  xc_compute_sa_uv=0.006ms
+[TIME] iter=1  total=2.422ms  form_G=1.057ms  build_sa_focks=0.147ms  build_sa_focks_MO=0.074ms  compute_sa_energies=0.260ms  compute_weighting_factors=0.024ms  form_F=0.493ms  build_generalized_fock=0.027ms  form_C=0.497ms  form_D=0.021ms  build_base_densities=0.008ms  gvb_fon_step=0.534ms  jk_compute_sa=0.047ms  xc_compute_sa_uv=0.007ms
    @REKS iter   1:    -2.79603039816399   -2.79603e+00   1.40102e-02 SHIFT
   [E_MICRO] iter=2 E[|a,b,c,a_,b_,c_|]=-3.1556667106 E[|a,b,d,a_,b_,d_|]=-2.5163114245 E[|a,c,e,a_,c_,e_|]=-2.4957783905 E[|a,d,e,a_,d_,e_|]=-1.8565258993 E[|b,c,f,b_,c_,f_|]=-2.5198203336 E[|b,d,f,b_,d_,f_|]=-1.8802863193 E[|c,e,f,c_,e_,f_|]=-1.8603682345 E[|d,e,f,d_,e_,f_|]=-1.2209370149 E[|a,b,c,a_,b_,d_|]=-2.8594380365 E[|a,b,c,d,a_,b_|]=-2.9905430421 E[|a,b,c,a_,c_,e_|]=-2.8464638488 E[|a,b,c,e,a_,c_|]=-2.9827595590 E[|a,b,d,a_,d_,e_|]=-2.2071599602 E[|a,b,d,e,a_,d_|]=-2.3434556704 E[|a,c,d,e,a_,e_|]=-2.3307061195 E[|a,c,e,a_,d_,e_|]=-2.1996011138 E[|a,b,c,b_,c_,f_|]=-2.8602944079 E[|a,b,c,f,b_,c_|]=-2.9934277479 E[|a,b,d,b_,d_,f_|]=-2.2208497577 E[|a,b,d,f,b_,d_|]=-2.3539830977 E[|a,c,e,c_,e_,f_|]=-2.2006241983 E[|a,c,e,f,c_,e_|]=-2.3337575383 E[|a,d,e,d_,e_,f_|]=-1.5612823429 E[|a,d,e,f,d_,e_|]=-1.6944156829 E[|b,c,d,f,b_,f_|]=-2.3546073010 E[|b,c,f,b_,d_,f_|]=-2.2235022954 E[|b,c,e,f,c_,f_|]=-2.3471312925 E[|b,c,f,c_,e_,f_|]=-2.2108355823 E[|b,d,e,f,d_,f_|]=-1.7076486756 E[|b,d,f,d_,e_,f_|]=-1.5713529654 E[|c,d,e,f,e_,f_|]=-1.6952065993 E[|c,e,f,d_,e_,f_|]=-1.5641015936 E[|a,b,c,d,b_,f_|]=-2.6950952678 E[|a,b,c,b_,d_,f_|]=-2.5640233739 E[|a,b,d,b_,c_,f_|]=-2.5640187296 E[|a,b,b_,c_,d_,f_|]=-2.6951568469 E[|a,b,c,e,c_,f_|]=-2.6864611740 E[|a,b,c,c_,e_,f_|]=-2.5508580287 E[|a,b,d,e,d_,f_|]=-2.0470679211 E[|a,b,d,d_,e_,f_|]=-1.9114647759 E[|a,c,e,b_,c_,f_|]=-2.5515431741 E[|a,c,b_,c_,e_,f_|]=-2.6885314492 E[|a,d,e,b_,d_,f_|]=-1.9121499213 E[|a,d,b_,d_,e_,f_|]=-2.0491381964 E[|a,c,d,e,e_,f_|]=-2.0354764556 E[|a,c,e,d_,e_,f_|]=-1.9044045617 E[|a,d,e,c_,e_,f_|]=-1.9043999174 E[|a,e,c_,d_,e_,f_|]=-2.0355380347 E[|a,b,c,d,a_,e_|]=-2.6801519390 E[|a,b,c,a_,d_,e_|]=-2.5495138545 E[|a,b,d,a_,c_,e_|]=-2.5510078924 E[|a,b,a_,c_,d_,e_|]=-2.6825798192 E[|a,b,c,f,c_,e_|]=-2.6830461003 E[|a,b,d,f,d_,e_|]=-2.0436528475 E[|a,c,e,f,b_,c_|]=-2.6856217824 E[|a,d,e,f,b_,d_|]=-2.0462285296 E[|b,c,d,f,e_,f_|]=-2.0444343084 E[|b,c,f,d_,e_,f_|]=-1.9137962239 E[|b,d,f,c_,e_,f_|]=-1.9152902617 E[|b,f,c_,d_,e_,f_|]=-2.0468621885 E[|a,b,c,e,a_,d_|]=-2.6855847678 E[|a,b,d,e,a_,c_|]=-2.6875283995 E[|a,b,c,f,b_,d_|]=-2.6971203111 E[|a,b,d,f,b_,c_|]=-2.6971884723 E[|a,c,e,f,d_,e_|]=-2.0375014989 E[|a,d,e,f,c_,e_|]=-2.0375696601 E[|b,c,e,f,d_,f_|]=-2.0498671371 E[|b,d,e,f,c_,f_|]=-2.0518107688 E[|a,b,c,d,e,f|]=-2.6629868055
   [C_MICRO] iter=2 C[|a,b,c,a_,b_,c_|]=0.1822426860 C[|a,b,d,a_,b_,d_|]=0.0056884260 C[|a,c,e,a_,c_,e_|]=0.0059326081 C[|a,d,e,a_,d_,e_|]=0.0001851773 C[|b,c,f,b_,c_,f_|]=0.0055890291 C[|b,d,f,b_,d_,f_|]=0.0001744530 C[|c,e,f,c_,e_,f_|]=0.0001819416 C[|d,e,f,d_,e_,f_|]=0.0000056790 C[|a,b,c,a_,b_,d_|]=0.3429633561 C[|a,b,c,d,a_,b_|]=-0.1550915598 C[|a,b,c,a_,c_,e_|]=0.3420820878 C[|a,b,c,e,a_,c_|]=-0.1540332814 C[|a,b,d,a_,d_,e_|]=0.0108094642 C[|a,b,d,e,a_,d_|]=-0.0048738609 C[|a,c,d,e,a_,e_|]=-0.0051139774 C[|a,c,e,a_,d_,e_|]=0.0112950609 C[|a,b,c,b_,c_,f_|]=0.3432713222 C[|a,b,c,f,b_,c_|]=-0.1554980264 C[|a,b,d,b_,d_,f_|]=0.0107066632 C[|a,b,d,f,b_,d_|]=-0.0048496201 C[|a,c,e,c_,e_,f_|]=0.0113033080 C[|a,c,e,f,c_,e_|]=-0.0051263201 C[|a,d,e,d_,e_,f_|]=0.0003525514 C[|a,d,e,f,d_,e_|]=-0.0001598782 C[|b,c,d,f,b_,f_|]=-0.0047523829 C[|b,c,f,b_,d_,f_|]=0.0105100720 C[|b,c,e,f,c_,f_|]=-0.0047883331 C[|b,c,f,c_,e_,f_|]=0.0106198562 C[|b,d,e,f,d_,f_|]=-0.0001515056 C[|b,d,f,d_,e_,f_|]=0.0003355727 C[|c,d,e,f,e_,f_|]=-0.0001567050 C[|c,e,f,d_,e_,f_|]=0.0003461361 C[|a,b,c,d,b_,f_|]=0.0168773374 C[|a,b,c,b_,d_,f_|]=-0.0335033238 C[|a,b,d,b_,c_,f_|]=-0.0335033238 C[|a,b,b_,c_,d_,f_|]=0.0168773374 C[|a,b,c,e,c_,f_|]=0.0176860426 C[|a,b,c,c_,e_,f_|]=-0.0345015519 C[|a,b,d,e,d_,f_|]=0.0005516648 C[|a,b,d,d_,e_,f_|]=-0.0010824323 C[|a,c,e,b_,c_,f_|]=-0.0345015519 C[|a,c,b_,c_,e_,f_|]=0.0176860426 C[|a,d,e,b_,d_,f_|]=-0.0010824323 C[|a,d,b_,d_,e_,f_|]=0.0005516648 C[|a,c,d,e,e_,f_|]=0.0005551967 C[|a,c,e,d_,e_,f_|]=-0.0011022006 C[|a,d,e,c_,e_,f_|]=-0.0011022006 C[|a,e,c_,d_,e_,f_|]=0.0005551967 C[|a,b,c,d,a_,e_|]=0.0170794765 C[|a,b,c,a_,d_,e_|]=-0.0347769506 C[|a,b,d,a_,c_,e_|]=-0.0347769506 C[|a,b,a_,c_,d_,e_|]=0.0170794765 C[|a,b,c,f,c_,e_|]=0.0168155093 C[|a,b,d,f,d_,e_|]=0.0005307675 C[|a,c,e,f,b_,c_|]=0.0168155093 C[|a,d,e,f,b_,d_|]=0.0005307675 C[|b,c,d,f,e_,f_|]=0.0005296463 C[|b,c,f,d_,e_,f_|]=-0.0010720191 C[|b,d,f,c_,e_,f_|]=-0.0010720191 C[|b,f,c_,d_,e_,f_|]=0.0005296463 C[|a,b,c,e,a_,d_|]=0.0176974741 C[|a,b,d,e,a_,c_|]=0.0176974741 C[|a,b,c,f,b_,d_|]=0.0166259864 C[|a,b,d,f,b_,c_|]=0.0166259864 C[|a,c,e,f,d_,e_|]=0.0005470039 C[|a,d,e,f,c_,e_|]=0.0005470039 C[|b,c,e,f,d_,f_|]=0.0005423728 C[|b,d,e,f,c_,f_|]=0.0005423728 C[|a,b,c,d,e,f|]=0.2000000000
@@ -7828,7 +7828,7 @@ gradient() will perform analytic gradient computation.
            virt[   9]   +0.0000   -0.0001   -0.0001   -0.0101   +0.0114   -0.0133   +0.0008   -0.0028   +0.0063   +0.9998
   [FORM_C] iter=2 post_diag: eps= -0.515235 -0.515659 -0.514861 -0.229637 -0.221079 -0.234370 max_mix=0.0133 mix_target=3 swaps=0
   [FORM_C] iter=2 U_diag: U(0,0)=0.999958 U(1,1)=0.999871 U(2,2)=0.999910 U(3,3)=0.999760 U(4,4)=0.999698 U(5,5)=0.999700 | offdiag: U(0,1)=-0.000059 U(0,2)=0.000317 U(0,3)=0.000091 U(0,4)=-0.009018 U(0,5)=-0.000543 U(1,2)=0.000003 U(1,3)=-0.013301 U(1,4)=0.000215 U(1,5)=0.008848 U(2,3)=0.000326 U(2,4)=0.013272 U(2,5)=-0.000278 U(3,4)=0.000439 U(3,5)=-0.000100 U(4,5)=0.000317
-[TIME] iter=2  total=2.408ms  form_G=0.831ms  build_sa_focks=0.091ms  build_sa_focks_MO=0.036ms  compute_sa_energies=0.379ms  compute_weighting_factors=0.017ms  form_F=0.578ms  build_generalized_fock=0.024ms  form_C=0.678ms  form_D=0.019ms  build_base_densities=0.007ms  gvb_fon_step=0.240ms  jk_compute_sa=0.032ms  xc_compute_sa_uv=0.005ms
+[TIME] iter=2  total=1.875ms  form_G=0.707ms  build_sa_focks=0.103ms  build_sa_focks_MO=0.041ms  compute_sa_energies=0.287ms  compute_weighting_factors=0.018ms  form_F=0.405ms  build_generalized_fock=0.022ms  form_C=0.432ms  form_D=0.019ms  build_base_densities=0.007ms  gvb_fon_step=0.215ms  jk_compute_sa=0.035ms  xc_compute_sa_uv=0.006ms
    @REKS iter   2:    -2.80389556772170   -7.86517e-03   1.01908e-02 SHIFT
   [E_MICRO] iter=3 E[|a,b,c,a_,b_,c_|]=-3.1588560505 E[|a,b,d,a_,b_,d_|]=-2.5221117469 E[|a,c,e,a_,c_,e_|]=-2.4993083767 E[|a,d,e,a_,d_,e_|]=-1.8608909590 E[|b,c,f,b_,c_,f_|]=-2.5253945109 E[|b,d,f,b_,d_,f_|]=-1.8884580184 E[|c,e,f,c_,e_,f_|]=-1.8649639177 E[|d,e,f,d_,e_,f_|]=-1.2263543111 E[|a,b,c,a_,b_,d_|]=-2.8624988250 E[|a,b,c,d,a_,b_|]=-2.9963344665 E[|a,b,c,a_,c_,e_|]=-2.8484203275 E[|a,b,c,e,a_,c_|]=-2.9875727469 E[|a,b,d,a_,d_,e_|]=-2.2108394668 E[|a,b,d,e,a_,d_|]=-2.3499918863 E[|a,c,d,e,a_,e_|]=-2.3359502357 E[|a,c,e,a_,d_,e_|]=-2.2021145941 E[|a,b,c,b_,c_,f_|]=-2.8629974161 E[|a,b,c,f,b_,c_|]=-2.9997325380 E[|a,b,d,b_,d_,f_|]=-2.2261570180 E[|a,b,d,f,b_,d_|]=-2.3628921400 E[|a,c,e,c_,e_,f_|]=-2.2030082826 E[|a,c,e,f,c_,e_|]=-2.3397434045 E[|a,d,e,d_,e_,f_|]=-1.5644947705 E[|a,d,e,f,d_,e_|]=-1.7012298924 E[|b,c,d,f,b_,f_|]=-2.3627768325 E[|b,c,f,b_,d_,f_|]=-2.2289411909 E[|b,c,e,f,c_,f_|]=-2.3536697476 E[|b,c,f,c_,e_,f_|]=-2.2145173282 E[|b,d,e,f,d_,f_|]=-1.7158966981 E[|b,d,f,d_,e_,f_|]=-1.5767442787 E[|c,d,e,f,e_,f_|]=-1.7015096822 E[|c,e,f,d_,e_,f_|]=-1.5676740407 E[|a,b,c,d,b_,f_|]=-2.7003993899 E[|a,b,c,b_,d_,f_|]=-2.5665977270 E[|a,b,d,b_,c_,f_|]=-2.5665865597 E[|a,b,b_,c_,d_,f_|]=-2.7004561799 E[|a,b,c,e,c_,f_|]=-2.6906627279 E[|a,b,c,c_,e_,f_|]=-2.5516075881 E[|a,b,d,e,d_,f_|]=-2.0529857728 E[|a,b,d,d_,e_,f_|]=-1.9139306331 E[|a,c,e,b_,c_,f_|]=-2.5530743383 E[|a,c,b_,c_,e_,f_|]=-2.6923240375 E[|a,d,e,b_,d_,f_|]=-1.9153973832 E[|a,d,b_,d_,e_,f_|]=-2.0546470824 E[|a,c,d,e,e_,f_|]=-2.0395736993 E[|a,c,e,d_,e_,f_|]=-1.9057720365 E[|a,d,e,c_,e_,f_|]=-1.9057608691 E[|a,e,c_,d_,e_,f_|]=-2.0396304894 E[|a,b,c,d,a_,e_|]=-2.6844805375 E[|a,b,c,a_,d_,e_|]=-2.5502267315 E[|a,b,d,a_,c_,e_|]=-2.5530629154 E[|a,b,a_,c_,d_,e_|]=-2.6864803925 E[|a,b,c,f,c_,e_|]=-2.6879541418 E[|a,b,d,f,d_,e_|]=-2.0502771867 E[|a,c,e,f,b_,c_|]=-2.6901980285 E[|a,d,e,f,b_,d_|]=-2.0525210735 E[|b,c,d,f,e_,f_|]=-2.0504814437 E[|b,c,f,d_,e_,f_|]=-1.9162276377 E[|b,d,f,c_,e_,f_|]=-1.9190638217 E[|b,f,c_,d_,e_,f_|]=-2.0524812988 E[|a,b,c,e,a_,d_|]=-2.6900499394 E[|a,b,d,e,a_,c_|]=-2.6915445464 E[|a,b,c,f,b_,d_|]=-2.7032946219 E[|a,b,d,f,b_,c_|]=-2.7033599086 E[|a,c,e,f,d_,e_|]=-2.0424689314 E[|a,d,e,f,c_,e_|]=-2.0425342181 E[|b,c,e,f,d_,f_|]=-2.0560508457 E[|b,d,e,f,c_,f_|]=-2.0575454526 E[|a,b,c,d,e,f|]=-2.6736918245
   [C_MICRO] iter=3 C[|a,b,c,a_,b_,c_|]=0.1771261236 C[|a,b,d,a_,b_,d_|]=0.0069305980 C[|a,c,e,a_,c_,e_|]=0.0072288381 C[|a,d,e,a_,d_,e_|]=0.0002828503 C[|b,c,f,b_,c_,f_|]=0.0077959350 C[|b,d,f,b_,d_,f_|]=0.0003050397 C[|c,e,f,c_,e_,f_|]=0.0003181662 C[|d,e,f,d_,e_,f_|]=0.0000124492 C[|a,b,c,a_,b_,d_|]=0.3292666279 C[|a,b,c,d,a_,b_|]=-0.1452074508 C[|a,b,c,a_,c_,e_|]=0.3283681449 C[|a,b,c,e,a_,c_|]=-0.1440294387 C[|a,b,d,a_,d_,e_|]=0.0128547051 C[|a,b,d,e,a_,d_|]=-0.0056387413 C[|a,c,d,e,a_,e_|]=-0.0059292696 C[|a,c,e,a_,d_,e_|]=0.0134441486 C[|a,b,c,b_,c_,f_|]=0.3267762912 C[|a,b,c,f,b_,c_|]=-0.1418615185 C[|a,b,d,b_,d_,f_|]=0.0127751929 C[|a,b,d,f,b_,d_|]=-0.0055453017 C[|a,c,e,c_,e_,f_|]=0.0133624402 C[|a,c,e,f,c_,e_|]=-0.0058026794 C[|a,d,e,d_,e_,f_|]=0.0005223995 C[|a,d,e,f,d_,e_|]=-0.0002268242 C[|b,c,d,f,b_,f_|]=-0.0063854201 C[|b,c,f,b_,d_,f_|]=0.0144808394 C[|b,c,e,f,c_,f_|]=-0.0063530393 C[|b,c,f,c_,e_,f_|]=0.0144802292 C[|b,d,e,f,d_,f_|]=-0.0002487209 C[|b,d,f,d_,e_,f_|]=0.0005668609 C[|c,d,e,f,e_,f_|]=-0.0002607365 C[|c,e,f,d_,e_,f_|]=0.0005912611 C[|a,b,c,d,b_,f_|]=0.0202666712 C[|a,b,c,b_,d_,f_|]=-0.0426222774 C[|a,b,d,b_,c_,f_|]=-0.0426222774 C[|a,b,b_,c_,d_,f_|]=0.0202666712 C[|a,b,c,e,c_,f_|]=0.0210726630 C[|a,b,c,c_,e_,f_|]=-0.0435090314 C[|a,b,d,e,d_,f_|]=0.0008239096 C[|a,b,d,d_,e_,f_|]=-0.0017021843 C[|a,c,e,b_,c_,f_|]=-0.0435090314 C[|a,c,b_,c_,e_,f_|]=0.0210726630 C[|a,d,e,b_,d_,f_|]=-0.0017021843 C[|a,d,b_,d_,e_,f_|]=0.0008239096 C[|a,c,d,e,e_,f_|]=0.0008285503 C[|a,c,e,d_,e_,f_|]=-0.0017412984 C[|a,d,e,c_,e_,f_|]=-0.0017412984 C[|a,e,c_,d_,e_,f_|]=0.0008285503 C[|a,b,c,d,a_,e_|]=0.0202246129 C[|a,b,c,a_,d_,e_|]=-0.0411756627 C[|a,b,d,a_,c_,e_|]=-0.0411756627 C[|a,b,a_,c_,d_,e_|]=0.0202246129 C[|a,b,c,f,c_,e_|]=0.0224363684 C[|a,b,d,f,d_,e_|]=0.0008782747 C[|a,c,e,f,b_,c_|]=0.0224363684 C[|a,d,e,f,b_,d_|]=0.0008782747 C[|b,c,d,f,e_,f_|]=0.0008916699 C[|b,c,f,d_,e_,f_|]=-0.0018131536 C[|b,d,f,c_,e_,f_|]=-0.0018131536 C[|b,f,c_,d_,e_,f_|]=0.0008916699 C[|a,b,c,e,a_,d_|]=0.0209510498 C[|a,b,d,e,a_,c_|]=0.0209510498 C[|a,b,c,f,b_,d_|]=0.0223556062 C[|a,b,d,f,b_,c_|]=0.0223556062 C[|a,c,e,f,d_,e_|]=0.0009127482 C[|a,d,e,f,c_,e_|]=0.0009127482 C[|b,c,e,f,d_,f_|]=0.0009214837 C[|b,d,e,f,c_,f_|]=0.0009214837 C[|a,b,c,d,e,f|]=0.2000000000
@@ -7855,7 +7855,7 @@ gradient() will perform analytic gradient computation.
   [F_REKS] iter=3 GVB(0,5)[0,5]=-0.276620 GVB(1,4)[1,4]=-0.291600 GVB(2,3)[2,3]=-0.281639 maxoff=0.019641 max_ca=0.000000 max_av=0.023461
   [PR] iter=3 PR_min=2.004431
   [ORB-DIIS] iter=3 form_C: applied expm(K), max|kappa_cum|=0.0391
-[TIME] iter=3  total=1.367ms  form_G=0.782ms  build_sa_focks=0.084ms  build_sa_focks_MO=0.033ms  compute_sa_energies=0.388ms  compute_weighting_factors=0.016ms  form_F=0.255ms  build_generalized_fock=0.022ms  form_C=0.028ms  form_D=0.017ms  build_base_densities=0.006ms  gvb_fon_step=0.197ms  jk_compute_sa=0.029ms  xc_compute_sa_uv=0.005ms
+[TIME] iter=3  total=1.147ms  form_G=0.626ms  build_sa_focks=0.094ms  build_sa_focks_MO=0.035ms  compute_sa_energies=0.261ms  compute_weighting_factors=0.017ms  form_F=0.186ms  build_generalized_fock=0.020ms  form_C=0.025ms  form_D=0.018ms  build_base_densities=0.007ms  gvb_fon_step=0.167ms  jk_compute_sa=0.033ms  xc_compute_sa_uv=0.006ms
    @REKS iter   3:    -2.80778556102087   -3.88999e-03   7.48191e-03 ORB-GVB-DIIS
   [E_MICRO] iter=4 E[|a,b,c,a_,b_,c_|]=-3.1635218264 E[|a,b,d,a_,b_,d_|]=-2.5293355335 E[|a,c,e,a_,c_,e_|]=-2.5012608528 E[|a,d,e,a_,d_,e_|]=-1.8612643957 E[|b,c,f,b_,c_,f_|]=-2.5292538473 E[|b,d,f,b_,d_,f_|]=-1.8948791529 E[|c,e,f,c_,e_,f_|]=-1.8609636187 E[|d,e,f,d_,e_,f_|]=-1.2207787600 E[|a,b,c,a_,b_,d_|]=-2.8659569054 E[|a,b,c,d,a_,b_|]=-3.0045104131 E[|a,b,c,a_,c_,e_|]=-2.8495280062 E[|a,b,c,e,a_,c_|]=-2.9915136838 E[|a,b,d,a_,d_,e_|]=-2.2124366312 E[|a,b,d,e,a_,d_|]=-2.3544223088 E[|a,c,d,e,a_,e_|]=-2.3393443573 E[|a,c,e,a_,d_,e_|]=-2.2007908496 E[|a,b,c,b_,c_,f_|]=-2.8655084763 E[|a,b,c,f,b_,c_|]=-3.0051384187 E[|a,b,d,b_,d_,f_|]=-2.2312279826 E[|a,b,d,f,b_,d_|]=-2.3708579250 E[|a,c,e,c_,e_,f_|]=-2.2002328751 E[|a,c,e,f,c_,e_|]=-2.3398628176 E[|a,d,e,d_,e_,f_|]=-1.5601422172 E[|a,d,e,f,d_,e_|]=-1.6997721597 E[|b,c,d,f,b_,f_|]=-2.3701482332 E[|b,c,f,b_,d_,f_|]=-2.2315947255 E[|b,c,e,f,c_,f_|]=-2.3542310772 E[|b,c,f,c_,e_,f_|]=-2.2122453996 E[|b,d,e,f,d_,f_|]=-1.7169513007 E[|b,d,f,d_,e_,f_|]=-1.5749656230 E[|c,d,e,f,e_,f_|]=-1.6989529224 E[|c,e,f,d_,e_,f_|]=-1.5603994147 E[|a,b,c,d,b_,f_|]=-2.7064116063 E[|a,b,c,b_,d_,f_|]=-2.5679245288 E[|a,b,d,b_,c_,f_|]=-2.5678683808 E[|a,b,b_,c_,d_,f_|]=-2.7064883187 E[|a,b,c,e,c_,f_|]=-2.6916339363 E[|a,b,c,c_,e_,f_|]=-2.5471188041 E[|a,b,d,e,d_,f_|]=-2.0544483605 E[|a,b,d,d_,e_,f_|]=-1.9099332283 E[|a,c,e,b_,c_,f_|]=-2.5528958804 E[|a,c,b_,c_,e_,f_|]=-2.6923521035 E[|a,d,e,b_,d_,f_|]=-1.9157103047 E[|a,d,b_,d_,e_,f_|]=-2.0551665278 E[|a,c,d,e,e_,f_|]=-2.0382309230 E[|a,c,e,d_,e_,f_|]=-1.8997438455 E[|a,d,e,c_,e_,f_|]=-1.8996876976 E[|a,e,c_,d_,e_,f_|]=-2.0383076355 E[|a,b,c,d,a_,e_|]=-2.6884580168 E[|a,b,c,a_,d_,e_|]=-2.5475500383 E[|a,b,d,a_,c_,e_|]=-2.5534710498 E[|a,b,a_,c_,d_,e_|]=-2.6896700868 E[|a,b,c,f,c_,e_|]=-2.6889675024 E[|a,b,d,f,d_,e_|]=-2.0517819266 E[|a,c,e,f,b_,c_|]=-2.6903070670 E[|a,d,e,f,b_,d_|]=-2.0531214912 E[|b,c,d,f,e_,f_|]=-2.0510812094 E[|b,c,f,d_,e_,f_|]=-1.9101732309 E[|b,d,f,c_,e_,f_|]=-1.9160942424 E[|b,f,c_,d_,e_,f_|]=-2.0522932794 E[|a,b,c,e,a_,d_|]=-2.6920897665 E[|a,b,d,e,a_,c_|]=-2.6929026769 E[|a,b,c,f,b_,d_|]=-2.7074878590 E[|a,b,d,f,b_,c_|]=-2.7075649355 E[|a,c,e,f,d_,e_|]=-2.0393071757 E[|a,d,e,f,c_,e_|]=-2.0393842523 E[|b,c,e,f,d_,f_|]=-2.0547129591 E[|b,d,e,f,c_,f_|]=-2.0555258695 E[|a,b,c,d,e,f|]=-2.6853040386
   [C_MICRO] iter=4 C[|a,b,c,a_,b_,c_|]=0.1740983219 C[|a,b,d,a_,b_,d_|]=0.0078156579 C[|a,c,e,a_,c_,e_|]=0.0079701102 C[|a,d,e,a_,d_,e_|]=0.0003577958 C[|b,c,f,b_,c_,f_|]=0.0089300592 C[|b,d,f,b_,d_,f_|]=0.0004008901 C[|c,e,f,c_,e_,f_|]=0.0004088124 C[|d,e,f,d_,e_,f_|]=0.0000183525 C[|a,b,c,a_,b_,d_|]=0.3208841542 C[|a,b,c,d,a_,b_|]=-0.1389163392 C[|a,b,c,a_,c_,e_|]=0.3204992969 C[|a,b,c,e,a_,c_|]=-0.1383546131 C[|a,b,d,a_,d_,e_|]=0.0142842746 C[|a,b,d,e,a_,d_|]=-0.0061592208 C[|a,c,d,e,a_,e_|]=-0.0063092620 C[|a,c,e,a_,d_,e_|]=0.0145893931 C[|a,b,c,b_,c_,f_|]=0.3177955467 C[|a,b,c,f,b_,c_|]=-0.1347363230 C[|a,b,d,b_,d_,f_|]=0.0142547270 C[|a,b,d,f,b_,d_|]=-0.0060427027 C[|a,c,e,c_,e_,f_|]=0.0144957933 C[|a,c,e,f,c_,e_|]=-0.0061418009 C[|a,d,e,d_,e_,f_|]=0.0006502089 C[|a,d,e,f,d_,e_|]=-0.0002754494 C[|b,c,d,f,b_,f_|]=-0.0071193690 C[|b,c,f,b_,d_,f_|]=0.0164469858 C[|b,c,e,f,c_,f_|]=-0.0070686203 C[|b,c,f,c_,e_,f_|]=0.0163833732 C[|b,d,e,f,d_,f_|]=-0.0003146758 C[|b,d,f,d_,e_,f_|]=0.0007301854 C[|c,d,e,f,e_,f_|]=-0.0003233449 C[|c,e,f,d_,e_,f_|]=0.0007477820 C[|a,b,c,d,b_,f_|]=0.0226195226 C[|a,b,c,b_,d_,f_|]=-0.0478588717 C[|a,b,d,b_,c_,f_|]=-0.0478588717 C[|a,b,b_,c_,d_,f_|]=0.0226195226 C[|a,b,c,e,c_,f_|]=0.0229590894 C[|a,b,c,c_,e_,f_|]=-0.0481717334 C[|a,b,d,e,d_,f_|]=0.0010299432 C[|a,b,d,d_,e_,f_|]=-0.0021546210 C[|a,c,e,b_,c_,f_|]=-0.0481717334 C[|a,c,b_,c_,e_,f_|]=0.0229590894 C[|a,d,e,b_,d_,f_|]=-0.0021546210 C[|a,d,b_,d_,e_,f_|]=0.0010299432 C[|a,c,d,e,e_,f_|]=0.0010322524 C[|a,c,e,d_,e_,f_|]=-0.0021807254 C[|a,d,e,c_,e_,f_|]=-0.0021807254 C[|a,e,c_,d_,e_,f_|]=0.0010322524 C[|a,b,c,d,a_,e_|]=0.0223964003 C[|a,b,c,a_,d_,e_|]=-0.0451611457 C[|a,b,d,a_,c_,e_|]=-0.0451611457 C[|a,b,a_,c_,d_,e_|]=0.0223964003 C[|a,b,c,f,c_,e_|]=0.0252126440 C[|a,b,d,f,d_,e_|]=0.0011246778 C[|a,c,e,f,b_,c_|]=0.0252126440 C[|a,d,e,f,b_,d_|]=0.0011246778 C[|b,c,d,f,e_,f_|]=0.0011453364 C[|b,c,f,d_,e_,f_|]=-0.0023122506 C[|b,d,f,c_,e_,f_|]=-0.0023122506 C[|b,f,c_,d_,e_,f_|]=0.0011453364 C[|a,b,c,e,a_,d_|]=0.0227647454 C[|a,b,d,e,a_,c_|]=0.0227647454 C[|a,b,c,f,b_,d_|]=0.0252393491 C[|a,b,d,f,b_,c_|]=0.0252393491 C[|a,c,e,f,d_,e_|]=0.0011484730 C[|a,d,e,f,c_,e_|]=0.0011484730 C[|b,c,e,f,d_,f_|]=0.0011669142 C[|b,d,e,f,c_,f_|]=0.0011669142 C[|a,b,c,d,e,f|]=0.2000000000
@@ -7882,7 +7882,7 @@ gradient() will perform analytic gradient computation.
   [F_REKS] iter=4 GVB(0,5)[0,5]=-0.275218 GVB(1,4)[1,4]=-0.291898 GVB(2,3)[2,3]=-0.276060 maxoff=0.003341 max_ca=0.000000 max_av=0.008129
   [PR] iter=4 PR_min=2.016089
   [ORB-DIIS] iter=4 form_C: applied expm(K), max|kappa_cum|=0.0412
-[TIME] iter=4  total=1.505ms  form_G=0.751ms  build_sa_focks=0.090ms  build_sa_focks_MO=0.033ms  compute_sa_energies=0.371ms  compute_weighting_factors=0.016ms  form_F=0.332ms  build_generalized_fock=0.030ms  form_C=0.029ms  form_D=0.016ms  build_base_densities=0.006ms  gvb_fon_step=0.180ms  jk_compute_sa=0.033ms  xc_compute_sa_uv=0.006ms
+[TIME] iter=4  total=1.140ms  form_G=0.626ms  build_sa_focks=0.090ms  build_sa_focks_MO=0.034ms  compute_sa_energies=0.262ms  compute_weighting_factors=0.017ms  form_F=0.190ms  build_generalized_fock=0.020ms  form_C=0.021ms  form_D=0.018ms  build_base_densities=0.007ms  gvb_fon_step=0.177ms  jk_compute_sa=0.031ms  xc_compute_sa_uv=0.007ms
    @REKS iter   4:    -2.81186308677703   -4.07753e-03   1.93280e-03 ORB-GVB-DIIS
   [E_MICRO] iter=5 E[|a,b,c,a_,b_,c_|]=-3.1636513862 E[|a,b,d,a_,b_,d_|]=-2.5307614562 E[|a,c,e,a_,c_,e_|]=-2.4997526004 E[|a,d,e,a_,d_,e_|]=-1.8606178513 E[|b,c,f,b_,c_,f_|]=-2.5300077140 E[|b,d,f,b_,d_,f_|]=-1.8968937204 E[|c,e,f,c_,e_,f_|]=-1.8598790378 E[|d,e,f,d_,e_,f_|]=-1.2205202250 E[|a,b,c,a_,b_,d_|]=-2.8659694089 E[|a,b,c,d,a_,b_|]=-3.0064925175 E[|a,b,c,a_,c_,e_|]=-2.8483494015 E[|a,b,c,e,a_,c_|]=-2.9915001799 E[|a,b,d,a_,d_,e_|]=-2.2123370620 E[|a,b,d,e,a_,d_|]=-2.3554878404 E[|a,c,d,e,a_,e_|]=-2.3394713221 E[|a,c,e,a_,d_,e_|]=-2.1989482136 E[|a,b,c,b_,c_,f_|]=-2.8655417676 E[|a,b,c,f,b_,c_|]=-3.0062932053 E[|a,b,d,b_,d_,f_|]=-2.2325398058 E[|a,b,d,f,b_,d_|]=-2.3732912435 E[|a,c,e,c_,e_,f_|]=-2.1985280366 E[|a,c,e,f,c_,e_|]=-2.3392794743 E[|a,d,e,d_,e_,f_|]=-1.5592812556 E[|a,d,e,f,d_,e_|]=-1.7000326934 E[|b,c,d,f,b_,f_|]=-2.3727368135 E[|b,c,f,b_,d_,f_|]=-2.2322137050 E[|b,c,e,f,c_,f_|]=-2.3547415625 E[|b,c,f,c_,e_,f_|]=-2.2115907841 E[|b,d,e,f,d_,f_|]=-1.7185051594 E[|b,d,f,d_,e_,f_|]=-1.5753543809 E[|c,d,e,f,e_,f_|]=-1.6994857277 E[|c,e,f,d_,e_,f_|]=-1.5589626192 E[|a,b,c,d,b_,f_|]=-2.7082906548 E[|a,b,c,b_,d_,f_|]=-2.5678221078 E[|a,b,d,b_,c_,f_|]=-2.5677854411 E[|a,b,b_,c_,d_,f_|]=-2.7083631110 E[|a,b,c,e,c_,f_|]=-2.6914546593 E[|a,b,c,c_,e_,f_|]=-2.5457028093 E[|a,b,d,e,d_,f_|]=-2.0553302879 E[|a,b,d,d_,e_,f_|]=-1.9095784380 E[|a,c,e,b_,c_,f_|]=-2.5516618112 E[|a,c,b_,c_,e_,f_|]=-2.6922115181 E[|a,d,e,b_,d_,f_|]=-1.9155374399 E[|a,d,b_,d_,e_,f_|]=-2.0560871468 E[|a,c,d,e,e_,f_|]=-2.0381545143 E[|a,c,e,d_,e_,f_|]=-1.8976859673 E[|a,d,e,c_,e_,f_|]=-1.8976493005 E[|a,e,c_,d_,e_,f_|]=-2.0382269705 E[|a,b,c,d,a_,e_|]=-2.6890209335 E[|a,b,c,a_,d_,e_|]=-2.5461026111 E[|a,b,d,a_,c_,e_|]=-2.5521098279 E[|a,b,a_,c_,d_,e_|]=-2.6902377226 E[|a,b,c,f,c_,e_|]=-2.6888195750 E[|a,b,d,f,d_,e_|]=-2.0526952036 E[|a,c,e,f,b_,c_|]=-2.6900479211 E[|a,d,e,f,b_,d_|]=-2.0539235498 E[|b,c,d,f,e_,f_|]=-2.0521502842 E[|b,c,f,d_,e_,f_|]=-1.9092319619 E[|b,d,f,c_,e_,f_|]=-1.9152391787 E[|b,f,c_,d_,e_,f_|]=-2.0533670734 E[|a,b,c,e,a_,d_|]=-2.6918841410 E[|a,b,d,e,a_,c_|]=-2.6926298549 E[|a,b,c,f,b_,d_|]=-2.7085181520 E[|a,b,d,f,b_,c_|]=-2.7085922724 E[|a,c,e,f,d_,e_|]=-2.0383820115 E[|a,d,e,f,c_,e_|]=-2.0384561318 E[|b,c,e,f,d_,f_|]=-2.0550134918 E[|b,d,e,f,c_,f_|]=-2.0557592057 E[|a,b,c,d,e,f|]=-2.6883370966
   [C_MICRO] iter=5 C[|a,b,c,a_,b_,c_|]=0.1712049371 C[|a,b,d,a_,b_,d_|]=0.0092678548 C[|a,c,e,a_,c_,e_|]=0.0084656139 C[|a,d,e,a_,d_,e_|]=0.0004582700 C[|b,c,f,b_,c_,f_|]=0.0095848643 C[|b,d,f,b_,d_,f_|]=0.0005188585 C[|c,e,f,c_,e_,f_|]=0.0004739452 C[|d,e,f,d_,e_,f_|]=0.0000256561 C[|a,b,c,a_,b_,d_|]=0.3115029362 C[|a,b,c,d,a_,b_|]=-0.1308622497 C[|a,b,c,a_,c_,e_|]=0.3140034767 C[|a,b,c,e,a_,c_|]=-0.1339826093 C[|a,b,d,a_,d_,e_|]=0.0166355244 C[|a,b,d,e,a_,d_|]=-0.0070716653 C[|a,c,d,e,a_,e_|]=-0.0063000573 C[|a,c,e,a_,d_,e_|]=0.0150615216 C[|a,b,c,b_,c_,f_|]=0.3106891697 C[|a,b,c,f,b_,c_|]=-0.1297256972 C[|a,b,d,b_,d_,f_|]=0.0168075912 C[|a,b,d,f,b_,d_|]=-0.0070169657 C[|a,c,e,c_,e_,f_|]=0.0150091280 C[|a,c,e,f,c_,e_|]=-0.0062377804 C[|a,d,e,d_,e_,f_|]=0.0008119586 C[|a,d,e,f,d_,e_|]=-0.0003374044 C[|b,c,d,f,b_,f_|]=-0.0073207754 C[|b,c,f,b_,d_,f_|]=0.0174283837 C[|b,c,e,f,c_,f_|]=-0.0073124209 C[|b,c,f,c_,e_,f_|]=0.0172022817 C[|b,d,e,f,d_,f_|]=-0.0003858878 C[|b,d,f,d_,e_,f_|]=0.0009113004 C[|c,d,e,f,e_,f_|]=-0.0003524396 C[|c,e,f,d_,e_,f_|]=0.0008426805 C[|a,b,c,d,b_,f_|]=0.0262952023 C[|a,b,c,b_,d_,f_|]=-0.0533133961 C[|a,b,d,b_,c_,f_|]=-0.0533133961 C[|a,b,b_,c_,d_,f_|]=0.0262952023 C[|a,b,c,e,c_,f_|]=0.0239144905 C[|a,b,c,c_,e_,f_|]=-0.0504192392 C[|a,b,d,e,d_,f_|]=0.0012938402 C[|a,b,d,d_,e_,f_|]=-0.0027019419 C[|a,c,e,b_,c_,f_|]=-0.0504192392 C[|a,c,b_,c_,e_,f_|]=0.0239144905 C[|a,d,e,b_,d_,f_|]=-0.0027019419 C[|a,d,b_,d_,e_,f_|]=0.0012938402 C[|a,c,d,e,e_,f_|]=0.0012745354 C[|a,c,e,d_,e_,f_|]=-0.0025849763 C[|a,d,e,c_,e_,f_|]=-0.0025849763 C[|a,e,c_,d_,e_,f_|]=0.0012745354 C[|a,b,c,d,a_,e_|]=0.0257514027 C[|a,b,c,a_,d_,e_|]=-0.0496368432 C[|a,b,d,a_,c_,e_|]=-0.0496368432 C[|a,b,a_,c_,d_,e_|]=0.0257514027 C[|a,b,c,f,c_,e_|]=0.0265047487 C[|a,b,d,f,d_,e_|]=0.0014081017 C[|a,c,e,f,b_,c_|]=0.0265047487 C[|a,d,e,f,b_,d_|]=0.0014081017 C[|b,c,d,f,e_,f_|]=0.0014147126 C[|b,c,f,d_,e_,f_|]=-0.0027512037 C[|b,d,f,c_,e_,f_|]=-0.0027512037 C[|b,f,c_,d_,e_,f_|]=0.0014147126 C[|a,b,c,e,a_,d_|]=0.0238854405 C[|a,b,d,e,a_,c_|]=0.0238854405 C[|a,b,c,f,b_,d_|]=0.0270181938 C[|a,b,d,f,b_,c_|]=0.0270181938 C[|a,c,e,f,d_,e_|]=0.0013104409 C[|a,d,e,f,c_,e_|]=0.0013104409 C[|b,c,e,f,d_,f_|]=0.0013364911 C[|b,d,e,f,c_,f_|]=0.0013364911 C[|a,b,c,d,e,f|]=0.2000000000
@@ -7909,7 +7909,7 @@ gradient() will perform analytic gradient computation.
   [F_REKS] iter=5 GVB(0,5)[0,5]=-0.273767 GVB(1,4)[1,4]=-0.291873 GVB(2,3)[2,3]=-0.273486 maxoff=0.000587 max_ca=0.000000 max_av=0.002147
   [PR] iter=5 PR_min=2.017337
   [ORB-DIIS] iter=5 form_C: applied expm(K), max|kappa_cum|=0.0416
-[TIME] iter=5  total=1.472ms  form_G=0.856ms  build_sa_focks=0.099ms  build_sa_focks_MO=0.036ms  compute_sa_energies=0.432ms  compute_weighting_factors=0.018ms  form_F=0.269ms  build_generalized_fock=0.021ms  form_C=0.022ms  form_D=0.019ms  build_base_densities=0.007ms  gvb_fon_step=0.205ms  jk_compute_sa=0.037ms  xc_compute_sa_uv=0.006ms
+[TIME] iter=5  total=1.434ms  form_G=0.751ms  build_sa_focks=0.091ms  build_sa_focks_MO=0.033ms  compute_sa_energies=0.364ms  compute_weighting_factors=0.019ms  form_F=0.223ms  build_generalized_fock=0.026ms  form_C=0.027ms  form_D=0.017ms  build_base_densities=0.006ms  gvb_fon_step=0.187ms  jk_compute_sa=0.032ms  xc_compute_sa_uv=0.006ms
    @REKS iter   5:    -2.81213090192561   -2.67815e-04   4.86327e-04 ORB-GVB-DIIS
   [E_MICRO] iter=6 E[|a,b,c,a_,b_,c_|]=-3.1636677850 E[|a,b,d,a_,b_,d_|]=-2.5315332732 E[|a,c,e,a_,c_,e_|]=-2.4984970596 E[|a,d,e,a_,d_,e_|]=-1.8599939823 E[|b,c,f,b_,c_,f_|]=-2.5304631300 E[|b,d,f,b_,d_,f_|]=-1.8981109931 E[|c,e,f,c_,e_,f_|]=-1.8588687135 E[|d,e,f,d_,e_,f_|]=-1.2201480111 E[|a,b,c,a_,b_,d_|]=-2.8661210822 E[|a,b,c,d,a_,b_|]=-3.0072826353 E[|a,b,c,a_,c_,e_|]=-2.8475881098 E[|a,b,c,e,a_,c_|]=-2.9910288635 E[|a,b,d,a_,d_,e_|]=-2.2122693152 E[|a,b,d,e,a_,d_|]=-2.3557100690 E[|a,c,d,e,a_,e_|]=-2.3389276271 E[|a,c,e,a_,d_,e_|]=-2.1977660740 E[|a,b,c,b_,c_,f_|]=-2.8656216242 E[|a,b,c,f,b_,c_|]=-3.0067268232 E[|a,b,d,b_,d_,f_|]=-2.2333782998 E[|a,b,d,f,b_,d_|]=-2.3744834988 E[|a,c,e,c_,e_,f_|]=-2.1972390532 E[|a,c,e,f,c_,e_|]=-2.3383442522 E[|a,d,e,d_,e_,f_|]=-1.5586271634 E[|a,d,e,f,d_,e_|]=-1.6997323624 E[|b,c,d,f,b_,f_|]=-2.3739691677 E[|b,c,f,b_,d_,f_|]=-2.2328076146 E[|b,c,e,f,c_,f_|]=-2.3546123629 E[|b,c,f,c_,e_,f_|]=-2.2111716092 E[|b,d,e,f,d_,f_|]=-1.7190759433 E[|b,d,f,d_,e_,f_|]=-1.5756351895 E[|c,d,e,f,e_,f_|]=-1.6991904684 E[|c,e,f,d_,e_,f_|]=-1.5580289154 E[|a,b,c,d,b_,f_|]=-2.7091467308 E[|a,b,c,b_,d_,f_|]=-2.5680382487 E[|a,b,d,b_,c_,f_|]=-2.5680027815 E[|a,b,b_,c_,d_,f_|]=-2.7092174054 E[|a,b,c,e,c_,f_|]=-2.6910478161 E[|a,b,c,c_,e_,f_|]=-2.5449131889 E[|a,b,d,e,d_,f_|]=-2.0556202090 E[|a,b,d,d_,e_,f_|]=-1.9094855818 E[|a,c,e,b_,c_,f_|]=-2.5509588634 E[|a,c,b_,c_,e_,f_|]=-2.6917057437 E[|a,d,e,b_,d_,f_|]=-1.9155312563 E[|a,d,b_,d_,e_,f_|]=-2.0562781366 E[|a,c,d,e,e_,f_|]=-2.0375798771 E[|a,c,e,d_,e_,f_|]=-1.8964713950 E[|a,d,e,c_,e_,f_|]=-1.8964359278 E[|a,e,c_,d_,e_,f_|]=-2.0376505517 E[|a,b,c,d,a_,e_|]=-2.6889490481 E[|a,b,c,a_,d_,e_|]=-2.5454370342 E[|a,b,d,a_,c_,e_|]=-2.5514614969 E[|a,b,a_,c_,d_,e_|]=-2.6902725892 E[|a,b,c,f,c_,e_|]=-2.6883876558 E[|a,b,d,f,d_,e_|]=-2.0529600487 E[|a,c,e,f,b_,c_|]=-2.6896947944 E[|a,d,e,f,b_,d_|]=-2.0542671873 E[|b,c,d,f,e_,f_|]=-2.0524237349 E[|b,c,f,d_,e_,f_|]=-1.9089117211 E[|b,d,f,c_,e_,f_|]=-1.9149361838 E[|b,f,c_,d_,e_,f_|]=-2.0537472760 E[|a,b,c,e,a_,d_|]=-2.6915695174 E[|a,b,d,e,a_,c_|]=-2.6922105212 E[|a,b,c,f,b_,d_|]=-2.7090904910 E[|a,b,d,f,b_,c_|]=-2.7091609372 E[|a,c,e,f,d_,e_|]=-2.0375236372 E[|a,d,e,f,c_,e_|]=-2.0375940835 E[|b,c,e,f,d_,f_|]=-2.0550442042 E[|b,d,e,f,c_,f_|]=-2.0556852081 E[|a,b,c,d,e,f|]=-2.6891346465
   [C_MICRO] iter=6 C[|a,b,c,a_,b_,c_|]=0.1699963665 C[|a,b,d,a_,b_,d_|]=0.0098711776 C[|a,c,e,a_,c_,e_|]=0.0086359204 C[|a,d,e,a_,d_,e_|]=0.0005014619 C[|b,c,f,b_,c_,f_|]=0.0098892795 C[|b,d,f,b_,d_,f_|]=0.0005742407 C[|c,e,f,c_,e_,f_|]=0.0005023815 C[|d,e,f,d_,e_,f_|]=0.0000291718 C[|a,b,c,a_,b_,d_|]=0.3075996908 C[|a,b,c,d,a_,b_|]=-0.1275531875 C[|a,b,c,a_,c_,e_|]=0.3112056441 C[|a,b,c,e,a_,c_|]=-0.1322064004 C[|a,b,d,a_,d_,e_|]=0.0176816215 C[|a,b,d,e,a_,d_|]=-0.0074822509 C[|a,c,d,e,a_,e_|]=-0.0062982153 C[|a,c,e,a_,d_,e_|]=0.0152631234 C[|a,b,c,b_,c_,f_|]=0.3075526868 C[|a,b,c,f,b_,c_|]=-0.1274885066 C[|a,b,d,b_,d_,f_|]=0.0178455732 C[|a,b,d,f,b_,d_|]=-0.0073963310 C[|a,c,e,c_,e_,f_|]=0.0152616425 C[|a,c,e,f,c_,e_|]=-0.0062953829 C[|a,d,e,d_,e_,f_|]=0.0008855461 C[|a,d,e,f,d_,e_|]=-0.0003652281 C[|b,c,d,f,b_,f_|]=-0.0074136755 C[|b,c,f,b_,d_,f_|]=0.0178810696 C[|b,c,e,f,c_,f_|]=-0.0074969993 C[|b,c,f,c_,e_,f_|]=0.0177161009 C[|b,d,e,f,d_,f_|]=-0.0004242198 C[|b,d,f,d_,e_,f_|]=0.0010065038 C[|c,d,e,f,e_,f_|]=-0.0003660636 C[|c,e,f,d_,e_,f_|]=0.0008872580 C[|a,b,c,d,b_,f_|]=0.0277861936 C[|a,b,c,b_,d_,f_|]=-0.0556132917 C[|a,b,d,b_,c_,f_|]=-0.0556132917 C[|a,b,b_,c_,d_,f_|]=0.0277861936 C[|a,b,c,e,c_,f_|]=0.0243574037 C[|a,b,c,c_,e_,f_|]=-0.0515954928 C[|a,b,d,e,d_,f_|]=0.0014134761 C[|a,b,d,d_,e_,f_|]=-0.0029655014 C[|a,c,e,b_,c_,f_|]=-0.0515954928 C[|a,c,b_,c_,e_,f_|]=0.0243574037 C[|a,d,e,b_,d_,f_|]=-0.0029655014 C[|a,d,b_,d_,e_,f_|]=0.0014134761 C[|a,c,d,e,e_,f_|]=0.0013836079 C[|a,c,e,d_,e_,f_|]=-0.0027691798 C[|a,d,e,c_,e_,f_|]=-0.0027691798 C[|a,e,c_,d_,e_,f_|]=0.0013836079 C[|a,b,c,d,a_,e_|]=0.0271930174 C[|a,b,c,a_,d_,e_|]=-0.0515469228 C[|a,b,d,a_,c_,e_|]=-0.0515469228 C[|a,b,a_,c_,d_,e_|]=0.0271930174 C[|a,b,c,f,c_,e_|]=0.0272380892 C[|a,b,d,f,d_,e_|]=0.0015520254 C[|a,c,e,f,b_,c_|]=0.0272380892 C[|a,d,e,f,b_,d_|]=0.0015520254 C[|b,c,d,f,e_,f_|]=0.0015524547 C[|b,c,f,d_,e_,f_|]=-0.0029683218 C[|b,d,f,c_,e_,f_|]=-0.0029683218 C[|b,f,c_,d_,e_,f_|]=0.0015524547 C[|a,b,c,e,a_,d_|]=0.0243539054 C[|a,b,d,e,a_,c_|]=0.0243539054 C[|a,b,c,f,b_,d_|]=0.0278270981 C[|a,b,d,f,b_,c_|]=0.0278270981 C[|a,c,e,f,d_,e_|]=0.0013855719 C[|a,d,e,f,c_,e_|]=0.0013855719 C[|b,c,e,f,d_,f_|]=0.0014158671 C[|b,d,e,f,c_,f_|]=0.0014158671 C[|a,b,c,d,e,f|]=0.2000000000
@@ -7936,7 +7936,7 @@ gradient() will perform analytic gradient computation.
   [F_REKS] iter=6 GVB(0,5)[0,5]=-0.273196 GVB(1,4)[1,4]=-0.292450 GVB(2,3)[2,3]=-0.272448 maxoff=0.000156 max_ca=0.000000 max_av=0.000367
   [PR] iter=6 PR_min=2.018043
   [ORB-DIIS] iter=6 form_C: applied expm(K), max|kappa_cum|=0.0416
-[TIME] iter=6  total=1.391ms  form_G=0.795ms  build_sa_focks=0.088ms  build_sa_focks_MO=0.032ms  compute_sa_energies=0.402ms  compute_weighting_factors=0.016ms  form_F=0.274ms  build_generalized_fock=0.020ms  form_C=0.018ms  form_D=0.019ms  build_base_densities=0.006ms  gvb_fon_step=0.187ms  jk_compute_sa=0.030ms  xc_compute_sa_uv=0.005ms
+[TIME] iter=6  total=1.175ms  form_G=0.635ms  build_sa_focks=0.101ms  build_sa_focks_MO=0.038ms  compute_sa_energies=0.266ms  compute_weighting_factors=0.017ms  form_F=0.198ms  build_generalized_fock=0.021ms  form_C=0.022ms  form_D=0.020ms  build_base_densities=0.007ms  gvb_fon_step=0.166ms  jk_compute_sa=0.037ms  xc_compute_sa_uv=0.007ms
    @REKS iter   6:    -2.81215028829130   -1.93864e-05   8.21746e-05 ORB-GVB-DIIS
   [E_MICRO] iter=7 E[|a,b,c,a_,b_,c_|]=-3.1636682568 E[|a,b,d,a_,b_,d_|]=-2.5320032365 E[|a,c,e,a_,c_,e_|]=-2.4976860200 E[|a,d,e,a_,d_,e_|]=-1.8596822549 E[|b,c,f,b_,c_,f_|]=-2.5307526780 E[|b,d,f,b_,d_,f_|]=-1.8988683411 E[|c,e,f,c_,e_,f_|]=-1.8583894970 E[|d,e,f,d_,e_,f_|]=-1.2201664155 E[|a,b,c,a_,b_,d_|]=-2.8663268738 E[|a,b,c,d,a_,b_|]=-3.0076097805 E[|a,b,c,a_,c_,e_|]=-2.8471551904 E[|a,b,c,e,a_,c_|]=-2.9906108454 E[|a,b,d,a_,d_,e_|]=-2.2123207977 E[|a,b,d,e,a_,d_|]=-2.3557764526 E[|a,c,d,e,a_,e_|]=-2.3384581714 E[|a,c,e,a_,d_,e_|]=-2.1971752646 E[|a,b,c,b_,c_,f_|]=-2.8657544323 E[|a,b,c,f,b_,c_|]=-3.0069272457 E[|a,b,d,b_,d_,f_|]=-2.2339797537 E[|a,b,d,f,b_,d_|]=-2.3751525670 E[|a,c,e,c_,e_,f_|]=-2.1965817234 E[|a,c,e,f,c_,e_|]=-2.3377545368 E[|a,d,e,d_,e_,f_|]=-1.5584683001 E[|a,d,e,f,d_,e_|]=-1.6996411135 E[|b,c,d,f,b_,f_|]=-2.3745845434 E[|b,c,f,b_,d_,f_|]=-2.2333016367 E[|b,c,e,f,c_,f_|]=-2.3545047945 E[|b,c,f,c_,e_,f_|]=-2.2110491395 E[|b,d,e,f,d_,f_|]=-1.7194510852 E[|b,d,f,d_,e_,f_|]=-1.5759954303 E[|c,d,e,f,e_,f_|]=-1.6990519901 E[|c,e,f,d_,e_,f_|]=-1.5577690834 E[|a,b,c,d,b_,f_|]=-2.7096060770 E[|a,b,c,b_,d_,f_|]=-2.5683750062 E[|a,b,d,b_,c_,f_|]=-2.5683414340 E[|a,b,b_,c_,d_,f_|]=-2.7096761768 E[|a,b,c,e,c_,f_|]=-2.6907528265 E[|a,b,c,c_,e_,f_|]=-2.5446390693 E[|a,b,d,e,d_,f_|]=-2.0558087755 E[|a,b,d,d_,e_,f_|]=-1.9096950184 E[|a,c,e,b_,c_,f_|]=-2.5506531903 E[|a,c,b_,c_,e_,f_|]=-2.6914507431 E[|a,d,e,b_,d_,f_|]=-1.9157091393 E[|a,d,b_,d_,e_,f_|]=-2.0565066921 E[|a,c,d,e,e_,f_|]=-2.0372639957 E[|a,c,e,d_,e_,f_|]=-1.8960329250 E[|a,d,e,c_,e_,f_|]=-1.8959993527 E[|a,e,c_,d_,e_,f_|]=-2.0373340955 E[|a,b,c,d,a_,e_|]=-2.6888531616 E[|a,b,c,a_,d_,e_|]=-2.5452333230 E[|a,b,d,a_,c_,e_|]=-2.5512249193 E[|a,b,a_,c_,d_,e_|]=-2.6901708943 E[|a,b,c,f,c_,e_|]=-2.6881776238 E[|a,b,d,f,d_,e_|]=-2.0532335729 E[|a,c,e,f,b_,c_|]=-2.6894602625 E[|a,d,e,f,b_,d_|]=-2.0545162116 E[|b,c,d,f,e_,f_|]=-2.0526374524 E[|b,c,f,d_,e_,f_|]=-1.9090176139 E[|b,d,f,c_,e_,f_|]=-1.9150092101 E[|b,f,c_,d_,e_,f_|]=-2.0539551851 E[|a,b,c,e,a_,d_|]=-2.6913491849 E[|a,b,d,e,a_,c_|]=-2.6920203674 E[|a,b,c,f,b_,d_|]=-2.7094961008 E[|a,b,d,f,b_,c_|]=-2.7095659662 E[|a,c,e,f,d_,e_|]=-2.0371540196 E[|a,d,e,f,c_,e_|]=-2.0372238849 E[|b,c,e,f,d_,f_|]=-2.0551334757 E[|b,d,e,f,c_,f_|]=-2.0558046583 E[|a,b,c,d,e,f|]=-2.6892431244
   [C_MICRO] iter=7 C[|a,b,c,a_,b_,c_|]=0.1696439094 C[|a,b,d,a_,b_,d_|]=0.0100882709 C[|a,c,e,a_,c_,e_|]=0.0086207521 C[|a,d,e,a_,d_,e_|]=0.0005126531 C[|b,c,f,b_,c_,f_|]=0.0100012164 C[|b,d,f,b_,d_,f_|]=0.0005947457 C[|c,e,f,c_,e_,f_|]=0.0005082293 C[|d,e,f,d_,e_,f_|]=0.0000302230 C[|a,b,c,a_,b_,d_|]=0.3063641038 C[|a,b,c,d,a_,b_|]=-0.1264507358 C[|a,b,c,a_,c_,e_|]=0.3105724811 C[|a,b,c,e,a_,c_|]=-0.1319319233 C[|a,b,d,a_,d_,e_|]=0.0180718273 C[|a,b,d,e,a_,d_|]=-0.0076470947 C[|a,c,d,e,a_,e_|]=-0.0062416708 C[|a,c,e,a_,d_,e_|]=0.0152001387 C[|a,b,c,b_,c_,f_|]=0.3065876640 C[|a,b,c,f,b_,c_|]=-0.1267597277 C[|a,b,d,b_,d_,f_|]=0.0182193064 C[|a,b,d,f,b_,d_|]=-0.0075317408 C[|a,c,e,c_,e_,f_|]=0.0152081169 C[|a,c,e,f,c_,e_|]=-0.0062556815 C[|a,d,e,d_,e_,f_|]=0.0009037567 C[|a,d,e,f,d_,e_|]=-0.0003716940 C[|b,c,d,f,b_,f_|]=-0.0074484937 C[|b,c,f,b_,d_,f_|]=0.0180488326 C[|b,c,e,f,c_,f_|]=-0.0075781197 C[|b,c,f,c_,e_,f_|]=0.0179099083 C[|b,d,e,f,d_,f_|]=-0.0004391676 C[|b,d,f,d_,e_,f_|]=0.0010420885 C[|c,d,e,f,e_,f_|]=-0.0003676586 C[|c,e,f,d_,e_,f_|]=0.0008954837 C[|a,b,c,d,b_,f_|]=0.0283217356 C[|a,b,c,b_,d_,f_|]=-0.0564477940 C[|a,b,d,b_,c_,f_|]=-0.0564477940 C[|a,b,b_,c_,d_,f_|]=0.0283217356 C[|a,b,c,e,c_,f_|]=0.0243206060 C[|a,b,c,c_,e_,f_|]=-0.0518078048 C[|a,b,d,e,d_,f_|]=0.0014454265 C[|a,b,d,d_,e_,f_|]=-0.0030494671 C[|a,c,e,b_,c_,f_|]=-0.0518078048 C[|a,c,b_,c_,e_,f_|]=0.0243206060 C[|a,d,e,b_,d_,f_|]=-0.0030494671 C[|a,d,b_,d_,e_,f_|]=0.0014454265 C[|a,c,d,e,e_,f_|]=0.0014099506 C[|a,c,e,d_,e_,f_|]=-0.0028104379 C[|a,d,e,c_,e_,f_|]=-0.0028104379 C[|a,e,c_,d_,e_,f_|]=0.0014099506 C[|a,b,c,d,a_,e_|]=0.0276986512 C[|a,b,c,a_,d_,e_|]=-0.0520349920 C[|a,b,d,a_,c_,e_|]=-0.0520349920 C[|a,b,a_,c_,d_,e_|]=0.0276986512 C[|a,b,c,f,c_,e_|]=0.0274871988 C[|a,b,d,f,d_,e_|]=0.0016040405 C[|a,c,e,f,b_,c_|]=0.0274871988 C[|a,d,e,f,b_,d_|]=0.0016040405 C[|b,c,d,f,e_,f_|]=0.0016019688 C[|b,c,f,d_,e_,f_|]=-0.0030358449 C[|b,d,f,c_,e_,f_|]=-0.0030358449 C[|b,f,c_,d_,e_,f_|]=0.0016019688 C[|a,b,c,e,a_,d_|]=0.0243363408 C[|a,b,d,e,a_,c_|]=0.0243363408 C[|a,b,c,f,b_,d_|]=0.0281260584 C[|a,b,d,f,b_,c_|]=0.0281260584 C[|a,c,e,f,d_,e_|]=0.0014004873 C[|a,d,e,f,c_,e_|]=0.0014004873 C[|b,c,e,f,d_,f_|]=0.0014338760 C[|b,d,e,f,c_,f_|]=0.0014338760 C[|a,b,c,d,e,f|]=0.2000000000
@@ -7963,7 +7963,7 @@ gradient() will perform analytic gradient computation.
   [F_REKS] iter=7 GVB(0,5)[0,5]=-0.272931 GVB(1,4)[1,4]=-0.292972 GVB(2,3)[2,3]=-0.272023 maxoff=0.000053 max_ca=0.000000 max_av=0.000122
   [PR] iter=7 PR_min=2.017953
   [ORB-DIIS] iter=7 form_C: applied expm(K), max|kappa_cum|=0.0415
-[TIME] iter=7  total=1.398ms  form_G=0.788ms  build_sa_focks=0.091ms  build_sa_focks_MO=0.032ms  compute_sa_energies=0.417ms  compute_weighting_factors=0.016ms  form_F=0.265ms  build_generalized_fock=0.018ms  form_C=0.022ms  form_D=0.017ms  build_base_densities=0.006ms  gvb_fon_step=0.163ms  jk_compute_sa=0.035ms  xc_compute_sa_uv=0.006ms
+[TIME] iter=7  total=1.115ms  form_G=0.601ms  build_sa_focks=0.094ms  build_sa_focks_MO=0.034ms  compute_sa_energies=0.268ms  compute_weighting_factors=0.018ms  form_F=0.192ms  build_generalized_fock=0.019ms  form_C=0.019ms  form_D=0.018ms  build_base_densities=0.006ms  gvb_fon_step=0.139ms  jk_compute_sa=0.033ms  xc_compute_sa_uv=0.006ms
    @REKS iter   7:    -2.81215129009795   -1.00181e-06   2.46806e-05 ORB-GVB-DIIS
   [E_MICRO] iter=8 E[|a,b,c,a_,b_,c_|]=-3.1636676884 E[|a,b,d,a_,b_,d_|]=-2.5323197137 E[|a,c,e,a_,c_,e_|]=-2.4971140973 E[|a,d,e,a_,d_,e_|]=-1.8594445585 E[|b,c,f,b_,c_,f_|]=-2.5309863034 E[|b,d,f,b_,d_,f_|]=-1.8994187730 E[|c,e,f,c_,e_,f_|]=-1.8580623132 E[|d,e,f,d_,e_,f_|]=-1.2201732187 E[|a,b,c,a_,b_,d_|]=-2.8664875900 E[|a,b,c,d,a_,b_|]=-3.0077813640 E[|a,b,c,a_,c_,e_|]=-2.8468651376 E[|a,b,c,e,a_,c_|]=-2.9902784740 E[|a,b,d,a_,d_,e_|]=-2.2123563808 E[|a,b,d,e,a_,d_|]=-2.3557697172 E[|a,c,d,e,a_,e_|]=-2.3380669909 E[|a,c,e,a_,d_,e_|]=-2.1967732169 E[|a,b,c,b_,c_,f_|]=-2.8658729700 E[|a,b,c,f,b_,c_|]=-3.0070509219 E[|a,b,d,b_,d_,f_|]=-2.2344152175 E[|a,b,d,f,b_,d_|]=-2.3755931694 E[|a,c,e,c_,e_,f_|]=-2.1961341794 E[|a,c,e,f,c_,e_|]=-2.3373121313 E[|a,d,e,d_,e_,f_|]=-1.5583548627 E[|a,d,e,f,d_,e_|]=-1.6995328147 E[|b,c,d,f,b_,f_|]=-2.3749902011 E[|b,c,f,b_,d_,f_|]=-2.2336964271 E[|b,c,e,f,c_,f_|]=-2.3544118894 E[|b,c,f,c_,e_,f_|]=-2.2109985530 E[|b,d,e,f,d_,f_|]=-1.7196835770 E[|b,d,f,d_,e_,f_|]=-1.5762702405 E[|c,d,e,f,e_,f_|]=-1.6989054289 E[|c,e,f,d_,e_,f_|]=-1.5576116549 E[|a,b,c,d,b_,f_|]=-2.7098968515 E[|a,b,c,b_,d_,f_|]=-2.5686543064 E[|a,b,d,b_,c_,f_|]=-2.5686216589 E[|a,b,b_,c_,d_,f_|]=-2.7099666619 E[|a,b,c,e,c_,f_|]=-2.6905425471 E[|a,b,c,c_,e_,f_|]=-2.5444738714 E[|a,b,d,e,d_,f_|]=-2.0559240125 E[|a,b,d,d_,e_,f_|]=-1.9098553368 E[|a,c,e,b_,c_,f_|]=-2.5504817674 E[|a,c,b_,c_,e_,f_|]=-2.6912397646 E[|a,d,e,b_,d_,f_|]=-1.9158632328 E[|a,d,b_,d_,e_,f_|]=-2.0566212300 E[|a,c,d,e,e_,f_|]=-2.0369972788 E[|a,c,e,d_,e_,f_|]=-1.8957547338 E[|a,d,e,c_,e_,f_|]=-1.8957220862 E[|a,e,c_,d_,e_,f_|]=-2.0370670892 E[|a,b,c,d,a_,e_|]=-2.6887333359 E[|a,b,c,a_,d_,e_|]=-2.5451133117 E[|a,b,d,a_,c_,e_|]=-2.5510959846 E[|a,b,a_,c_,d_,e_|]=-2.6900635084 E[|a,b,c,f,c_,e_|]=-2.6880082785 E[|a,b,d,f,d_,e_|]=-2.0533897439 E[|a,c,e,f,b_,c_|]=-2.6893032642 E[|a,d,e,f,b_,d_|]=-2.0546847296 E[|b,c,d,f,e_,f_|]=-2.0527569735 E[|b,c,f,d_,e_,f_|]=-1.9091369492 E[|b,d,f,c_,e_,f_|]=-1.9151196222 E[|b,f,c_,d_,e_,f_|]=-2.0540871459 E[|a,b,c,e,a_,d_|]=-2.6911812901 E[|a,b,d,e,a_,c_|]=-2.6918546791 E[|a,b,c,f,b_,d_|]=-2.7097812654 E[|a,b,d,f,b_,c_|]=-2.7098506039 E[|a,c,e,f,d_,e_|]=-2.0368816927 E[|a,d,e,f,c_,e_|]=-2.0369510312 E[|b,c,e,f,d_,f_|]=-2.0552049276 E[|b,d,e,f,c_,f_|]=-2.0558783166 E[|a,b,c,d,e,f|]=-2.6892346694
   [C_MICRO] iter=8 C[|a,b,c,a_,b_,c_|]=0.1695874237 C[|a,b,d,a_,b_,d_|]=0.0101516928 C[|a,c,e,a_,c_,e_|]=0.0085722216 C[|a,d,e,a_,d_,e_|]=0.0005131428 C[|b,c,f,b_,c_,f_|]=0.0100369798 C[|b,d,f,b_,d_,f_|]=0.0006008248 C[|c,e,f,c_,e_,f_|]=0.0005073443 C[|d,e,f,d_,e_,f_|]=0.0000303702 C[|a,b,c,a_,b_,d_|]=0.3060913788 C[|a,b,c,d,a_,b_|]=-0.1261722506 C[|a,b,c,a_,c_,e_|]=0.3105879537 C[|a,b,c,e,a_,c_|]=-0.1320543311 C[|a,b,d,a_,d_,e_|]=0.0181964879 C[|a,b,d,e,a_,d_|]=-0.0077070927 C[|a,c,d,e,a_,e_|]=-0.0061948859 C[|a,c,e,a_,d_,e_|]=0.0151065425 C[|a,b,c,b_,c_,f_|]=0.3063836677 C[|a,b,c,f,b_,c_|]=-0.1265779552 C[|a,b,d,b_,d_,f_|]=0.0183277029 C[|a,b,d,f,b_,d_|]=-0.0075707149 C[|a,c,e,c_,e_,f_|]=0.0151186248 C[|a,c,e,f,c_,e_|]=-0.0062140472 C[|a,d,e,d_,e_,f_|]=0.0009043856 C[|a,d,e,f,d_,e_|]=-0.0003716637 C[|b,c,d,f,b_,f_|]=-0.0074611042 C[|b,c,f,b_,d_,f_|]=0.0181032008 C[|b,c,e,f,c_,f_|]=-0.0076169774 C[|b,c,f,c_,e_,f_|]=0.0179848174 C[|b,d,e,f,d_,f_|]=-0.0004444725 C[|b,d,f,d_,e_,f_|]=0.0010536148 C[|c,d,e,f,e_,f_|]=-0.0003663273 C[|c,e,f,d_,e_,f_|]=0.0008934459 C[|a,b,c,d,b_,f_|]=0.0284782407 C[|a,b,c,b_,d_,f_|]=-0.0566990912 C[|a,b,d,b_,c_,f_|]=-0.0566990912 C[|a,b,b_,c_,d_,f_|]=0.0284782407 C[|a,b,c,e,c_,f_|]=0.0242077091 C[|a,b,c,c_,e_,f_|]=-0.0517745952 C[|a,b,d,e,d_,f_|]=0.0014482412 C[|a,b,d,d_,e_,f_|]=-0.0030678798 C[|a,c,e,b_,c_,f_|]=-0.0517745952 C[|a,c,b_,c_,e_,f_|]=0.0242077091 C[|a,d,e,b_,d_,f_|]=-0.0030678798 C[|a,d,b_,d_,e_,f_|]=0.0014482412 C[|a,c,d,e,e_,f_|]=0.0014103373 C[|a,c,e,d_,e_,f_|]=-0.0028081572 C[|a,d,e,c_,e_,f_|]=-0.0028081572 C[|a,e,c_,d_,e_,f_|]=0.0014103373 C[|a,b,c,d,a_,e_|]=0.0278430955 C[|a,b,c,a_,d_,e_|]=-0.0520695128 C[|a,b,d,a_,c_,e_|]=-0.0520695128 C[|a,b,a_,c_,d_,e_|]=0.0278430955 C[|a,b,c,f,c_,e_|]=0.0275668861 C[|a,b,d,f,d_,e_|]=0.0016196387 C[|a,c,e,f,b_,c_|]=0.0275668861 C[|a,d,e,f,b_,d_|]=0.0016196387 C[|b,c,d,f,e_,f_|]=0.0016169098 C[|b,c,f,d_,e_,f_|]=-0.0030498862 C[|b,d,f,c_,e_,f_|]=-0.0030498862 C[|b,f,c_,d_,e_,f_|]=0.0016169098 C[|a,b,c,e,a_,d_|]=0.0242264173 C[|a,b,d,e,a_,c_|]=0.0242264173 C[|a,b,c,f,b_,d_|]=0.0282208505 C[|a,b,d,f,b_,c_|]=0.0282208505 C[|a,c,e,f,d_,e_|]=0.0013978198 C[|a,d,e,f,c_,e_|]=0.0013978198 C[|b,c,e,f,d_,f_|]=0.0014329765 C[|b,d,e,f,c_,f_|]=0.0014329765 C[|a,b,c,d,e,f|]=0.2000000000
@@ -7990,7 +7990,7 @@ gradient() will perform analytic gradient computation.
   [F_REKS] iter=8 GVB(0,5)[0,5]=-0.272770 GVB(1,4)[1,4]=-0.293390 GVB(2,3)[2,3]=-0.271800 maxoff=0.000015 max_ca=0.000000 max_av=0.000042
   [PR] iter=8 PR_min=2.017977
   [ORB-DIIS] iter=8 form_C: applied expm(K), max|kappa_cum|=0.0416
-[TIME] iter=8  total=1.363ms  form_G=0.764ms  build_sa_focks=0.087ms  build_sa_focks_MO=0.031ms  compute_sa_energies=0.401ms  compute_weighting_factors=0.014ms  form_F=0.272ms  build_generalized_fock=0.018ms  form_C=0.020ms  form_D=0.018ms  build_base_densities=0.006ms  gvb_fon_step=0.162ms  jk_compute_sa=0.031ms  xc_compute_sa_uv=0.007ms
+[TIME] iter=8  total=1.097ms  form_G=0.588ms  build_sa_focks=0.091ms  build_sa_focks_MO=0.033ms  compute_sa_energies=0.267ms  compute_weighting_factors=0.017ms  form_F=0.192ms  build_generalized_fock=0.019ms  form_C=0.018ms  form_D=0.017ms  build_base_densities=0.006ms  gvb_fon_step=0.136ms  jk_compute_sa=0.033ms  xc_compute_sa_uv=0.007ms
    @REKS iter   8:    -2.81215147490025   -1.84802e-07   1.00294e-05 ORB-GVB-DIIS
   [E_MICRO] iter=9 E[|a,b,c,a_,b_,c_|]=-3.1636679673 E[|a,b,d,a_,b_,d_|]=-2.5323895893 E[|a,c,e,a_,c_,e_|]=-2.4969642444 E[|a,d,e,a_,d_,e_|]=-1.8593677220 E[|b,c,f,b_,c_,f_|]=-2.5310578625 E[|b,d,f,b_,d_,f_|]=-1.8995595637 E[|c,e,f,c_,e_,f_|]=-1.8579861992 E[|d,e,f,d_,e_,f_|]=-1.2201697560 E[|a,b,c,a_,b_,d_|]=-2.8665273652 E[|a,b,c,d,a_,b_|]=-3.0078127104 E[|a,b,c,a_,c_,e_|]=-2.8467899866 E[|a,b,c,e,a_,c_|]=-2.9901853109 E[|a,b,d,a_,d_,e_|]=-2.2123525364 E[|a,b,d,e,a_,d_|]=-2.3557478607 E[|a,c,d,e,a_,e_|]=-2.3379499153 E[|a,c,e,a_,d_,e_|]=-2.1966645702 E[|a,b,c,b_,c_,f_|]=-2.8659120906 E[|a,b,c,f,b_,c_|]=-3.0070861239 E[|a,b,d,b_,d_,f_|]=-2.2345237522 E[|a,b,d,f,b_,d_|]=-2.3756977855 E[|a,c,e,c_,e_,f_|]=-2.1960243975 E[|a,c,e,f,c_,e_|]=-2.3371984308 E[|a,d,e,d_,e_,f_|]=-1.5583179147 E[|a,d,e,f,d_,e_|]=-1.6994919480 E[|b,c,d,f,b_,f_|]=-2.3750926452 E[|b,c,f,b_,d_,f_|]=-2.2338073000 E[|b,c,e,f,c_,f_|]=-2.3543912358 E[|b,c,f,c_,e_,f_|]=-2.2109959115 E[|b,d,e,f,d_,f_|]=-1.7197338649 E[|b,d,f,d_,e_,f_|]=-1.5763385406 E[|c,d,e,f,e_,f_|]=-1.6988619097 E[|c,e,f,d_,e_,f_|]=-1.5575765645 E[|a,b,c,d,b_,f_|]=-2.7099669661 E[|a,b,c,b_,d_,f_|]=-2.5687326034 E[|a,b,d,b_,c_,f_|]=-2.5687004133 E[|a,b,b_,c_,d_,f_|]=-2.7100367408 E[|a,b,c,e,c_,f_|]=-2.6904882266 E[|a,b,c,c_,e_,f_|]=-2.5444371367 E[|a,b,d,e,d_,f_|]=-2.0559408160 E[|a,b,d,d_,e_,f_|]=-1.9098897261 E[|a,c,e,b_,c_,f_|]=-2.5504471129 E[|a,c,b_,c_,e_,f_|]=-2.6911866716 E[|a,d,e,b_,d_,f_|]=-1.9158997023 E[|a,d,b_,d_,e_,f_|]=-2.0566392610 E[|a,c,d,e,e_,f_|]=-2.0369202009 E[|a,c,e,d_,e_,f_|]=-1.8956858382 E[|a,d,e,c_,e_,f_|]=-1.8956536480 E[|a,e,c_,d_,e_,f_|]=-2.0369899756 E[|a,b,c,d,a_,e_|]=-2.6886897367 E[|a,b,c,a_,d_,e_|]=-2.5450776490 E[|a,b,d,a_,c_,e_|]=-2.5510620478 E[|a,b,a_,c_,d_,e_|]=-2.6900206504 E[|a,b,c,f,c_,e_|]=-2.6879680274 E[|a,b,d,f,d_,e_|]=-2.0534206168 E[|a,c,e,f,b_,c_|]=-2.6892642888 E[|a,d,e,f,b_,d_|]=-2.0547168782 E[|b,c,d,f,e_,f_|]=-2.0527857013 E[|b,c,f,d_,e_,f_|]=-1.9091736136 E[|b,d,f,c_,e_,f_|]=-1.9151580124 E[|b,f,c_,d_,e_,f_|]=-2.0541166149 E[|a,b,c,e,a_,d_|]=-2.6911277975 E[|a,b,d,e,a_,c_|]=-2.6918025480 E[|a,b,c,f,b_,d_|]=-2.7098558744 E[|a,b,d,f,b_,c_|]=-2.7099252089 E[|a,c,e,f,d_,e_|]=-2.0368091091 E[|a,d,e,f,c_,e_|]=-2.0368784436 E[|b,c,e,f,d_,f_|]=-2.0552237620 E[|b,d,e,f,c_,f_|]=-2.0558985126 E[|a,b,c,d,e,f|]=-2.6892225498
   [C_MICRO] iter=9 C[|a,b,c,a_,b_,c_|]=0.1695934323 C[|a,b,d,a_,b_,d_|]=0.0101762739 C[|a,c,e,a_,c_,e_|]=0.0085253313 C[|a,d,e,a_,d_,e_|]=0.0005115535 C[|b,c,f,b_,c_,f_|]=0.0100543560 C[|b,d,f,b_,d_,f_|]=0.0006033010 C[|c,e,f,c_,e_,f_|]=0.0005054247 C[|d,e,f,d_,e_,f_|]=0.0000303275 C[|a,b,c,a_,b_,d_|]=0.3060398124 C[|a,b,c,d,a_,b_|]=-0.1260907953 C[|a,b,c,a_,c_,e_|]=0.3107246971 C[|a,b,c,e,a_,c_|]=-0.1322324841 C[|a,b,d,a_,d_,e_|]=0.0182497417 C[|a,b,d,e,a_,d_|]=-0.0077369879 C[|a,c,d,e,a_,e_|]=-0.0061564757 C[|a,c,e,a_,d_,e_|]=0.0150203628 C[|a,b,c,b_,c_,f_|]=0.3063504175 C[|a,b,c,f,b_,c_|]=-0.1265218325 C[|a,b,d,b_,d_,f_|]=0.0183694392 C[|a,b,d,f,b_,d_|]=-0.0075854121 C[|a,c,e,c_,e_,f_|]=0.0150328917 C[|a,c,e,f,c_,e_|]=-0.0061766012 C[|a,d,e,d_,e_,f_|]=0.0009014027 C[|a,d,e,f,d_,e_|]=-0.0003703054 C[|b,c,d,f,b_,f_|]=-0.0074689261 C[|b,c,f,b_,d_,f_|]=0.0181308398 C[|b,c,e,f,c_,f_|]=-0.0076409615 C[|b,c,f,c_,e_,f_|]=0.0180244336 C[|b,d,e,f,d_,f_|]=-0.0004469996 C[|b,d,f,d_,e_,f_|]=0.0010585607 C[|c,d,e,f,e_,f_|]=-0.0003646731 C[|c,e,f,d_,e_,f_|]=0.0008898551 C[|a,b,c,d,b_,f_|]=0.0285398657 C[|a,b,c,b_,d_,f_|]=-0.0568062943 C[|a,b,d,b_,c_,f_|]=-0.0568062943 C[|a,b,b_,c_,d_,f_|]=0.0285398657 C[|a,b,c,e,c_,f_|]=0.0240945030 C[|a,b,c,c_,e_,f_|]=-0.0516960257 C[|a,b,d,e,d_,f_|]=0.0014449081 C[|a,b,d,d_,e_,f_|]=-0.0030705701 C[|a,c,e,b_,c_,f_|]=-0.0516960257 C[|a,c,b_,c_,e_,f_|]=0.0240945030 C[|a,d,e,b_,d_,f_|]=-0.0030705701 C[|a,d,b_,d_,e_,f_|]=0.0014449081 C[|a,c,d,e,e_,f_|]=0.0014055460 C[|a,c,e,d_,e_,f_|]=-0.0027978872 C[|a,d,e,c_,e_,f_|]=-0.0027978872 C[|a,e,c_,d_,e_,f_|]=0.0014055460 C[|a,b,c,d,a_,e_|]=0.0278951514 C[|a,b,c,a_,d_,e_|]=-0.0520097114 C[|a,b,d,a_,c_,e_|]=-0.0520097114 C[|a,b,a_,c_,d_,e_|]=0.0278951514 C[|a,b,c,f,c_,e_|]=0.0276015227 C[|a,b,d,f,d_,e_|]=0.0016256620 C[|a,c,e,f,b_,c_|]=0.0276015227 C[|a,d,e,f,b_,d_|]=0.0016256620 C[|b,c,d,f,e_,f_|]=0.0016227516 C[|b,c,f,d_,e_,f_|]=-0.0030515305 C[|b,d,f,c_,e_,f_|]=-0.0030515305 C[|b,f,c_,d_,e_,f_|]=0.0016227516 C[|a,b,c,e,a_,d_|]=0.0241145600 C[|a,b,d,e,a_,c_|]=0.0241145600 C[|a,b,c,f,b_,d_|]=0.0282664287 C[|a,b,d,f,b_,c_|]=0.0282664287 C[|a,c,e,f,d_,e_|]=0.0013923412 C[|a,d,e,f,c_,e_|]=0.0013923412 C[|b,c,e,f,d_,f_|]=0.0014287789 C[|b,d,e,f,c_,f_|]=0.0014287789 C[|a,b,c,d,e,f|]=0.2000000000
@@ -8017,7 +8017,7 @@ gradient() will perform analytic gradient computation.
   [F_REKS] iter=9 GVB(0,5)[0,5]=-0.272725 GVB(1,4)[1,4]=-0.293506 GVB(2,3)[2,3]=-0.271760 maxoff=0.000003 max_ca=0.000000 max_av=0.000005
   [PR] iter=9 PR_min=2.017996
   [ORB-DIIS] iter=9 form_C: applied expm(K), max|kappa_cum|=0.0416
-[TIME] iter=9  total=1.286ms  form_G=0.708ms  build_sa_focks=0.085ms  build_sa_focks_MO=0.032ms  compute_sa_energies=0.361ms  compute_weighting_factors=0.019ms  form_F=0.252ms  build_generalized_fock=0.018ms  form_C=0.017ms  form_D=0.016ms  build_base_densities=0.006ms  gvb_fon_step=0.156ms  jk_compute_sa=0.029ms  xc_compute_sa_uv=0.005ms
+[TIME] iter=9  total=1.338ms  form_G=0.786ms  build_sa_focks=0.097ms  build_sa_focks_MO=0.039ms  compute_sa_energies=0.340ms  compute_weighting_factors=0.022ms  form_F=0.227ms  build_generalized_fock=0.026ms  form_C=0.018ms  form_D=0.018ms  build_base_densities=0.006ms  gvb_fon_step=0.224ms  jk_compute_sa=0.032ms  xc_compute_sa_uv=0.006ms
    @REKS iter   9:    -2.81215149047043   -1.55702e-08   2.18702e-06 ORB-GVB-DIIS
   [E_MICRO] iter=10 E[|a,b,c,a_,b_,c_|]=-3.1636681353 E[|a,b,d,a_,b_,d_|]=-2.5323877628 E[|a,c,e,a_,c_,e_|]=-2.4969559089 E[|a,d,e,a_,d_,e_|]=-1.8593567285 E[|b,c,f,b_,c_,f_|]=-2.5310673965 E[|b,d,f,b_,d_,f_|]=-1.8995670849 E[|c,e,f,c_,e_,f_|]=-1.8579874671 E[|d,e,f,d_,e_,f_|]=-1.2201683475 E[|a,b,c,a_,b_,d_|]=-2.8665267950 E[|a,b,c,d,a_,b_|]=-3.0078110433 E[|a,b,c,a_,c_,e_|]=-2.8467857974 E[|a,b,c,e,a_,c_|]=-2.9901798936 E[|a,b,d,a_,d_,e_|]=-2.2123460209 E[|a,b,d,e,a_,d_|]=-2.3557401171 E[|a,c,d,e,a_,e_|]=-2.3379394130 E[|a,c,e,a_,d_,e_|]=-2.1966551647 E[|a,b,c,b_,c_,f_|]=-2.8659170749 E[|a,b,c,f,b_,c_|]=-3.0070912652 E[|a,b,d,b_,d_,f_|]=-2.2345267328 E[|a,b,d,f,b_,d_|]=-2.3757009231 E[|a,c,e,c_,e_,f_|]=-2.1960209970 E[|a,c,e,f,c_,e_|]=-2.3371951872 E[|a,d,e,d_,e_,f_|]=-1.5583118470 E[|a,d,e,f,d_,e_|]=-1.6994860372 E[|b,c,d,f,b_,f_|]=-2.3751003349 E[|b,c,f,b_,d_,f_|]=-2.2338160867 E[|b,c,e,f,c_,f_|]=-2.3543953033 E[|b,c,f,c_,e_,f_|]=-2.2110012070 E[|b,d,e,f,d_,f_|]=-1.7197355876 E[|b,d,f,d_,e_,f_|]=-1.5763414914 E[|c,d,e,f,e_,f_|]=-1.6988610015 E[|c,e,f,d_,e_,f_|]=-1.5575767533 E[|a,b,c,d,b_,f_|]=-2.7099701151 E[|a,b,c,b_,d_,f_|]=-2.5687368158 E[|a,b,d,b_,c_,f_|]=-2.5687046839 E[|a,b,b_,c_,d_,f_|]=-2.7100398811 E[|a,b,c,e,c_,f_|]=-2.6904881137 E[|a,b,c,c_,e_,f_|]=-2.5444376913 E[|a,b,d,e,d_,f_|]=-2.0559383676 E[|a,b,d,d_,e_,f_|]=-1.9098879453 E[|a,c,e,b_,c_,f_|]=-2.5504479311 E[|a,c,b_,c_,e_,f_|]=-2.6911857012 E[|a,d,e,b_,d_,f_|]=-1.9158981850 E[|a,d,b_,d_,e_,f_|]=-2.0566359551 E[|a,c,d,e,e_,f_|]=-2.0369146332 E[|a,c,e,d_,e_,f_|]=-1.8956813340 E[|a,d,e,c_,e_,f_|]=-1.8956492020 E[|a,e,c_,d_,e_,f_|]=-2.0369843993 E[|a,b,c,d,a_,e_|]=-2.6886834267 E[|a,b,c,a_,d_,e_|]=-2.5450721942 E[|a,b,d,a_,c_,e_|]=-2.5510573160 E[|a,b,a_,c_,d_,e_|]=-2.6900145800 E[|a,b,c,f,c_,e_|]=-2.6879683654 E[|a,b,d,f,d_,e_|]=-2.0534186194 E[|a,c,e,f,b_,c_|]=-2.6892656375 E[|a,d,e,f,b_,d_|]=-2.0547158914 E[|b,c,d,f,e_,f_|]=-2.0527888668 E[|b,c,f,d_,e_,f_|]=-1.9091776343 E[|b,d,f,c_,e_,f_|]=-1.9151627561 E[|b,f,c_,d_,e_,f_|]=-2.0541200201 E[|a,b,c,e,a_,d_|]=-2.6911216949 E[|a,b,d,e,a_,c_|]=-2.6917960077 E[|a,b,c,f,b_,d_|]=-2.7098602769 E[|a,b,d,f,b_,c_|]=-2.7099296033 E[|a,c,e,f,d_,e_|]=-2.0368047951 E[|a,d,e,f,c_,e_|]=-2.0368741214 E[|b,c,e,f,d_,f_|]=-2.0552271350 E[|b,d,e,f,c_,f_|]=-2.0559014478 E[|a,b,c,d,e,f|]=-2.6892217793
   [C_MICRO] iter=10 C[|a,b,c,a_,b_,c_|]=0.1696017144 C[|a,b,d,a_,b_,d_|]=0.0101789133 C[|a,c,e,a_,c_,e_|]=0.0085113920 C[|a,d,e,a_,d_,e_|]=0.0005108246 C[|b,c,f,b_,c_,f_|]=0.0100584120 C[|b,d,f,b_,d_,f_|]=0.0006036714 C[|c,e,f,c_,e_,f_|]=0.0005047773 C[|d,e,f,d_,e_,f_|]=0.0000302950 C[|a,b,c,a_,b_,d_|]=0.3060490742 C[|a,b,c,d,a_,b_|]=-0.1260892723 C[|a,b,c,a_,c_,e_|]=0.3107783006 C[|a,b,c,e,a_,c_|]=-0.1322918240 C[|a,b,d,a_,d_,e_|]=0.0182569946 C[|a,b,d,e,a_,d_|]=-0.0077422750 C[|a,c,d,e,a_,e_|]=-0.0061458977 C[|a,c,e,a_,d_,e_|]=0.0149952656 C[|a,b,c,b_,c_,f_|]=0.3063561182 C[|a,b,c,f,b_,c_|]=-0.1265153078 C[|a,b,d,b_,d_,f_|]=0.0183736258 C[|a,b,d,f,b_,d_|]=-0.0075866060 C[|a,c,e,c_,e_,f_|]=0.0150075389 C[|a,c,e,f,c_,e_|]=-0.0061657103 C[|a,d,e,d_,e_,f_|]=0.0009000708 C[|a,d,e,f,d_,e_|]=-0.0003697297 C[|b,c,d,f,b_,f_|]=-0.0074714733 C[|b,c,f,b_,d_,f_|]=0.0181377963 C[|b,c,e,f,c_,f_|]=-0.0076472828 C[|b,c,f,c_,e_,f_|]=0.0180341892 C[|b,d,e,f,d_,f_|]=-0.0004474746 C[|b,d,f,d_,e_,f_|]=0.0010593720 C[|c,d,e,f,e_,f_|]=-0.0003641750 C[|c,e,f,d_,e_,f_|]=0.0008886822 C[|a,b,c,d,b_,f_|]=0.0285469097 C[|a,b,c,b_,d_,f_|]=-0.0568235719 C[|a,b,d,b_,c_,f_|]=-0.0568235719 C[|a,b,b_,c_,d_,f_|]=0.0285469097 C[|a,b,c,e,c_,f_|]=0.0240606702 C[|a,b,c,c_,e_,f_|]=-0.0516698753 C[|a,b,d,e,d_,f_|]=0.0014431815 C[|a,b,d,d_,e_,f_|]=-0.0030696523 C[|a,c,e,b_,c_,f_|]=-0.0516698753 C[|a,c,b_,c_,e_,f_|]=0.0240606702 C[|a,d,e,b_,d_,f_|]=-0.0030696523 C[|a,d,b_,d_,e_,f_|]=0.0014431815 C[|a,c,d,e,e_,f_|]=0.0014035017 C[|a,c,e,d_,e_,f_|]=-0.0027939822 C[|a,d,e,c_,e_,f_|]=-0.0027939822 C[|a,e,c_,d_,e_,f_|]=0.0014035017 C[|a,b,c,d,a_,e_|]=0.0278994798 C[|a,b,c,a_,d_,e_|]=-0.0519800476 C[|a,b,d,a_,c_,e_|]=-0.0519800476 C[|a,b,a_,c_,d_,e_|]=0.0278994798 C[|a,b,c,f,c_,e_|]=0.0276092050 C[|a,b,d,f,d_,e_|]=0.0016264708 C[|a,c,e,f,b_,c_|]=0.0276092050 C[|a,d,e,f,b_,d_|]=0.0016264708 C[|b,c,d,f,e_,f_|]=0.0016235924 C[|b,c,f,d_,e_,f_|]=-0.0030508618 C[|b,d,f,c_,e_,f_|]=-0.0030508618 C[|b,f,c_,d_,e_,f_|]=0.0016235924 C[|a,b,c,e,a_,d_|]=0.0240805679 C[|a,b,d,e,a_,c_|]=0.0240805679 C[|a,b,c,f,b_,d_|]=0.0282766622 C[|a,b,d,f,b_,c_|]=0.0282766622 C[|a,c,e,f,d_,e_|]=0.0013904805 C[|a,d,e,f,c_,e_|]=0.0013904805 C[|b,c,e,f,d_,f_|]=0.0014272694 C[|b,d,e,f,c_,f_|]=0.0014272694 C[|a,b,c,d,e,f|]=0.2000000000
@@ -8044,7 +8044,7 @@ gradient() will perform analytic gradient computation.
   [F_REKS] iter=10 GVB(0,5)[0,5]=-0.272718 GVB(1,4)[1,4]=-0.293513 GVB(2,3)[2,3]=-0.271762 maxoff=0.000001 max_ca=0.000000 max_av=0.000001
   [PR] iter=10 PR_min=2.018002
   [ORB-DIIS] iter=10 form_C: applied expm(K), max|kappa_cum|=0.0416
-[TIME] iter=10  total=1.308ms  form_G=0.733ms  build_sa_focks=0.083ms  build_sa_focks_MO=0.030ms  compute_sa_energies=0.383ms  compute_weighting_factors=0.016ms  form_F=0.258ms  build_generalized_fock=0.018ms  form_C=0.017ms  form_D=0.016ms  build_base_densities=0.006ms  gvb_fon_step=0.154ms  jk_compute_sa=0.030ms  xc_compute_sa_uv=0.005ms
+[TIME] iter=10  total=1.421ms  form_G=0.902ms  build_sa_focks=0.103ms  build_sa_focks_MO=0.039ms  compute_sa_energies=0.545ms  compute_weighting_factors=0.018ms  form_F=0.199ms  build_generalized_fock=0.020ms  form_C=0.017ms  form_D=0.020ms  build_base_densities=0.007ms  gvb_fon_step=0.148ms  jk_compute_sa=0.036ms  xc_compute_sa_uv=0.007ms
    @REKS iter  10:    -2.81215149080732   -3.36886e-10   3.69153e-07 ORB-GVB-DIIS
   [E_MICRO] iter=11 E[|a,b,c,a_,b_,c_|]=-3.1636681471 E[|a,b,d,a_,b_,d_|]=-2.5323861561 E[|a,c,e,a_,c_,e_|]=-2.4969546353 E[|a,d,e,a_,d_,e_|]=-1.8593538817 E[|b,c,f,b_,c_,f_|]=-2.5310701963 E[|b,d,f,b_,d_,f_|]=-1.8995682801 E[|c,e,f,c_,e_,f_|]=-1.8579890780 E[|d,e,f,d_,e_,f_|]=-1.2201683993 E[|a,b,c,a_,b_,d_|]=-2.8665259365 E[|a,b,c,d,a_,b_|]=-3.0078102498 E[|a,b,c,a_,c_,e_|]=-2.8467851153 E[|a,b,c,e,a_,c_|]=-2.9901792062 E[|a,b,d,a_,d_,e_|]=-2.2123437429 E[|a,b,d,e,a_,d_|]=-2.3557378339 E[|a,c,d,e,a_,e_|]=-2.3379373567 E[|a,c,e,a_,d_,e_|]=-2.1966530435 E[|a,b,c,b_,c_,f_|]=-2.8659184618 E[|a,b,c,f,b_,c_|]=-3.0070929485 E[|a,b,d,b_,d_,f_|]=-2.2345265082 E[|a,b,d,f,b_,d_|]=-2.3757009949 E[|a,c,e,c_,e_,f_|]=-2.1960211468 E[|a,c,e,f,c_,e_|]=-2.3371956335 E[|a,d,e,d_,e_,f_|]=-1.5583104306 E[|a,d,e,f,d_,e_|]=-1.6994849173 E[|b,c,d,f,b_,f_|]=-2.3751023364 E[|b,c,f,b_,d_,f_|]=-2.2338180231 E[|b,c,e,f,c_,f_|]=-2.3543974521 E[|b,c,f,c_,e_,f_|]=-2.2110033612 E[|b,d,e,f,d_,f_|]=-1.7197361547 E[|b,d,f,d_,e_,f_|]=-1.5763420637 E[|c,d,e,f,e_,f_|]=-1.6988618369 E[|c,e,f,d_,e_,f_|]=-1.5575775236 E[|a,b,c,d,b_,f_|]=-2.7099707068 E[|a,b,c,b_,d_,f_|]=-2.5687373369 E[|a,b,d,b_,c_,f_|]=-2.5687052030 E[|a,b,b_,c_,d_,f_|]=-2.7100404597 E[|a,b,c,e,c_,f_|]=-2.6904887396 E[|a,b,c,c_,e_,f_|]=-2.5444384759 E[|a,b,d,e,d_,f_|]=-2.0559374047 E[|a,b,d,d_,e_,f_|]=-1.9098871410 E[|a,c,e,b_,c_,f_|]=-2.5504485808 E[|a,c,b_,c_,e_,f_|]=-2.6911864990 E[|a,d,e,b_,d_,f_|]=-1.9158972459 E[|a,d,b_,d_,e_,f_|]=-2.0566351641 E[|a,c,d,e,e_,f_|]=-2.0369140105 E[|a,c,e,d_,e_,f_|]=-1.8956806406 E[|a,d,e,c_,e_,f_|]=-1.8956485067 E[|a,e,c_,d_,e_,f_|]=-2.0369837634 E[|a,b,c,d,a_,e_|]=-2.6886819105 E[|a,b,c,a_,d_,e_|]=-2.5450706606 E[|a,b,d,a_,c_,e_|]=-2.5510557675 E[|a,b,a_,c_,d_,e_|]=-2.6900131441 E[|a,b,c,f,c_,e_|]=-2.6879694365 E[|a,b,d,f,d_,e_|]=-2.0534181016 E[|a,c,e,f,b_,c_|]=-2.6892665937 E[|a,d,e,f,b_,d_|]=-2.0547152588 E[|b,c,d,f,e_,f_|]=-2.0527901939 E[|b,c,f,d_,e_,f_|]=-1.9091789440 E[|b,d,f,c_,e_,f_|]=-1.9151640509 E[|b,f,c_,d_,e_,f_|]=-2.0541214275 E[|a,b,c,e,a_,d_|]=-2.6911202015 E[|a,b,d,e,a_,c_|]=-2.6917944085 E[|a,b,c,f,b_,d_|]=-2.7098610892 E[|a,b,d,f,b_,c_|]=-2.7099304242 E[|a,c,e,f,d_,e_|]=-2.0368043929 E[|a,d,e,f,c_,e_|]=-2.0368737279 E[|b,c,e,f,d_,f_|]=-2.0552284849 E[|b,d,e,f,c_,f_|]=-2.0559026918 E[|a,b,c,d,e,f|]=-2.6892219417
   [C_MICRO] iter=11 C[|a,b,c,a_,b_,c_|]=0.1696023494 C[|a,b,d,a_,b_,d_|]=0.0101784970 C[|a,c,e,a_,c_,e_|]=0.0085105491 C[|a,d,e,a_,d_,e_|]=0.0005107512 C[|b,c,f,b_,c_,f_|]=0.0100591135 C[|b,d,f,b_,d_,f_|]=0.0006036865 C[|c,e,f,c_,e_,f_|]=0.0005047606 C[|d,e,f,d_,e_,f_|]=0.0000302926 C[|a,b,c,a_,b_,d_|]=0.3060513951 C[|a,b,c,d,a_,b_|]=-0.1260913583 C[|a,b,c,a_,c_,e_|]=0.3107818522 C[|a,b,c,e,a_,c_|]=-0.1322955653 C[|a,b,d,a_,d_,e_|]=0.0182563322 C[|a,b,d,e,a_,d_|]=-0.0077421236 C[|a,c,d,e,a_,e_|]=-0.0061453364 C[|a,c,e,a_,d_,e_|]=0.0149937724 C[|a,b,c,b_,c_,f_|]=0.3063555654 C[|a,b,c,f,b_,c_|]=-0.1265134281 C[|a,b,d,b_,d_,f_|]=0.0183727707 C[|a,b,d,f,b_,d_|]=-0.0075861537 C[|a,c,e,c_,e_,f_|]=0.0150059543 C[|a,c,e,f,c_,e_|]=-0.0061649750 C[|a,d,e,d_,e_,f_|]=0.0008999355 C[|a,d,e,f,d_,e_|]=-0.0003696691 C[|b,c,d,f,b_,f_|]=-0.0074720899 C[|b,c,f,b_,d_,f_|]=0.0181391306 C[|b,c,e,f,c_,f_|]=-0.0076480244 C[|b,c,f,c_,e_,f_|]=0.0180356200 C[|b,d,e,f,d_,f_|]=-0.0004474966 C[|b,d,f,d_,e_,f_|]=0.0010594055 C[|c,d,e,f,e_,f_|]=-0.0003641658 C[|c,e,f,d_,e_,f_|]=0.0008886524 C[|a,b,c,d,b_,f_|]=0.0285460307 C[|a,b,c,b_,d_,f_|]=-0.0568243238 C[|a,b,d,b_,c_,f_|]=-0.0568243238 C[|a,b,b_,c_,d_,f_|]=0.0285460307 C[|a,b,c,e,c_,f_|]=0.0240586937 C[|a,b,c,c_,e_,f_|]=-0.0516694620 C[|a,b,d,e,d_,f_|]=0.0014429984 C[|a,b,d,d_,e_,f_|]=-0.0030694840 C[|a,c,e,b_,c_,f_|]=-0.0516694620 C[|a,c,b_,c_,e_,f_|]=0.0240586937 C[|a,d,e,b_,d_,f_|]=-0.0030694840 C[|a,d,b_,d_,e_,f_|]=0.0014429984 C[|a,c,d,e,e_,f_|]=0.0014033133 C[|a,c,e,d_,e_,f_|]=-0.0027937257 C[|a,d,e,c_,e_,f_|]=-0.0027937257 C[|a,e,c_,d_,e_,f_|]=0.0014033133 C[|a,b,c,d,a_,e_|]=0.0278983164 C[|a,b,c,a_,d_,e_|]=-0.0519766937 C[|a,b,d,a_,c_,e_|]=-0.0519766937 C[|a,b,a_,c_,d_,e_|]=0.0278983164 C[|a,b,c,f,c_,e_|]=0.0276107683 C[|a,b,d,f,d_,e_|]=0.0016264856 C[|a,c,e,f,b_,c_|]=0.0276107683 C[|a,d,e,f,b_,d_|]=0.0016264856 C[|b,c,d,f,e_,f_|]=0.0016236341 C[|b,c,f,d_,e_,f_|]=-0.0030508678 C[|b,d,f,c_,e_,f_|]=-0.0030508678 C[|b,f,c_,d_,e_,f_|]=0.0016236341 C[|a,b,c,e,a_,d_|]=0.0240783773 C[|a,b,d,e,a_,c_|]=0.0240783773 C[|a,b,c,f,b_,d_|]=0.0282782930 C[|a,b,d,f,b_,c_|]=0.0282782930 C[|a,c,e,f,d_,e_|]=0.0013904124 C[|a,d,e,f,c_,e_|]=0.0013904124 C[|b,c,e,f,d_,f_|]=0.0014272337 C[|b,d,e,f,c_,f_|]=0.0014272337 C[|a,b,c,d,e,f|]=0.2000000000
@@ -8071,7 +8071,7 @@ gradient() will perform analytic gradient computation.
   [F_REKS] iter=11 GVB(0,5)[0,5]=-0.272716 GVB(1,4)[1,4]=-0.293514 GVB(2,3)[2,3]=-0.271763 maxoff=0.000000 max_ca=0.000000 max_av=0.000000
   [PR] iter=11 PR_min=2.018002
   [ORB-DIIS] iter=11 form_C: applied expm(K), max|kappa_cum|=0.0416
-[TIME] iter=11  total=1.365ms  form_G=0.728ms  build_sa_focks=0.088ms  build_sa_focks_MO=0.031ms  compute_sa_energies=0.370ms  compute_weighting_factors=0.016ms  form_F=0.315ms  build_generalized_fock=0.020ms  form_C=0.018ms  form_D=0.017ms  build_base_densities=0.006ms  gvb_fon_step=0.160ms  jk_compute_sa=0.030ms  xc_compute_sa_uv=0.005ms
+[TIME] iter=11  total=1.110ms  form_G=0.575ms  build_sa_focks=0.087ms  build_sa_focks_MO=0.031ms  compute_sa_energies=0.234ms  compute_weighting_factors=0.018ms  form_F=0.222ms  build_generalized_fock=0.022ms  form_C=0.016ms  form_D=0.016ms  build_base_densities=0.006ms  gvb_fon_step=0.154ms  jk_compute_sa=0.030ms  xc_compute_sa_uv=0.006ms
    @REKS iter  11:    -2.81215149082692   -1.96052e-11   1.78234e-07 ORB-GVB-DIIS
   [E_MICRO] iter=12 E[|a,b,c,a_,b_,c_|]=-3.1636681348 E[|a,b,d,a_,b_,d_|]=-2.5323859814 E[|a,c,e,a_,c_,e_|]=-2.4969542849 E[|a,d,e,a_,d_,e_|]=-1.8593533544 E[|b,c,f,b_,c_,f_|]=-2.5310707277 E[|b,d,f,b_,d_,f_|]=-1.8995686494 E[|c,e,f,c_,e_,f_|]=-1.8579893504 E[|d,e,f,d_,e_,f_|]=-1.2201684950 E[|a,b,c,a_,b_,d_|]=-2.8665258366 E[|a,b,c,d,a_,b_|]=-3.0078101663 E[|a,b,c,a_,c_,e_|]=-2.8467849366 E[|a,b,c,e,a_,c_|]=-2.9901790354 E[|a,b,d,a_,d_,e_|]=-2.2123433946 E[|a,b,d,e,a_,d_|]=-2.3557374934 E[|a,c,d,e,a_,e_|]=-2.3379369279 E[|a,c,e,a_,d_,e_|]=-2.1966525981 E[|a,b,c,b_,c_,f_|]=-2.8659187142 E[|a,b,c,f,b_,c_|]=-3.0070932583 E[|a,b,d,b_,d_,f_|]=-2.2345265984 E[|a,b,d,f,b_,d_|]=-2.3757011425 E[|a,c,e,c_,e_,f_|]=-2.1960211006 E[|a,c,e,f,c_,e_|]=-2.3371956447 E[|a,d,e,d_,e_,f_|]=-1.5583102077 E[|a,d,e,f,d_,e_|]=-1.6994847517 E[|b,c,d,f,b_,f_|]=-2.3751027968 E[|b,c,f,b_,d_,f_|]=-2.2338184671 E[|b,c,e,f,c_,f_|]=-2.3543978646 E[|b,c,f,c_,e_,f_|]=-2.2110037658 E[|b,d,e,f,d_,f_|]=-1.7197363977 E[|b,d,f,d_,e_,f_|]=-1.5763422989 E[|c,d,e,f,e_,f_|]=-1.6988620309 E[|c,e,f,d_,e_,f_|]=-1.5575777012 E[|a,b,c,d,b_,f_|]=-2.7099708879 E[|a,b,c,b_,d_,f_|]=-2.5687375026 E[|a,b,d,b_,c_,f_|]=-2.5687053670 E[|a,b,b_,c_,d_,f_|]=-2.7100406411 E[|a,b,c,e,c_,f_|]=-2.6904888517 E[|a,b,c,c_,e_,f_|]=-2.5444386126 E[|a,b,d,e,d_,f_|]=-2.0559373473 E[|a,b,d,d_,e_,f_|]=-1.9098871081 E[|a,c,e,b_,c_,f_|]=-2.5504486558 E[|a,c,b_,c_,e_,f_|]=-2.6911866142 E[|a,d,e,b_,d_,f_|]=-1.9158971513 E[|a,d,b_,d_,e_,f_|]=-2.0566351097 E[|a,c,d,e,e_,f_|]=-2.0369138857 E[|a,c,e,d_,e_,f_|]=-1.8956805004 E[|a,d,e,c_,e_,f_|]=-1.8956483648 E[|a,e,c_,d_,e_,f_|]=-2.0369836390 E[|a,b,c,d,a_,e_|]=-2.6886816822 E[|a,b,c,a_,d_,e_|]=-2.5450704020 E[|a,b,d,a_,c_,e_|]=-2.5510554862 E[|a,b,a_,c_,d_,e_|]=-2.6900128654 E[|a,b,c,f,c_,e_|]=-2.6879695879 E[|a,b,d,f,d_,e_|]=-2.0534180835 E[|a,c,e,f,b_,c_|]=-2.6892667685 E[|a,d,e,f,b_,d_|]=-2.0547152641 E[|b,c,d,f,e_,f_|]=-2.0527905490 E[|b,c,f,d_,e_,f_|]=-1.9091792687 E[|b,d,f,c_,e_,f_|]=-1.9151643530 E[|b,f,c_,d_,e_,f_|]=-2.0541217322 E[|a,b,c,e,a_,d_|]=-2.6911199073 E[|a,b,d,e,a_,c_|]=-2.6917941784 E[|a,b,c,f,b_,d_|]=-2.7098613117 E[|a,b,d,f,b_,c_|]=-2.7099306460 E[|a,c,e,f,d_,e_|]=-2.0368043096 E[|a,d,e,f,c_,e_|]=-2.0368736438 E[|b,c,e,f,d_,f_|]=-2.0552287741 E[|b,d,e,f,c_,f_|]=-2.0559030452 E[|a,b,c,d,e,f|]=-2.6892219711
   [C_MICRO] iter=12 C[|a,b,c,a_,b_,c_|]=0.1696022523 C[|a,b,d,a_,b_,d_|]=0.0101784041 C[|a,c,e,a_,c_,e_|]=0.0085104640 C[|a,d,e,a_,d_,e_|]=0.0005107417 C[|b,c,f,b_,c_,f_|]=0.0100593787 C[|b,d,f,b_,d_,f_|]=0.0006036973 C[|c,e,f,c_,e_,f_|]=0.0005047691 C[|d,e,f,d_,e_,f_|]=0.0000302929 C[|a,b,c,a_,b_,d_|]=0.3060514351 C[|a,b,c,d,a_,b_|]=-0.1260915904 C[|a,b,c,a_,c_,e_|]=0.3107818831 C[|a,b,c,e,a_,c_|]=-0.1322957823 C[|a,b,d,a_,d_,e_|]=0.0182561786 C[|a,b,d,e,a_,d_|]=-0.0077420708 C[|a,c,d,e,a_,e_|]=-0.0061452902 C[|a,c,e,a_,d_,e_|]=0.0149936332 C[|a,b,c,b_,c_,f_|]=0.3063546972 C[|a,b,c,f,b_,c_|]=-0.1265123958 C[|a,b,d,b_,d_,f_|]=0.0183725622 C[|a,b,d,f,b_,d_|]=-0.0075860272 C[|a,c,e,c_,e_,f_|]=0.0150057732 C[|a,c,e,f,c_,e_|]=-0.0061648671 C[|a,d,e,d_,e_,f_|]=0.0008999170 C[|a,d,e,f,d_,e_|]=-0.0003696594 C[|b,c,d,f,b_,f_|]=-0.0074723055 C[|b,c,f,b_,d_,f_|]=0.0181396226 C[|b,c,e,f,c_,f_|]=-0.0076482504 C[|b,c,f,c_,e_,f_|]=0.0180361219 C[|b,d,e,f,d_,f_|]=-0.0004475060 C[|b,d,f,d_,e_,f_|]=0.0010594259 C[|c,d,e,f,e_,f_|]=-0.0003641729 C[|c,e,f,d_,e_,f_|]=0.0008886681 C[|a,b,c,d,b_,f_|]=0.0285458493 C[|a,b,c,b_,d_,f_|]=-0.0568247640 C[|a,b,d,b_,c_,f_|]=-0.0568247640 C[|a,b,b_,c_,d_,f_|]=0.0285458493 C[|a,b,c,e,c_,f_|]=0.0240585244 C[|a,b,c,c_,e_,f_|]=-0.0516699159 C[|a,b,d,e,d_,f_|]=0.0014429759 C[|a,b,d,d_,e_,f_|]=-0.0030694844 C[|a,c,e,b_,c_,f_|]=-0.0516699159 C[|a,c,b_,c_,e_,f_|]=0.0240585244 C[|a,d,e,b_,d_,f_|]=-0.0030694844 C[|a,d,b_,d_,e_,f_|]=0.0014429759 C[|a,c,d,e,e_,f_|]=0.0014032915 C[|a,c,e,d_,e_,f_|]=-0.0027937213 C[|a,d,e,c_,e_,f_|]=-0.0027937213 C[|a,e,c_,d_,e_,f_|]=0.0014032915 C[|a,b,c,d,a_,e_|]=0.0278980836 C[|a,b,c,a_,d_,e_|]=-0.0519762385 C[|a,b,d,a_,c_,e_|]=-0.0519762385 C[|a,b,a_,c_,d_,e_|]=0.0278980836 C[|a,b,c,f,c_,e_|]=0.0276113915 C[|a,b,d,f,d_,e_|]=0.0016265084 C[|a,c,e,f,b_,c_|]=0.0276113915 C[|a,d,e,f,b_,d_|]=0.0016265084 C[|b,c,d,f,e_,f_|]=0.0016236654 C[|b,c,f,d_,e_,f_|]=-0.0030509244 C[|b,d,f,c_,e_,f_|]=-0.0030509244 C[|b,f,c_,d_,e_,f_|]=0.0016236654 C[|a,b,c,e,a_,d_|]=0.0240781548 C[|a,b,d,e,a_,c_|]=0.0240781548 C[|a,b,c,f,b_,d_|]=0.0282789147 C[|a,b,d,f,b_,c_|]=0.0282789147 C[|a,c,e,f,d_,e_|]=0.0013904298 C[|a,d,e,f,c_,e_|]=0.0013904298 C[|b,c,e,f,d_,f_|]=0.0014272590 C[|b,d,e,f,c_,f_|]=0.0014272590 C[|a,b,c,d,e,f|]=0.2000000000
@@ -8098,7 +8098,7 @@ gradient() will perform analytic gradient computation.
   [F_REKS] iter=12 GVB(0,5)[0,5]=-0.272716 GVB(1,4)[1,4]=-0.293514 GVB(2,3)[2,3]=-0.271764 maxoff=0.000000 max_ca=0.000000 max_av=0.000000
   [PR] iter=12 PR_min=2.018001
   [ORB-DIIS] iter=12 form_C: applied expm(K), max|kappa_cum|=0.0416
-[TIME] iter=12  total=1.303ms  form_G=0.722ms  build_sa_focks=0.087ms  build_sa_focks_MO=0.032ms  compute_sa_energies=0.394ms  compute_weighting_factors=0.014ms  form_F=0.261ms  build_generalized_fock=0.019ms  form_C=0.019ms  form_D=0.016ms  build_base_densities=0.006ms  gvb_fon_step=0.133ms  jk_compute_sa=0.031ms  xc_compute_sa_uv=0.005ms
+[TIME] iter=12  total=1.102ms  form_G=0.554ms  build_sa_focks=0.084ms  build_sa_focks_MO=0.031ms  compute_sa_energies=0.266ms  compute_weighting_factors=0.014ms  form_F=0.205ms  build_generalized_fock=0.019ms  form_C=0.020ms  form_D=0.016ms  build_base_densities=0.006ms  gvb_fon_step=0.113ms  jk_compute_sa=0.030ms  xc_compute_sa_uv=0.006ms
    @REKS iter  12:    -2.81215149082848   -1.55875e-12   3.53707e-08 ORB-GVB-DIIS
   [E_MICRO] iter=13 E[|a,b,c,a_,b_,c_|]=-3.1636681318 E[|a,b,d,a_,b_,d_|]=-2.5323859797 E[|a,c,e,a_,c_,e_|]=-2.4969542438 E[|a,d,e,a_,d_,e_|]=-1.8593533203 E[|b,c,f,b_,c_,f_|]=-2.5310707723 E[|b,d,f,b_,d_,f_|]=-1.8995686938 E[|c,e,f,c_,e_,f_|]=-1.8579893547 E[|d,e,f,d_,e_,f_|]=-1.2201685047 E[|a,b,c,a_,b_,d_|]=-2.8665258354 E[|a,b,c,d,a_,b_|]=-3.0078101601 E[|a,b,c,a_,c_,e_|]=-2.8467849165 E[|a,b,c,e,a_,c_|]=-2.9901790169 E[|a,b,d,a_,d_,e_|]=-2.2123433787 E[|a,b,d,e,a_,d_|]=-2.3557374791 E[|a,c,d,e,a_,e_|]=-2.3379368864 E[|a,c,e,a_,d_,e_|]=-2.1966525617 E[|a,b,c,b_,c_,f_|]=-2.8659187356 E[|a,b,c,f,b_,c_|]=-3.0070932804 E[|a,b,d,b_,d_,f_|]=-2.2345266203 E[|a,b,d,f,b_,d_|]=-2.3757011651 E[|a,c,e,c_,e_,f_|]=-2.1960210828 E[|a,c,e,f,c_,e_|]=-2.3371956276 E[|a,d,e,d_,e_,f_|]=-1.5583101961 E[|a,d,e,f,d_,e_|]=-1.6994847409 E[|b,c,d,f,b_,f_|]=-2.3751028374 E[|b,c,f,b_,d_,f_|]=-2.2338185127 E[|b,c,e,f,c_,f_|]=-2.3543978926 E[|b,c,f,c_,e_,f_|]=-2.2110037922 E[|b,d,e,f,d_,f_|]=-1.7197364284 E[|b,d,f,d_,e_,f_|]=-1.5763423280 E[|c,d,e,f,e_,f_|]=-1.6988620341 E[|c,e,f,d_,e_,f_|]=-1.5575777094 E[|a,b,c,d,b_,f_|]=-2.7099709059 E[|a,b,c,b_,d_,f_|]=-2.5687375253 E[|a,b,d,b_,c_,f_|]=-2.5687053899 E[|a,b,b_,c_,d_,f_|]=-2.7100406588 E[|a,b,c,e,c_,f_|]=-2.6904888500 E[|a,b,c,c_,e_,f_|]=-2.5444386172 E[|a,b,d,e,d_,f_|]=-2.0559373490 E[|a,b,d,d_,e_,f_|]=-1.9098871162 E[|a,c,e,b_,c_,f_|]=-2.5504486587 E[|a,c,b_,c_,e_,f_|]=-2.6911866266 E[|a,d,e,b_,d_,f_|]=-1.9158971577 E[|a,d,b_,d_,e_,f_|]=-2.0566351256 E[|a,c,d,e,e_,f_|]=-2.0369138674 E[|a,c,e,d_,e_,f_|]=-1.8956804868 E[|a,d,e,c_,e_,f_|]=-1.8956483514 E[|a,e,c_,d_,e_,f_|]=-2.0369836203 E[|a,b,c,d,a_,e_|]=-2.6886816571 E[|a,b,c,a_,d_,e_|]=-2.5450703865 E[|a,b,d,a_,c_,e_|]=-2.5510554680 E[|a,b,a_,c_,d_,e_|]=-2.6900128469 E[|a,b,c,f,c_,e_|]=-2.6879695974 E[|a,b,d,f,d_,e_|]=-2.0534180964 E[|a,c,e,f,b_,c_|]=-2.6892667680 E[|a,d,e,f,b_,d_|]=-2.0547152670 E[|b,c,d,f,e_,f_|]=-2.0527905696 E[|b,c,f,d_,e_,f_|]=-1.9091792990 E[|b,d,f,c_,e_,f_|]=-1.9151643805 E[|b,f,c_,d_,e_,f_|]=-2.0541217594 E[|a,b,c,e,a_,d_|]=-2.6911198935 E[|a,b,d,e,a_,c_|]=-2.6917941618 E[|a,b,c,f,b_,d_|]=-2.7098613350 E[|a,b,d,f,b_,c_|]=-2.7099306698 E[|a,c,e,f,d_,e_|]=-2.0368042965 E[|a,d,e,f,c_,e_|]=-2.0368736313 E[|b,c,e,f,d_,f_|]=-2.0552288059 E[|b,d,e,f,c_,f_|]=-2.0559030743 E[|a,b,c,d,e,f|]=-2.6892219710
   [C_MICRO] iter=13 C[|a,b,c,a_,b_,c_|]=0.1696022254 C[|a,b,d,a_,b_,d_|]=0.0101783966 C[|a,c,e,a_,c_,e_|]=0.0085104442 C[|a,d,e,a_,d_,e_|]=0.0005107402 C[|b,c,f,b_,c_,f_|]=0.0100594300 C[|b,d,f,b_,d_,f_|]=0.0006037000 C[|c,e,f,c_,e_,f_|]=0.0005047706 C[|d,e,f,d_,e_,f_|]=0.0000302930 C[|a,b,c,a_,b_,d_|]=0.3060514019 C[|a,b,c,d,a_,b_|]=-0.1260915913 C[|a,b,c,a_,c_,e_|]=0.3107818799 C[|a,b,c,e,a_,c_|]=-0.1322958275 C[|a,b,d,a_,d_,e_|]=0.0182561669 C[|a,b,d,e,a_,d_|]=-0.0077420685 C[|a,c,d,e,a_,e_|]=-0.0061452763 C[|a,c,e,a_,d_,e_|]=0.0149935978 C[|a,b,c,b_,c_,f_|]=0.3063545102 C[|a,b,c,f,b_,c_|]=-0.1265121868 C[|a,b,d,b_,d_,f_|]=0.0183725404 C[|a,b,d,f,b_,d_|]=-0.0075860103 C[|a,c,e,c_,e_,f_|]=0.0150057356 C[|a,c,e,f,c_,e_|]=-0.0061648454 C[|a,d,e,d_,e_,f_|]=0.0008999142 C[|a,d,e,f,d_,e_|]=-0.0003696579 C[|b,c,d,f,b_,f_|]=-0.0074723448 C[|b,c,f,b_,d_,f_|]=0.0181397160 C[|b,c,e,f,c_,f_|]=-0.0076482966 C[|b,c,f,c_,e_,f_|]=0.0180362231 C[|b,d,e,f,d_,f_|]=-0.0004475084 C[|b,d,f,d_,e_,f_|]=0.0010594312 C[|c,d,e,f,e_,f_|]=-0.0003641740 C[|c,e,f,d_,e_,f_|]=0.0008886707 C[|a,b,c,d,b_,f_|]=0.0285458388 C[|a,b,c,b_,d_,f_|]=-0.0568248752 C[|a,b,d,b_,c_,f_|]=-0.0568248752 C[|a,b,b_,c_,d_,f_|]=0.0285458388 C[|a,b,c,e,c_,f_|]=0.0240584874 C[|a,b,c,c_,e_,f_|]=-0.0516700029 C[|a,b,d,e,d_,f_|]=0.0014429729 C[|a,b,d,d_,e_,f_|]=-0.0030694876 C[|a,c,e,b_,c_,f_|]=-0.0516700029 C[|a,c,b_,c_,e_,f_|]=0.0240584874 C[|a,d,e,b_,d_,f_|]=-0.0030694876 C[|a,d,b_,d_,e_,f_|]=0.0014429729 C[|a,c,d,e,e_,f_|]=0.0014032883 C[|a,c,e,d_,e_,f_|]=-0.0027937210 C[|a,d,e,c_,e_,f_|]=-0.0027937210 C[|a,e,c_,d_,e_,f_|]=0.0014032883 C[|a,b,c,d,a_,e_|]=0.0278980611 C[|a,b,c,a_,d_,e_|]=-0.0519761647 C[|a,b,d,a_,c_,e_|]=-0.0519761647 C[|a,b,a_,c_,d_,e_|]=0.0278980611 C[|a,b,c,f,c_,e_|]=0.0276115156 C[|a,b,d,f,d_,e_|]=0.0016265147 C[|a,c,e,f,b_,c_|]=0.0276115156 C[|a,d,e,f,b_,d_|]=0.0016265147 C[|b,c,d,f,e_,f_|]=0.0016236731 C[|b,c,f,d_,e_,f_|]=-0.0030509366 C[|b,d,f,c_,e_,f_|]=-0.0030509366 C[|b,f,c_,d_,e_,f_|]=0.0016236731 C[|a,b,c,e,a_,d_|]=0.0240781037 C[|a,b,d,e,a_,c_|]=0.0240781037 C[|a,b,c,f,b_,d_|]=0.0282790364 C[|a,b,d,f,b_,c_|]=0.0282790364 C[|a,c,e,f,d_,e_|]=0.0013904327 C[|a,d,e,f,c_,e_|]=0.0013904327 C[|b,c,e,f,d_,f_|]=0.0014272635 C[|b,d,e,f,c_,f_|]=0.0014272635 C[|a,b,c,d,e,f|]=0.2000000000
@@ -8125,7 +8125,7 @@ gradient() will perform analytic gradient computation.
   [F_REKS] iter=13 GVB(0,5)[0,5]=-0.272716 GVB(1,4)[1,4]=-0.293514 GVB(2,3)[2,3]=-0.271764 maxoff=0.000000 max_ca=0.000000 max_av=0.000000
   [PR] iter=13 PR_min=2.018001
   [ORB-DIIS] iter=13 form_C: applied expm(K), max|kappa_cum|=0.0416
-[TIME] iter=13  total=1.395ms  form_G=0.752ms  build_sa_focks=0.086ms  build_sa_focks_MO=0.030ms  compute_sa_energies=0.400ms  compute_weighting_factors=0.015ms  form_F=0.315ms  build_generalized_fock=0.020ms  form_C=0.017ms  form_D=0.015ms  build_base_densities=0.006ms  gvb_fon_step=0.149ms  jk_compute_sa=0.030ms  xc_compute_sa_uv=0.007ms
+[TIME] iter=13  total=1.132ms  form_G=0.636ms  build_sa_focks=0.116ms  build_sa_focks_MO=0.043ms  compute_sa_energies=0.281ms  compute_weighting_factors=0.019ms  form_F=0.191ms  build_generalized_fock=0.018ms  form_C=0.017ms  form_D=0.022ms  build_base_densities=0.007ms  gvb_fon_step=0.122ms  jk_compute_sa=0.040ms  xc_compute_sa_uv=0.008ms
    @REKS iter  13:    -2.81215149082853   -5.06262e-14   6.37999e-09 ORB-GVB-DIIS
   [E_MICRO] iter=14 E[|a,b,c,a_,b_,c_|]=-3.1636681320 E[|a,b,d,a_,b_,d_|]=-2.5323859710 E[|a,c,e,a_,c_,e_|]=-2.4969542529 E[|a,d,e,a_,d_,e_|]=-1.8593533193 E[|b,c,f,b_,c_,f_|]=-2.5310707716 E[|b,d,f,b_,d_,f_|]=-1.8995686840 E[|c,e,f,c_,e_,f_|]=-1.8579893616 E[|d,e,f,d_,e_,f_|]=-1.2201685014 E[|a,b,c,a_,b_,d_|]=-2.8665258316 E[|a,b,c,d,a_,b_|]=-3.0078101542 E[|a,b,c,a_,c_,e_|]=-2.8467849209 E[|a,b,c,e,a_,c_|]=-2.9901790225 E[|a,b,d,a_,d_,e_|]=-2.2123433737 E[|a,b,d,e,a_,d_|]=-2.3557374752 E[|a,c,d,e,a_,e_|]=-2.3379368888 E[|a,c,e,a_,d_,e_|]=-2.1966525662 E[|a,b,c,b_,c_,f_|]=-2.8659187351 E[|a,b,c,f,b_,c_|]=-3.0070932796 E[|a,b,d,b_,d_,f_|]=-2.2345266109 E[|a,b,d,f,b_,d_|]=-2.3757011553 E[|a,c,e,c_,e_,f_|]=-2.1960210906 E[|a,c,e,f,c_,e_|]=-2.3371956351 E[|a,d,e,d_,e_,f_|]=-1.5583101937 E[|a,d,e,f,d_,e_|]=-1.6994847382 E[|b,c,d,f,b_,f_|]=-2.3751028306 E[|b,c,f,b_,d_,f_|]=-2.2338185079 E[|b,c,e,f,c_,f_|]=-2.3543978966 E[|b,c,f,c_,e_,f_|]=-2.2110037951 E[|b,d,e,f,d_,f_|]=-1.7197364227 E[|b,d,f,d_,e_,f_|]=-1.5763423212 E[|c,d,e,f,e_,f_|]=-1.6988620342 E[|c,e,f,d_,e_,f_|]=-1.5575777116 E[|a,b,c,d,b_,f_|]=-2.7099708993 E[|a,b,c,b_,d_,f_|]=-2.5687375208 E[|a,b,d,b_,c_,f_|]=-2.5687053854 E[|a,b,b_,c_,d_,f_|]=-2.7100406522 E[|a,b,c,e,c_,f_|]=-2.6904888547 E[|a,b,c,c_,e_,f_|]=-2.5444386197 E[|a,b,d,e,d_,f_|]=-2.0559373442 E[|a,b,d,d_,e_,f_|]=-1.9098871091 E[|a,c,e,b_,c_,f_|]=-2.5504486630 E[|a,c,b_,c_,e_,f_|]=-2.6911866311 E[|a,d,e,b_,d_,f_|]=-1.9158971524 E[|a,d,b_,d_,e_,f_|]=-2.0566351205 E[|a,c,d,e,e_,f_|]=-2.0369138684 E[|a,c,e,d_,e_,f_|]=-1.8956804899 E[|a,d,e,c_,e_,f_|]=-1.8956483545 E[|a,e,c_,d_,e_,f_|]=-2.0369836213 E[|a,b,c,d,a_,e_|]=-2.6886816555 E[|a,b,c,a_,d_,e_|]=-2.5450703857 E[|a,b,d,a_,c_,e_|]=-2.5510554690 E[|a,b,a_,c_,d_,e_|]=-2.6900128445 E[|a,b,c,f,c_,e_|]=-2.6879696004 E[|a,b,d,f,d_,e_|]=-2.0534180898 E[|a,c,e,f,b_,c_|]=-2.6892667712 E[|a,d,e,f,b_,d_|]=-2.0547152606 E[|b,c,d,f,e_,f_|]=-2.0527905663 E[|b,c,f,d_,e_,f_|]=-1.9091792966 E[|b,d,f,c_,e_,f_|]=-1.9151643798 E[|b,f,c_,d_,e_,f_|]=-2.0541217554 E[|a,b,c,e,a_,d_|]=-2.6911198944 E[|a,b,d,e,a_,c_|]=-2.6917941634 E[|a,b,c,f,b_,d_|]=-2.7098613301 E[|a,b,d,f,b_,c_|]=-2.7099306649 E[|a,c,e,f,d_,e_|]=-2.0368042993 E[|a,d,e,f,c_,e_|]=-2.0368736341 E[|b,c,e,f,d_,f_|]=-2.0552288053 E[|b,d,e,f,c_,f_|]=-2.0559030743 E[|a,b,c,d,e,f|]=-2.6892219713
   [C_MICRO] iter=14 C[|a,b,c,a_,b_,c_|]=0.1696022253 C[|a,b,d,a_,b_,d_|]=0.0101783952 C[|a,c,e,a_,c_,e_|]=0.0085104423 C[|a,d,e,a_,d_,e_|]=0.0005107400 C[|b,c,f,b_,c_,f_|]=0.0100594333 C[|b,d,f,b_,d_,f_|]=0.0006037001 C[|c,e,f,c_,e_,f_|]=0.0005047707 C[|d,e,f,d_,e_,f_|]=0.0000302930 C[|a,b,c,a_,b_,d_|]=0.3060514050 C[|a,b,c,d,a_,b_|]=-0.1260915959 C[|a,b,c,a_,c_,e_|]=0.3107818846 C[|a,b,c,e,a_,c_|]=-0.1322958343 C[|a,b,d,a_,d_,e_|]=0.0182561650 C[|a,b,d,e,a_,d_|]=-0.0077420680 C[|a,c,d,e,a_,e_|]=-0.0061452754 C[|a,c,e,a_,d_,e_|]=0.0149935950 C[|a,b,c,b_,c_,f_|]=0.3063545018 C[|a,b,c,f,b_,c_|]=-0.1265121751 C[|a,b,d,b_,d_,f_|]=0.0183725374 C[|a,b,d,f,b_,d_|]=-0.0075860085 C[|a,c,e,c_,e_,f_|]=0.0150057317 C[|a,c,e,f,c_,e_|]=-0.0061648434 C[|a,d,e,d_,e_,f_|]=0.0008999139 C[|a,d,e,f,d_,e_|]=-0.0003696577 C[|b,c,d,f,b_,f_|]=-0.0074723475 C[|b,c,f,b_,d_,f_|]=0.0181397221 C[|b,c,e,f,c_,f_|]=-0.0076482995 C[|b,c,f,c_,e_,f_|]=0.0180362293 C[|b,d,e,f,d_,f_|]=-0.0004475085 C[|b,d,f,d_,e_,f_|]=0.0010594314 C[|c,d,e,f,e_,f_|]=-0.0003641740 C[|c,e,f,d_,e_,f_|]=0.0008886708 C[|a,b,c,d,b_,f_|]=0.0285458359 C[|a,b,c,b_,d_,f_|]=-0.0568248800 C[|a,b,d,b_,c_,f_|]=-0.0568248800 C[|a,b,b_,c_,d_,f_|]=0.0285458359 C[|a,b,c,e,c_,f_|]=0.0240584830 C[|a,b,c,c_,e_,f_|]=-0.0516700060 C[|a,b,d,e,d_,f_|]=0.0014429724 C[|a,b,d,d_,e_,f_|]=-0.0030694874 C[|a,c,e,b_,c_,f_|]=-0.0516700060 C[|a,c,b_,c_,e_,f_|]=0.0240584830 C[|a,d,e,b_,d_,f_|]=-0.0030694874 C[|a,d,b_,d_,e_,f_|]=0.0014429724 C[|a,c,d,e,e_,f_|]=0.0014032878 C[|a,c,e,d_,e_,f_|]=-0.0027937206 C[|a,d,e,c_,e_,f_|]=-0.0027937206 C[|a,e,c_,d_,e_,f_|]=0.0014032878 C[|a,b,c,d,a_,e_|]=0.0278980579 C[|a,b,c,a_,d_,e_|]=-0.0519761571 C[|a,b,d,a_,c_,e_|]=-0.0519761571 C[|a,b,a_,c_,d_,e_|]=0.0278980579 C[|a,b,c,f,c_,e_|]=0.0276115230 C[|a,b,d,f,d_,e_|]=0.0016265150 C[|a,c,e,f,b_,c_|]=0.0276115230 C[|a,d,e,f,b_,d_|]=0.0016265150 C[|b,c,d,f,e_,f_|]=0.0016236735 C[|b,c,f,d_,e_,f_|]=-0.0030509372 C[|b,d,f,c_,e_,f_|]=-0.0030509372 C[|b,f,c_,d_,e_,f_|]=0.0016236735 C[|a,b,c,e,a_,d_|]=0.0240780992 C[|a,b,d,e,a_,c_|]=0.0240780992 C[|a,b,c,f,b_,d_|]=0.0282790441 C[|a,b,d,f,b_,c_|]=0.0282790441 C[|a,c,e,f,d_,e_|]=0.0013904328 C[|a,d,e,f,c_,e_|]=0.0013904328 C[|b,c,e,f,d_,f_|]=0.0014272637 C[|b,d,e,f,c_,f_|]=0.0014272637 C[|a,b,c,d,e,f|]=0.2000000000
@@ -8152,7 +8152,7 @@ gradient() will perform analytic gradient computation.
   [F_REKS] iter=14 GVB(0,5)[0,5]=-0.272716 GVB(1,4)[1,4]=-0.293514 GVB(2,3)[2,3]=-0.271764 maxoff=0.000000 max_ca=0.000000 max_av=0.000000
   [PR] iter=14 PR_min=2.018001
   [ORB-DIIS] iter=14 form_C: applied expm(K), max|kappa_cum|=0.0416
-[TIME] iter=14  total=1.489ms  form_G=0.762ms  build_sa_focks=0.087ms  build_sa_focks_MO=0.034ms  compute_sa_energies=0.417ms  compute_weighting_factors=0.017ms  form_F=0.385ms  build_generalized_fock=0.019ms  form_C=0.021ms  form_D=0.017ms  build_base_densities=0.006ms  gvb_fon_step=0.149ms  jk_compute_sa=0.028ms  xc_compute_sa_uv=0.005ms
+[TIME] iter=14  total=1.050ms  form_G=0.551ms  build_sa_focks=0.086ms  build_sa_focks_MO=0.032ms  compute_sa_energies=0.256ms  compute_weighting_factors=0.016ms  form_F=0.196ms  build_generalized_fock=0.018ms  form_C=0.015ms  form_D=0.017ms  build_base_densities=0.006ms  gvb_fon_step=0.115ms  jk_compute_sa=0.029ms  xc_compute_sa_uv=0.006ms
    @REKS iter  14:    -2.81215149082854   -8.88178e-16   8.35367e-10 ORB-GVB-DIIS
   [E_MICRO] iter=15 E[|a,b,c,a_,b_,c_|]=-3.1636681320 E[|a,b,d,a_,b_,d_|]=-2.5323859716 E[|a,c,e,a_,c_,e_|]=-2.4969542520 E[|a,d,e,a_,d_,e_|]=-1.8593533187 E[|b,c,f,b_,c_,f_|]=-2.5310707719 E[|b,d,f,b_,d_,f_|]=-1.8995686848 E[|c,e,f,c_,e_,f_|]=-1.8579893610 E[|d,e,f,d_,e_,f_|]=-1.2201685011 E[|a,b,c,a_,b_,d_|]=-2.8665258320 E[|a,b,c,d,a_,b_|]=-3.0078101543 E[|a,b,c,a_,c_,e_|]=-2.8467849204 E[|a,b,c,e,a_,c_|]=-2.9901790219 E[|a,b,d,a_,d_,e_|]=-2.2123433736 E[|a,b,d,e,a_,d_|]=-2.3557374751 E[|a,c,d,e,a_,e_|]=-2.3379368878 E[|a,c,e,a_,d_,e_|]=-2.1966525655 E[|a,b,c,b_,c_,f_|]=-2.8659187354 E[|a,b,c,f,b_,c_|]=-3.0070932797 E[|a,b,d,b_,d_,f_|]=-2.2345266116 E[|a,b,d,f,b_,d_|]=-2.3757011559 E[|a,c,e,c_,e_,f_|]=-2.1960210899 E[|a,c,e,f,c_,e_|]=-2.3371956342 E[|a,d,e,d_,e_,f_|]=-1.5583101934 E[|a,d,e,f,d_,e_|]=-1.6994847376 E[|b,c,d,f,b_,f_|]=-2.3751028308 E[|b,c,f,b_,d_,f_|]=-2.2338185085 E[|b,c,e,f,c_,f_|]=-2.3543978963 E[|b,c,f,c_,e_,f_|]=-2.2110037949 E[|b,d,e,f,d_,f_|]=-1.7197364228 E[|b,d,f,d_,e_,f_|]=-1.5763423214 E[|c,d,e,f,e_,f_|]=-1.6988620335 E[|c,e,f,d_,e_,f_|]=-1.5575777112 E[|a,b,c,d,b_,f_|]=-2.7099708995 E[|a,b,c,b_,d_,f_|]=-2.5687375213 E[|a,b,d,b_,c_,f_|]=-2.5687053859 E[|a,b,b_,c_,d_,f_|]=-2.7100406524 E[|a,b,c,e,c_,f_|]=-2.6904888542 E[|a,b,c,c_,e_,f_|]=-2.5444386194 E[|a,b,d,e,d_,f_|]=-2.0559373441 E[|a,b,d,d_,e_,f_|]=-1.9098871092 E[|a,c,e,b_,c_,f_|]=-2.5504486628 E[|a,c,b_,c_,e_,f_|]=-2.6911866308 E[|a,d,e,b_,d_,f_|]=-1.9158971526 E[|a,d,b_,d_,e_,f_|]=-2.0566351206 E[|a,c,d,e,e_,f_|]=-2.0369138676 E[|a,c,e,d_,e_,f_|]=-1.8956804895 E[|a,d,e,c_,e_,f_|]=-1.8956483540 E[|a,e,c_,d_,e_,f_|]=-2.0369836205 E[|a,b,c,d,a_,e_|]=-2.6886816547 E[|a,b,c,a_,d_,e_|]=-2.5450703854 E[|a,b,d,a_,c_,e_|]=-2.5510554689 E[|a,b,a_,c_,d_,e_|]=-2.6900128442 E[|a,b,c,f,c_,e_|]=-2.6879696001 E[|a,b,d,f,d_,e_|]=-2.0534180900 E[|a,c,e,f,b_,c_|]=-2.6892667706 E[|a,d,e,f,b_,d_|]=-2.0547152605 E[|b,c,d,f,e_,f_|]=-2.0527905658 E[|b,c,f,d_,e_,f_|]=-1.9091792965 E[|b,d,f,c_,e_,f_|]=-1.9151643800 E[|b,f,c_,d_,e_,f_|]=-2.0541217553 E[|a,b,c,e,a_,d_|]=-2.6911198942 E[|a,b,d,e,a_,c_|]=-2.6917941629 E[|a,b,c,f,b_,d_|]=-2.7098613305 E[|a,b,d,f,b_,c_|]=-2.7099306653 E[|a,c,e,f,d_,e_|]=-2.0368042986 E[|a,d,e,f,c_,e_|]=-2.0368736335 E[|b,c,e,f,d_,f_|]=-2.0552288054 E[|b,d,e,f,c_,f_|]=-2.0559030740 E[|a,b,c,d,e,f|]=-2.6892219710
   [C_MICRO] iter=15 C[|a,b,c,a_,b_,c_|]=0.1696022258 C[|a,b,d,a_,b_,d_|]=0.0101783941 C[|a,c,e,a_,c_,e_|]=0.0085104432 C[|a,d,e,a_,d_,e_|]=0.0005107400 C[|b,c,f,b_,c_,f_|]=0.0100594331 C[|b,d,f,b_,d_,f_|]=0.0006037001 C[|c,e,f,c_,e_,f_|]=0.0005047707 C[|d,e,f,d_,e_,f_|]=0.0000302930 C[|a,b,c,a_,b_,d_|]=0.3060514089 C[|a,b,c,d,a_,b_|]=-0.1260916005 C[|a,b,c,a_,c_,e_|]=0.3107818832 C[|a,b,c,e,a_,c_|]=-0.1322958315 C[|a,b,d,a_,d_,e_|]=0.0182561626 C[|a,b,d,e,a_,d_|]=-0.0077420669 C[|a,c,d,e,a_,e_|]=-0.0061452762 C[|a,c,e,a_,d_,e_|]=0.0149935967 C[|a,b,c,b_,c_,f_|]=0.3063545031 C[|a,b,c,f,b_,c_|]=-0.1265121761 C[|a,b,d,b_,d_,f_|]=0.0183725352 C[|a,b,d,f,b_,d_|]=-0.0075860077 C[|a,c,e,c_,e_,f_|]=0.0150057333 C[|a,c,e,f,c_,e_|]=-0.0061648440 C[|a,d,e,d_,e_,f_|]=0.0008999139 C[|a,d,e,f,d_,e_|]=-0.0003696577 C[|b,c,d,f,b_,f_|]=-0.0074723477 C[|b,c,f,b_,d_,f_|]=0.0181397220 C[|b,c,e,f,c_,f_|]=-0.0076482992 C[|b,c,f,c_,e_,f_|]=0.0180362289 C[|b,d,e,f,d_,f_|]=-0.0004475085 C[|b,d,f,d_,e_,f_|]=0.0010594313 C[|c,d,e,f,e_,f_|]=-0.0003641741 C[|c,e,f,d_,e_,f_|]=0.0008886709 C[|a,b,c,d,b_,f_|]=0.0285458331 C[|a,b,c,b_,d_,f_|]=-0.0568248766 C[|a,b,d,b_,c_,f_|]=-0.0568248766 C[|a,b,b_,c_,d_,f_|]=0.0285458331 C[|a,b,c,e,c_,f_|]=0.0240584852 C[|a,b,c,c_,e_,f_|]=-0.0516700079 C[|a,b,d,e,d_,f_|]=0.0014429724 C[|a,b,d,d_,e_,f_|]=-0.0030694871 C[|a,c,e,b_,c_,f_|]=-0.0516700079 C[|a,c,b_,c_,e_,f_|]=0.0240584852 C[|a,d,e,b_,d_,f_|]=-0.0030694871 C[|a,d,b_,d_,e_,f_|]=0.0014429724 C[|a,c,d,e,e_,f_|]=0.0014032878 C[|a,c,e,d_,e_,f_|]=-0.0027937207 C[|a,d,e,c_,e_,f_|]=-0.0027937207 C[|a,e,c_,d_,e_,f_|]=0.0014032878 C[|a,b,c,d,a_,e_|]=0.0278980552 C[|a,b,c,a_,d_,e_|]=-0.0519761564 C[|a,b,d,a_,c_,e_|]=-0.0519761564 C[|a,b,a_,c_,d_,e_|]=0.0278980552 C[|a,b,c,f,c_,e_|]=0.0276115228 C[|a,b,d,f,d_,e_|]=0.0016265147 C[|a,c,e,f,b_,c_|]=0.0276115228 C[|a,d,e,f,b_,d_|]=0.0016265147 C[|b,c,d,f,e_,f_|]=0.0016236733 C[|b,c,f,d_,e_,f_|]=-0.0030509371 C[|b,d,f,c_,e_,f_|]=-0.0030509371 C[|b,f,c_,d_,e_,f_|]=0.0016236733 C[|a,b,c,e,a_,d_|]=0.0240781012 C[|a,b,d,e,a_,c_|]=0.0240781012 C[|a,b,c,f,b_,d_|]=0.0282790435 C[|a,b,d,f,b_,c_|]=0.0282790435 C[|a,c,e,f,d_,e_|]=0.0013904329 C[|a,d,e,f,c_,e_|]=0.0013904329 C[|b,c,e,f,d_,f_|]=0.0014272638 C[|b,d,e,f,c_,f_|]=0.0014272638 C[|a,b,c,d,e,f|]=0.2000000000
@@ -8179,7 +8179,7 @@ gradient() will perform analytic gradient computation.
   [F_REKS] iter=15 GVB(0,5)[0,5]=-0.272716 GVB(1,4)[1,4]=-0.293514 GVB(2,3)[2,3]=-0.271764 maxoff=0.000000 max_ca=0.000000 max_av=0.000000
   [PR] iter=15 PR_min=2.018001
   [ORB-DIIS] iter=15 form_C: applied expm(K), max|kappa_cum|=0.0416
-[TIME] iter=15  total=1.332ms  form_G=0.684ms  build_sa_focks=0.086ms  build_sa_focks_MO=0.033ms  compute_sa_energies=0.358ms  compute_weighting_factors=0.017ms  form_F=0.299ms  build_generalized_fock=0.021ms  form_C=0.018ms  form_D=0.016ms  build_base_densities=0.006ms  gvb_fon_step=0.133ms  jk_compute_sa=0.030ms  xc_compute_sa_uv=0.006ms
+[TIME] iter=15  total=1.088ms  form_G=0.556ms  build_sa_focks=0.083ms  build_sa_focks_MO=0.030ms  compute_sa_energies=0.265ms  compute_weighting_factors=0.016ms  form_F=0.192ms  build_generalized_fock=0.018ms  form_C=0.017ms  form_D=0.016ms  build_base_densities=0.006ms  gvb_fon_step=0.113ms  jk_compute_sa=0.028ms  xc_compute_sa_uv=0.005ms
    @REKS iter  15:    -2.81215149082854   -1.33227e-15   2.27694e-10 ORB-GVB-DIIS
   [E_MICRO] iter=16 E[|a,b,c,a_,b_,c_|]=-3.1636681321 E[|a,b,d,a_,b_,d_|]=-2.5323859719 E[|a,c,e,a_,c_,e_|]=-2.4969542516 E[|a,d,e,a_,d_,e_|]=-1.8593533187 E[|b,c,f,b_,c_,f_|]=-2.5310707720 E[|b,d,f,b_,d_,f_|]=-1.8995686851 E[|c,e,f,c_,e_,f_|]=-1.8579893608 E[|d,e,f,d_,e_,f_|]=-1.2201685012 E[|a,b,c,a_,b_,d_|]=-2.8665258321 E[|a,b,c,d,a_,b_|]=-3.0078101543 E[|a,b,c,a_,c_,e_|]=-2.8467849203 E[|a,b,c,e,a_,c_|]=-2.9901790217 E[|a,b,d,a_,d_,e_|]=-2.2123433737 E[|a,b,d,e,a_,d_|]=-2.3557374751 E[|a,c,d,e,a_,e_|]=-2.3379368876 E[|a,c,e,a_,d_,e_|]=-2.1966525653 E[|a,b,c,b_,c_,f_|]=-2.8659187354 E[|a,b,c,f,b_,c_|]=-3.0070932797 E[|a,b,d,b_,d_,f_|]=-2.2345266119 E[|a,b,d,f,b_,d_|]=-2.3757011562 E[|a,c,e,c_,e_,f_|]=-2.1960210896 E[|a,c,e,f,c_,e_|]=-2.3371956339 E[|a,d,e,d_,e_,f_|]=-1.5583101934 E[|a,d,e,f,d_,e_|]=-1.6994847376 E[|b,c,d,f,b_,f_|]=-2.3751028309 E[|b,c,f,b_,d_,f_|]=-2.2338185087 E[|b,c,e,f,c_,f_|]=-2.3543978962 E[|b,c,f,c_,e_,f_|]=-2.2110037948 E[|b,d,e,f,d_,f_|]=-1.7197364230 E[|b,d,f,d_,e_,f_|]=-1.5763423216 E[|c,d,e,f,e_,f_|]=-1.6988620334 E[|c,e,f,d_,e_,f_|]=-1.5575777111 E[|a,b,c,d,b_,f_|]=-2.7099708996 E[|a,b,c,b_,d_,f_|]=-2.5687375215 E[|a,b,d,b_,c_,f_|]=-2.5687053861 E[|a,b,b_,c_,d_,f_|]=-2.7100406525 E[|a,b,c,e,c_,f_|]=-2.6904888541 E[|a,b,c,c_,e_,f_|]=-2.5444386192 E[|a,b,d,e,d_,f_|]=-2.0559373442 E[|a,b,d,d_,e_,f_|]=-1.9098871093 E[|a,c,e,b_,c_,f_|]=-2.5504486626 E[|a,c,b_,c_,e_,f_|]=-2.6911866306 E[|a,d,e,b_,d_,f_|]=-1.9158971528 E[|a,d,b_,d_,e_,f_|]=-2.0566351207 E[|a,c,d,e,e_,f_|]=-2.0369138674 E[|a,c,e,d_,e_,f_|]=-1.8956804893 E[|a,d,e,c_,e_,f_|]=-1.8956483539 E[|a,e,c_,d_,e_,f_|]=-2.0369836203 E[|a,b,c,d,a_,e_|]=-2.6886816546 E[|a,b,c,a_,d_,e_|]=-2.5450703854 E[|a,b,d,a_,c_,e_|]=-2.5510554689 E[|a,b,a_,c_,d_,e_|]=-2.6900128441 E[|a,b,c,f,c_,e_|]=-2.6879695999 E[|a,b,d,f,d_,e_|]=-2.0534180900 E[|a,c,e,f,b_,c_|]=-2.6892667705 E[|a,d,e,f,b_,d_|]=-2.0547152606 E[|b,c,d,f,e_,f_|]=-2.0527905658 E[|b,c,f,d_,e_,f_|]=-1.9091792966 E[|b,d,f,c_,e_,f_|]=-1.9151643801 E[|b,f,c_,d_,e_,f_|]=-2.0541217553 E[|a,b,c,e,a_,d_|]=-2.6911198942 E[|a,b,d,e,a_,c_|]=-2.6917941629 E[|a,b,c,f,b_,d_|]=-2.7098613306 E[|a,b,d,f,b_,c_|]=-2.7099306655 E[|a,c,e,f,d_,e_|]=-2.0368042985 E[|a,d,e,f,c_,e_|]=-2.0368736333 E[|b,c,e,f,d_,f_|]=-2.0552288054 E[|b,d,e,f,c_,f_|]=-2.0559030741 E[|a,b,c,d,e,f|]=-2.6892219709
   [C_MICRO] iter=16 C[|a,b,c,a_,b_,c_|]=0.1696022260 C[|a,b,d,a_,b_,d_|]=0.0101783940 C[|a,c,e,a_,c_,e_|]=0.0085104432 C[|a,d,e,a_,d_,e_|]=0.0005107400 C[|b,c,f,b_,c_,f_|]=0.0100594331 C[|b,d,f,b_,d_,f_|]=0.0006037001 C[|c,e,f,c_,e_,f_|]=0.0005047707 C[|d,e,f,d_,e_,f_|]=0.0000302930 C[|a,b,c,a_,b_,d_|]=0.3060514094 C[|a,b,c,d,a_,b_|]=-0.1260916009 C[|a,b,c,a_,c_,e_|]=0.3107818838 C[|a,b,c,e,a_,c_|]=-0.1322958320 C[|a,b,d,a_,d_,e_|]=0.0182561625 C[|a,b,d,e,a_,d_|]=-0.0077420669 C[|a,c,d,e,a_,e_|]=-0.0061452761 C[|a,c,e,a_,d_,e_|]=0.0149935965 C[|a,b,c,b_,c_,f_|]=0.3063545036 C[|a,b,c,f,b_,c_|]=-0.1265121763 C[|a,b,d,b_,d_,f_|]=0.0183725351 C[|a,b,d,f,b_,d_|]=-0.0075860077 C[|a,c,e,c_,e_,f_|]=0.0150057331 C[|a,c,e,f,c_,e_|]=-0.0061648440 C[|a,d,e,d_,e_,f_|]=0.0008999139 C[|a,d,e,f,d_,e_|]=-0.0003696577 C[|b,c,d,f,b_,f_|]=-0.0074723477 C[|b,c,f,b_,d_,f_|]=0.0181397220 C[|b,c,e,f,c_,f_|]=-0.0076482992 C[|b,c,f,c_,e_,f_|]=0.0180362288 C[|b,d,e,f,d_,f_|]=-0.0004475085 C[|b,d,f,d_,e_,f_|]=0.0010594313 C[|c,d,e,f,e_,f_|]=-0.0003641741 C[|c,e,f,d_,e_,f_|]=0.0008886709 C[|a,b,c,d,b_,f_|]=0.0285458329 C[|a,b,c,b_,d_,f_|]=-0.0568248764 C[|a,b,d,b_,c_,f_|]=-0.0568248764 C[|a,b,b_,c_,d_,f_|]=0.0285458329 C[|a,b,c,e,c_,f_|]=0.0240584850 C[|a,b,c,c_,e_,f_|]=-0.0516700077 C[|a,b,d,e,d_,f_|]=0.0014429724 C[|a,b,d,d_,e_,f_|]=-0.0030694871 C[|a,c,e,b_,c_,f_|]=-0.0516700077 C[|a,c,b_,c_,e_,f_|]=0.0240584850 C[|a,d,e,b_,d_,f_|]=-0.0030694871 C[|a,d,b_,d_,e_,f_|]=0.0014429724 C[|a,c,d,e,e_,f_|]=0.0014032878 C[|a,c,e,d_,e_,f_|]=-0.0027937207 C[|a,d,e,c_,e_,f_|]=-0.0027937207 C[|a,e,c_,d_,e_,f_|]=0.0014032878 C[|a,b,c,d,a_,e_|]=0.0278980550 C[|a,b,c,a_,d_,e_|]=-0.0519761560 C[|a,b,d,a_,c_,e_|]=-0.0519761560 C[|a,b,a_,c_,d_,e_|]=0.0278980550 C[|a,b,c,f,c_,e_|]=0.0276115227 C[|a,b,d,f,d_,e_|]=0.0016265147 C[|a,c,e,f,b_,c_|]=0.0276115227 C[|a,d,e,f,b_,d_|]=0.0016265147 C[|b,c,d,f,e_,f_|]=0.0016236733 C[|b,c,f,d_,e_,f_|]=-0.0030509371 C[|b,d,f,c_,e_,f_|]=-0.0030509371 C[|b,f,c_,d_,e_,f_|]=0.0016236733 C[|a,b,c,e,a_,d_|]=0.0240781009 C[|a,b,d,e,a_,c_|]=0.0240781009 C[|a,b,c,f,b_,d_|]=0.0282790435 C[|a,b,d,f,b_,c_|]=0.0282790435 C[|a,c,e,f,d_,e_|]=0.0013904329 C[|a,d,e,f,c_,e_|]=0.0013904329 C[|b,c,e,f,d_,f_|]=0.0014272638 C[|b,d,e,f,c_,f_|]=0.0014272638 C[|a,b,c,d,e,f|]=0.2000000000
@@ -8206,7 +8206,7 @@ gradient() will perform analytic gradient computation.
   [F_REKS] iter=16 GVB(0,5)[0,5]=-0.272716 GVB(1,4)[1,4]=-0.293514 GVB(2,3)[2,3]=-0.271764 maxoff=0.000000 max_ca=0.000000 max_av=0.000000
   [PR] iter=16 PR_min=2.018001
   [ORB-DIIS] iter=16 form_C: applied expm(K), max|kappa_cum|=0.0416
-[TIME] iter=16  total=1.294ms  form_G=0.693ms  build_sa_focks=0.088ms  build_sa_focks_MO=0.032ms  compute_sa_energies=0.365ms  compute_weighting_factors=0.017ms  form_F=0.278ms  build_generalized_fock=0.019ms  form_C=0.017ms  form_D=0.016ms  build_base_densities=0.006ms  gvb_fon_step=0.136ms  jk_compute_sa=0.029ms  xc_compute_sa_uv=0.007ms
+[TIME] iter=16  total=1.249ms  form_G=0.732ms  build_sa_focks=0.086ms  build_sa_focks_MO=0.031ms  compute_sa_energies=0.304ms  compute_weighting_factors=0.016ms  form_F=0.208ms  build_generalized_fock=0.018ms  form_C=0.019ms  form_D=0.017ms  build_base_densities=0.005ms  gvb_fon_step=0.187ms  jk_compute_sa=0.030ms  xc_compute_sa_uv=0.005ms
    @REKS iter  16:    -2.81215149082853    2.22045e-15   4.69745e-11 ORB-GVB-DIIS
   [E_MICRO] iter=17 E[|a,b,c,a_,b_,c_|]=-3.1636681321 E[|a,b,d,a_,b_,d_|]=-2.5323859719 E[|a,c,e,a_,c_,e_|]=-2.4969542517 E[|a,d,e,a_,d_,e_|]=-1.8593533188 E[|b,c,f,b_,c_,f_|]=-2.5310707719 E[|b,d,f,b_,d_,f_|]=-1.8995686851 E[|c,e,f,c_,e_,f_|]=-1.8579893607 E[|d,e,f,d_,e_,f_|]=-1.2201685012 E[|a,b,c,a_,b_,d_|]=-2.8665258321 E[|a,b,c,d,a_,b_|]=-3.0078101544 E[|a,b,c,a_,c_,e_|]=-2.8467849203 E[|a,b,c,e,a_,c_|]=-2.9901790217 E[|a,b,d,a_,d_,e_|]=-2.2123433737 E[|a,b,d,e,a_,d_|]=-2.3557374751 E[|a,c,d,e,a_,e_|]=-2.3379368876 E[|a,c,e,a_,d_,e_|]=-2.1966525654 E[|a,b,c,b_,c_,f_|]=-2.8659187354 E[|a,b,c,f,b_,c_|]=-3.0070932796 E[|a,b,d,b_,d_,f_|]=-2.2345266119 E[|a,b,d,f,b_,d_|]=-2.3757011561 E[|a,c,e,c_,e_,f_|]=-2.1960210896 E[|a,c,e,f,c_,e_|]=-2.3371956339 E[|a,d,e,d_,e_,f_|]=-1.5583101934 E[|a,d,e,f,d_,e_|]=-1.6994847376 E[|b,c,d,f,b_,f_|]=-2.3751028309 E[|b,c,f,b_,d_,f_|]=-2.2338185087 E[|b,c,e,f,c_,f_|]=-2.3543978961 E[|b,c,f,c_,e_,f_|]=-2.2110037947 E[|b,d,e,f,d_,f_|]=-1.7197364229 E[|b,d,f,d_,e_,f_|]=-1.5763423216 E[|c,d,e,f,e_,f_|]=-1.6988620333 E[|c,e,f,d_,e_,f_|]=-1.5575777111 E[|a,b,c,d,b_,f_|]=-2.7099708996 E[|a,b,c,b_,d_,f_|]=-2.5687375215 E[|a,b,d,b_,c_,f_|]=-2.5687053861 E[|a,b,b_,c_,d_,f_|]=-2.7100406525 E[|a,b,c,e,c_,f_|]=-2.6904888540 E[|a,b,c,c_,e_,f_|]=-2.5444386192 E[|a,b,d,e,d_,f_|]=-2.0559373442 E[|a,b,d,d_,e_,f_|]=-1.9098871094 E[|a,c,e,b_,c_,f_|]=-2.5504486626 E[|a,c,b_,c_,e_,f_|]=-2.6911866306 E[|a,d,e,b_,d_,f_|]=-1.9158971528 E[|a,d,b_,d_,e_,f_|]=-2.0566351207 E[|a,c,d,e,e_,f_|]=-2.0369138674 E[|a,c,e,d_,e_,f_|]=-1.8956804894 E[|a,d,e,c_,e_,f_|]=-1.8956483540 E[|a,e,c_,d_,e_,f_|]=-2.0369836203 E[|a,b,c,d,a_,e_|]=-2.6886816546 E[|a,b,c,a_,d_,e_|]=-2.5450703854 E[|a,b,d,a_,c_,e_|]=-2.5510554689 E[|a,b,a_,c_,d_,e_|]=-2.6900128442 E[|a,b,c,f,c_,e_|]=-2.6879695999 E[|a,b,d,f,d_,e_|]=-2.0534180900 E[|a,c,e,f,b_,c_|]=-2.6892667704 E[|a,d,e,f,b_,d_|]=-2.0547152606 E[|b,c,d,f,e_,f_|]=-2.0527905658 E[|b,c,f,d_,e_,f_|]=-1.9091792966 E[|b,d,f,c_,e_,f_|]=-1.9151643800 E[|b,f,c_,d_,e_,f_|]=-2.0541217553 E[|a,b,c,e,a_,d_|]=-2.6911198942 E[|a,b,d,e,a_,c_|]=-2.6917941629 E[|a,b,c,f,b_,d_|]=-2.7098613306 E[|a,b,d,f,b_,c_|]=-2.7099306655 E[|a,c,e,f,d_,e_|]=-2.0368042985 E[|a,d,e,f,c_,e_|]=-2.0368736333 E[|b,c,e,f,d_,f_|]=-2.0552288054 E[|b,d,e,f,c_,f_|]=-2.0559030740 E[|a,b,c,d,e,f|]=-2.6892219709
   [C_MICRO] iter=17 C[|a,b,c,a_,b_,c_|]=0.1696022260 C[|a,b,d,a_,b_,d_|]=0.0101783940 C[|a,c,e,a_,c_,e_|]=0.0085104431 C[|a,d,e,a_,d_,e_|]=0.0005107400 C[|b,c,f,b_,c_,f_|]=0.0100594331 C[|b,d,f,b_,d_,f_|]=0.0006037001 C[|c,e,f,c_,e_,f_|]=0.0005047707 C[|d,e,f,d_,e_,f_|]=0.0000302930 C[|a,b,c,a_,b_,d_|]=0.3060514095 C[|a,b,c,d,a_,b_|]=-0.1260916010 C[|a,b,c,a_,c_,e_|]=0.3107818840 C[|a,b,c,e,a_,c_|]=-0.1322958321 C[|a,b,d,a_,d_,e_|]=0.0182561625 C[|a,b,d,e,a_,d_|]=-0.0077420669 C[|a,c,d,e,a_,e_|]=-0.0061452761 C[|a,c,e,a_,d_,e_|]=0.0149935965 C[|a,b,c,b_,c_,f_|]=0.3063545037 C[|a,b,c,f,b_,c_|]=-0.1265121764 C[|a,b,d,b_,d_,f_|]=0.0183725351 C[|a,b,d,f,b_,d_|]=-0.0075860077 C[|a,c,e,c_,e_,f_|]=0.0150057331 C[|a,c,e,f,c_,e_|]=-0.0061648440 C[|a,d,e,d_,e_,f_|]=0.0008999139 C[|a,d,e,f,d_,e_|]=-0.0003696577 C[|b,c,d,f,b_,f_|]=-0.0074723477 C[|b,c,f,b_,d_,f_|]=0.0181397220 C[|b,c,e,f,c_,f_|]=-0.0076482992 C[|b,c,f,c_,e_,f_|]=0.0180362288 C[|b,d,e,f,d_,f_|]=-0.0004475085 C[|b,d,f,d_,e_,f_|]=0.0010594313 C[|c,d,e,f,e_,f_|]=-0.0003641741 C[|c,e,f,d_,e_,f_|]=0.0008886709 C[|a,b,c,d,b_,f_|]=0.0285458329 C[|a,b,c,b_,d_,f_|]=-0.0568248764 C[|a,b,d,b_,c_,f_|]=-0.0568248764 C[|a,b,b_,c_,d_,f_|]=0.0285458329 C[|a,b,c,e,c_,f_|]=0.0240584849 C[|a,b,c,c_,e_,f_|]=-0.0516700076 C[|a,b,d,e,d_,f_|]=0.0014429724 C[|a,b,d,d_,e_,f_|]=-0.0030694871 C[|a,c,e,b_,c_,f_|]=-0.0516700076 C[|a,c,b_,c_,e_,f_|]=0.0240584849 C[|a,d,e,b_,d_,f_|]=-0.0030694871 C[|a,d,b_,d_,e_,f_|]=0.0014429724 C[|a,c,d,e,e_,f_|]=0.0014032878 C[|a,c,e,d_,e_,f_|]=-0.0027937207 C[|a,d,e,c_,e_,f_|]=-0.0027937207 C[|a,e,c_,d_,e_,f_|]=0.0014032878 C[|a,b,c,d,a_,e_|]=0.0278980550 C[|a,b,c,a_,d_,e_|]=-0.0519761559 C[|a,b,d,a_,c_,e_|]=-0.0519761559 C[|a,b,a_,c_,d_,e_|]=0.0278980550 C[|a,b,c,f,c_,e_|]=0.0276115227 C[|a,b,d,f,d_,e_|]=0.0016265147 C[|a,c,e,f,b_,c_|]=0.0276115227 C[|a,d,e,f,b_,d_|]=0.0016265147 C[|b,c,d,f,e_,f_|]=0.0016236733 C[|b,c,f,d_,e_,f_|]=-0.0030509370 C[|b,d,f,c_,e_,f_|]=-0.0030509370 C[|b,f,c_,d_,e_,f_|]=0.0016236733 C[|a,b,c,e,a_,d_|]=0.0240781009 C[|a,b,d,e,a_,c_|]=0.0240781009 C[|a,b,c,f,b_,d_|]=0.0282790435 C[|a,b,d,f,b_,c_|]=0.0282790435 C[|a,c,e,f,d_,e_|]=0.0013904329 C[|a,d,e,f,c_,e_|]=0.0013904329 C[|b,c,e,f,d_,f_|]=0.0014272638 C[|b,d,e,f,c_,f_|]=0.0014272638 C[|a,b,c,d,e,f|]=0.2000000000
@@ -8233,7 +8233,7 @@ gradient() will perform analytic gradient computation.
   [F_REKS] iter=17 GVB(0,5)[0,5]=-0.272716 GVB(1,4)[1,4]=-0.293514 GVB(2,3)[2,3]=-0.271764 maxoff=0.000000 max_ca=0.000000 max_av=0.000000
   [PR] iter=17 PR_min=2.018001
   [ORB-DIIS] iter=17 form_C: applied expm(K), max|kappa_cum|=0.0416
-[TIME] iter=17  total=1.372ms  form_G=0.755ms  build_sa_focks=0.088ms  build_sa_focks_MO=0.032ms  compute_sa_energies=0.415ms  compute_weighting_factors=0.016ms  form_F=0.283ms  build_generalized_fock=0.018ms  form_C=0.019ms  form_D=0.016ms  build_base_densities=0.006ms  gvb_fon_step=0.137ms  jk_compute_sa=0.030ms  xc_compute_sa_uv=0.006ms
+[TIME] iter=17  total=1.125ms  form_G=0.566ms  build_sa_focks=0.085ms  build_sa_focks_MO=0.031ms  compute_sa_energies=0.272ms  compute_weighting_factors=0.015ms  form_F=0.252ms  build_generalized_fock=0.019ms  form_C=0.019ms  form_D=0.016ms  build_base_densities=0.005ms  gvb_fon_step=0.117ms  jk_compute_sa=0.029ms  xc_compute_sa_uv=0.006ms
    @REKS iter  17:    -2.81215149082853   -4.44089e-16   6.68310e-12 ORB-GVB-DIIS
   [E_MICRO] iter=18 E[|a,b,c,a_,b_,c_|]=-3.1636681321 E[|a,b,d,a_,b_,d_|]=-2.5323859719 E[|a,c,e,a_,c_,e_|]=-2.4969542517 E[|a,d,e,a_,d_,e_|]=-1.8593533188 E[|b,c,f,b_,c_,f_|]=-2.5310707719 E[|b,d,f,b_,d_,f_|]=-1.8995686851 E[|c,e,f,c_,e_,f_|]=-1.8579893607 E[|d,e,f,d_,e_,f_|]=-1.2201685012 E[|a,b,c,a_,b_,d_|]=-2.8665258321 E[|a,b,c,d,a_,b_|]=-3.0078101544 E[|a,b,c,a_,c_,e_|]=-2.8467849203 E[|a,b,c,e,a_,c_|]=-2.9901790217 E[|a,b,d,a_,d_,e_|]=-2.2123433737 E[|a,b,d,e,a_,d_|]=-2.3557374751 E[|a,c,d,e,a_,e_|]=-2.3379368876 E[|a,c,e,a_,d_,e_|]=-2.1966525654 E[|a,b,c,b_,c_,f_|]=-2.8659187354 E[|a,b,c,f,b_,c_|]=-3.0070932796 E[|a,b,d,b_,d_,f_|]=-2.2345266119 E[|a,b,d,f,b_,d_|]=-2.3757011561 E[|a,c,e,c_,e_,f_|]=-2.1960210896 E[|a,c,e,f,c_,e_|]=-2.3371956339 E[|a,d,e,d_,e_,f_|]=-1.5583101934 E[|a,d,e,f,d_,e_|]=-1.6994847376 E[|b,c,d,f,b_,f_|]=-2.3751028309 E[|b,c,f,b_,d_,f_|]=-2.2338185087 E[|b,c,e,f,c_,f_|]=-2.3543978961 E[|b,c,f,c_,e_,f_|]=-2.2110037947 E[|b,d,e,f,d_,f_|]=-1.7197364229 E[|b,d,f,d_,e_,f_|]=-1.5763423216 E[|c,d,e,f,e_,f_|]=-1.6988620333 E[|c,e,f,d_,e_,f_|]=-1.5575777111 E[|a,b,c,d,b_,f_|]=-2.7099708996 E[|a,b,c,b_,d_,f_|]=-2.5687375215 E[|a,b,d,b_,c_,f_|]=-2.5687053861 E[|a,b,b_,c_,d_,f_|]=-2.7100406525 E[|a,b,c,e,c_,f_|]=-2.6904888540 E[|a,b,c,c_,e_,f_|]=-2.5444386192 E[|a,b,d,e,d_,f_|]=-2.0559373442 E[|a,b,d,d_,e_,f_|]=-1.9098871094 E[|a,c,e,b_,c_,f_|]=-2.5504486626 E[|a,c,b_,c_,e_,f_|]=-2.6911866306 E[|a,d,e,b_,d_,f_|]=-1.9158971528 E[|a,d,b_,d_,e_,f_|]=-2.0566351208 E[|a,c,d,e,e_,f_|]=-2.0369138674 E[|a,c,e,d_,e_,f_|]=-1.8956804894 E[|a,d,e,c_,e_,f_|]=-1.8956483540 E[|a,e,c_,d_,e_,f_|]=-2.0369836204 E[|a,b,c,d,a_,e_|]=-2.6886816546 E[|a,b,c,a_,d_,e_|]=-2.5450703854 E[|a,b,d,a_,c_,e_|]=-2.5510554689 E[|a,b,a_,c_,d_,e_|]=-2.6900128442 E[|a,b,c,f,c_,e_|]=-2.6879695999 E[|a,b,d,f,d_,e_|]=-2.0534180901 E[|a,c,e,f,b_,c_|]=-2.6892667704 E[|a,d,e,f,b_,d_|]=-2.0547152606 E[|b,c,d,f,e_,f_|]=-2.0527905658 E[|b,c,f,d_,e_,f_|]=-1.9091792966 E[|b,d,f,c_,e_,f_|]=-1.9151643800 E[|b,f,c_,d_,e_,f_|]=-2.0541217553 E[|a,b,c,e,a_,d_|]=-2.6911198942 E[|a,b,d,e,a_,c_|]=-2.6917941629 E[|a,b,c,f,b_,d_|]=-2.7098613306 E[|a,b,d,f,b_,c_|]=-2.7099306655 E[|a,c,e,f,d_,e_|]=-2.0368042985 E[|a,d,e,f,c_,e_|]=-2.0368736333 E[|b,c,e,f,d_,f_|]=-2.0552288054 E[|b,d,e,f,c_,f_|]=-2.0559030740 E[|a,b,c,d,e,f|]=-2.6892219709
   [C_MICRO] iter=18 C[|a,b,c,a_,b_,c_|]=0.1696022260 C[|a,b,d,a_,b_,d_|]=0.0101783940 C[|a,c,e,a_,c_,e_|]=0.0085104431 C[|a,d,e,a_,d_,e_|]=0.0005107400 C[|b,c,f,b_,c_,f_|]=0.0100594331 C[|b,d,f,b_,d_,f_|]=0.0006037001 C[|c,e,f,c_,e_,f_|]=0.0005047707 C[|d,e,f,d_,e_,f_|]=0.0000302930 C[|a,b,c,a_,b_,d_|]=0.3060514095 C[|a,b,c,d,a_,b_|]=-0.1260916010 C[|a,b,c,a_,c_,e_|]=0.3107818840 C[|a,b,c,e,a_,c_|]=-0.1322958321 C[|a,b,d,a_,d_,e_|]=0.0182561625 C[|a,b,d,e,a_,d_|]=-0.0077420669 C[|a,c,d,e,a_,e_|]=-0.0061452761 C[|a,c,e,a_,d_,e_|]=0.0149935965 C[|a,b,c,b_,c_,f_|]=0.3063545037 C[|a,b,c,f,b_,c_|]=-0.1265121764 C[|a,b,d,b_,d_,f_|]=0.0183725351 C[|a,b,d,f,b_,d_|]=-0.0075860077 C[|a,c,e,c_,e_,f_|]=0.0150057331 C[|a,c,e,f,c_,e_|]=-0.0061648440 C[|a,d,e,d_,e_,f_|]=0.0008999139 C[|a,d,e,f,d_,e_|]=-0.0003696577 C[|b,c,d,f,b_,f_|]=-0.0074723477 C[|b,c,f,b_,d_,f_|]=0.0181397220 C[|b,c,e,f,c_,f_|]=-0.0076482992 C[|b,c,f,c_,e_,f_|]=0.0180362288 C[|b,d,e,f,d_,f_|]=-0.0004475085 C[|b,d,f,d_,e_,f_|]=0.0010594313 C[|c,d,e,f,e_,f_|]=-0.0003641741 C[|c,e,f,d_,e_,f_|]=0.0008886709 C[|a,b,c,d,b_,f_|]=0.0285458329 C[|a,b,c,b_,d_,f_|]=-0.0568248764 C[|a,b,d,b_,c_,f_|]=-0.0568248764 C[|a,b,b_,c_,d_,f_|]=0.0285458329 C[|a,b,c,e,c_,f_|]=0.0240584849 C[|a,b,c,c_,e_,f_|]=-0.0516700076 C[|a,b,d,e,d_,f_|]=0.0014429724 C[|a,b,d,d_,e_,f_|]=-0.0030694871 C[|a,c,e,b_,c_,f_|]=-0.0516700076 C[|a,c,b_,c_,e_,f_|]=0.0240584849 C[|a,d,e,b_,d_,f_|]=-0.0030694871 C[|a,d,b_,d_,e_,f_|]=0.0014429724 C[|a,c,d,e,e_,f_|]=0.0014032878 C[|a,c,e,d_,e_,f_|]=-0.0027937207 C[|a,d,e,c_,e_,f_|]=-0.0027937207 C[|a,e,c_,d_,e_,f_|]=0.0014032878 C[|a,b,c,d,a_,e_|]=0.0278980550 C[|a,b,c,a_,d_,e_|]=-0.0519761559 C[|a,b,d,a_,c_,e_|]=-0.0519761559 C[|a,b,a_,c_,d_,e_|]=0.0278980550 C[|a,b,c,f,c_,e_|]=0.0276115227 C[|a,b,d,f,d_,e_|]=0.0016265147 C[|a,c,e,f,b_,c_|]=0.0276115227 C[|a,d,e,f,b_,d_|]=0.0016265147 C[|b,c,d,f,e_,f_|]=0.0016236733 C[|b,c,f,d_,e_,f_|]=-0.0030509370 C[|b,d,f,c_,e_,f_|]=-0.0030509370 C[|b,f,c_,d_,e_,f_|]=0.0016236733 C[|a,b,c,e,a_,d_|]=0.0240781009 C[|a,b,d,e,a_,c_|]=0.0240781009 C[|a,b,c,f,b_,d_|]=0.0282790435 C[|a,b,d,f,b_,c_|]=0.0282790435 C[|a,c,e,f,d_,e_|]=0.0013904329 C[|a,d,e,f,c_,e_|]=0.0013904329 C[|b,c,e,f,d_,f_|]=0.0014272638 C[|b,d,e,f,c_,f_|]=0.0014272638 C[|a,b,c,d,e,f|]=0.2000000000
@@ -8260,7 +8260,7 @@ gradient() will perform analytic gradient computation.
   [F_REKS] iter=18 GVB(0,5)[0,5]=-0.272716 GVB(1,4)[1,4]=-0.293514 GVB(2,3)[2,3]=-0.271764 maxoff=0.000000 max_ca=0.000000 max_av=0.000000
   [PR] iter=18 PR_min=2.018001
   [ORB-DIIS] iter=18 form_C: applied expm(K), max|kappa_cum|=0.0416
-[TIME] iter=18  total=1.646ms  form_G=0.731ms  build_sa_focks=0.084ms  build_sa_focks_MO=0.031ms  compute_sa_energies=0.409ms  compute_weighting_factors=0.017ms  form_F=0.313ms  build_generalized_fock=0.018ms  form_C=0.089ms  form_D=0.015ms  build_base_densities=0.006ms  gvb_fon_step=0.130ms  jk_compute_sa=0.028ms  xc_compute_sa_uv=0.006ms
+[TIME] iter=18  total=1.049ms  form_G=0.549ms  build_sa_focks=0.083ms  build_sa_focks_MO=0.031ms  compute_sa_energies=0.243ms  compute_weighting_factors=0.015ms  form_F=0.187ms  build_generalized_fock=0.019ms  form_C=0.018ms  form_D=0.016ms  build_base_densities=0.006ms  gvb_fon_step=0.124ms  jk_compute_sa=0.028ms  xc_compute_sa_uv=0.006ms
    @REKS iter  18:    -2.81215149082854   -4.44089e-16   1.77926e-12 ORB-GVB-DIIS
   [E_MICRO] iter=19 E[|a,b,c,a_,b_,c_|]=-3.1636681321 E[|a,b,d,a_,b_,d_|]=-2.5323859719 E[|a,c,e,a_,c_,e_|]=-2.4969542517 E[|a,d,e,a_,d_,e_|]=-1.8593533188 E[|b,c,f,b_,c_,f_|]=-2.5310707719 E[|b,d,f,b_,d_,f_|]=-1.8995686851 E[|c,e,f,c_,e_,f_|]=-1.8579893607 E[|d,e,f,d_,e_,f_|]=-1.2201685012 E[|a,b,c,a_,b_,d_|]=-2.8665258321 E[|a,b,c,d,a_,b_|]=-3.0078101544 E[|a,b,c,a_,c_,e_|]=-2.8467849203 E[|a,b,c,e,a_,c_|]=-2.9901790217 E[|a,b,d,a_,d_,e_|]=-2.2123433737 E[|a,b,d,e,a_,d_|]=-2.3557374751 E[|a,c,d,e,a_,e_|]=-2.3379368876 E[|a,c,e,a_,d_,e_|]=-2.1966525654 E[|a,b,c,b_,c_,f_|]=-2.8659187354 E[|a,b,c,f,b_,c_|]=-3.0070932796 E[|a,b,d,b_,d_,f_|]=-2.2345266119 E[|a,b,d,f,b_,d_|]=-2.3757011561 E[|a,c,e,c_,e_,f_|]=-2.1960210896 E[|a,c,e,f,c_,e_|]=-2.3371956339 E[|a,d,e,d_,e_,f_|]=-1.5583101934 E[|a,d,e,f,d_,e_|]=-1.6994847376 E[|b,c,d,f,b_,f_|]=-2.3751028309 E[|b,c,f,b_,d_,f_|]=-2.2338185087 E[|b,c,e,f,c_,f_|]=-2.3543978961 E[|b,c,f,c_,e_,f_|]=-2.2110037947 E[|b,d,e,f,d_,f_|]=-1.7197364229 E[|b,d,f,d_,e_,f_|]=-1.5763423216 E[|c,d,e,f,e_,f_|]=-1.6988620333 E[|c,e,f,d_,e_,f_|]=-1.5575777111 E[|a,b,c,d,b_,f_|]=-2.7099708996 E[|a,b,c,b_,d_,f_|]=-2.5687375215 E[|a,b,d,b_,c_,f_|]=-2.5687053861 E[|a,b,b_,c_,d_,f_|]=-2.7100406525 E[|a,b,c,e,c_,f_|]=-2.6904888540 E[|a,b,c,c_,e_,f_|]=-2.5444386192 E[|a,b,d,e,d_,f_|]=-2.0559373442 E[|a,b,d,d_,e_,f_|]=-1.9098871094 E[|a,c,e,b_,c_,f_|]=-2.5504486626 E[|a,c,b_,c_,e_,f_|]=-2.6911866306 E[|a,d,e,b_,d_,f_|]=-1.9158971528 E[|a,d,b_,d_,e_,f_|]=-2.0566351208 E[|a,c,d,e,e_,f_|]=-2.0369138674 E[|a,c,e,d_,e_,f_|]=-1.8956804894 E[|a,d,e,c_,e_,f_|]=-1.8956483540 E[|a,e,c_,d_,e_,f_|]=-2.0369836204 E[|a,b,c,d,a_,e_|]=-2.6886816546 E[|a,b,c,a_,d_,e_|]=-2.5450703854 E[|a,b,d,a_,c_,e_|]=-2.5510554689 E[|a,b,a_,c_,d_,e_|]=-2.6900128442 E[|a,b,c,f,c_,e_|]=-2.6879695999 E[|a,b,d,f,d_,e_|]=-2.0534180901 E[|a,c,e,f,b_,c_|]=-2.6892667704 E[|a,d,e,f,b_,d_|]=-2.0547152606 E[|b,c,d,f,e_,f_|]=-2.0527905658 E[|b,c,f,d_,e_,f_|]=-1.9091792966 E[|b,d,f,c_,e_,f_|]=-1.9151643800 E[|b,f,c_,d_,e_,f_|]=-2.0541217553 E[|a,b,c,e,a_,d_|]=-2.6911198942 E[|a,b,d,e,a_,c_|]=-2.6917941629 E[|a,b,c,f,b_,d_|]=-2.7098613306 E[|a,b,d,f,b_,c_|]=-2.7099306655 E[|a,c,e,f,d_,e_|]=-2.0368042985 E[|a,d,e,f,c_,e_|]=-2.0368736333 E[|b,c,e,f,d_,f_|]=-2.0552288054 E[|b,d,e,f,c_,f_|]=-2.0559030740 E[|a,b,c,d,e,f|]=-2.6892219709
   [C_MICRO] iter=19 C[|a,b,c,a_,b_,c_|]=0.1696022260 C[|a,b,d,a_,b_,d_|]=0.0101783940 C[|a,c,e,a_,c_,e_|]=0.0085104431 C[|a,d,e,a_,d_,e_|]=0.0005107400 C[|b,c,f,b_,c_,f_|]=0.0100594331 C[|b,d,f,b_,d_,f_|]=0.0006037001 C[|c,e,f,c_,e_,f_|]=0.0005047707 C[|d,e,f,d_,e_,f_|]=0.0000302930 C[|a,b,c,a_,b_,d_|]=0.3060514095 C[|a,b,c,d,a_,b_|]=-0.1260916010 C[|a,b,c,a_,c_,e_|]=0.3107818840 C[|a,b,c,e,a_,c_|]=-0.1322958321 C[|a,b,d,a_,d_,e_|]=0.0182561625 C[|a,b,d,e,a_,d_|]=-0.0077420669 C[|a,c,d,e,a_,e_|]=-0.0061452761 C[|a,c,e,a_,d_,e_|]=0.0149935965 C[|a,b,c,b_,c_,f_|]=0.3063545037 C[|a,b,c,f,b_,c_|]=-0.1265121764 C[|a,b,d,b_,d_,f_|]=0.0183725351 C[|a,b,d,f,b_,d_|]=-0.0075860077 C[|a,c,e,c_,e_,f_|]=0.0150057331 C[|a,c,e,f,c_,e_|]=-0.0061648440 C[|a,d,e,d_,e_,f_|]=0.0008999139 C[|a,d,e,f,d_,e_|]=-0.0003696577 C[|b,c,d,f,b_,f_|]=-0.0074723477 C[|b,c,f,b_,d_,f_|]=0.0181397220 C[|b,c,e,f,c_,f_|]=-0.0076482992 C[|b,c,f,c_,e_,f_|]=0.0180362288 C[|b,d,e,f,d_,f_|]=-0.0004475085 C[|b,d,f,d_,e_,f_|]=0.0010594313 C[|c,d,e,f,e_,f_|]=-0.0003641741 C[|c,e,f,d_,e_,f_|]=0.0008886709 C[|a,b,c,d,b_,f_|]=0.0285458329 C[|a,b,c,b_,d_,f_|]=-0.0568248764 C[|a,b,d,b_,c_,f_|]=-0.0568248764 C[|a,b,b_,c_,d_,f_|]=0.0285458329 C[|a,b,c,e,c_,f_|]=0.0240584849 C[|a,b,c,c_,e_,f_|]=-0.0516700076 C[|a,b,d,e,d_,f_|]=0.0014429724 C[|a,b,d,d_,e_,f_|]=-0.0030694871 C[|a,c,e,b_,c_,f_|]=-0.0516700076 C[|a,c,b_,c_,e_,f_|]=0.0240584849 C[|a,d,e,b_,d_,f_|]=-0.0030694871 C[|a,d,b_,d_,e_,f_|]=0.0014429724 C[|a,c,d,e,e_,f_|]=0.0014032878 C[|a,c,e,d_,e_,f_|]=-0.0027937207 C[|a,d,e,c_,e_,f_|]=-0.0027937207 C[|a,e,c_,d_,e_,f_|]=0.0014032878 C[|a,b,c,d,a_,e_|]=0.0278980550 C[|a,b,c,a_,d_,e_|]=-0.0519761559 C[|a,b,d,a_,c_,e_|]=-0.0519761559 C[|a,b,a_,c_,d_,e_|]=0.0278980550 C[|a,b,c,f,c_,e_|]=0.0276115227 C[|a,b,d,f,d_,e_|]=0.0016265147 C[|a,c,e,f,b_,c_|]=0.0276115227 C[|a,d,e,f,b_,d_|]=0.0016265147 C[|b,c,d,f,e_,f_|]=0.0016236733 C[|b,c,f,d_,e_,f_|]=-0.0030509370 C[|b,d,f,c_,e_,f_|]=-0.0030509370 C[|b,f,c_,d_,e_,f_|]=0.0016236733 C[|a,b,c,e,a_,d_|]=0.0240781009 C[|a,b,d,e,a_,c_|]=0.0240781009 C[|a,b,c,f,b_,d_|]=0.0282790435 C[|a,b,d,f,b_,c_|]=0.0282790435 C[|a,c,e,f,d_,e_|]=0.0013904329 C[|a,d,e,f,c_,e_|]=0.0013904329 C[|b,c,e,f,d_,f_|]=0.0014272638 C[|b,d,e,f,c_,f_|]=0.0014272638 C[|a,b,c,d,e,f|]=0.2000000000
@@ -8287,7 +8287,7 @@ gradient() will perform analytic gradient computation.
   [F_REKS] iter=19 GVB(0,5)[0,5]=-0.272716 GVB(1,4)[1,4]=-0.293514 GVB(2,3)[2,3]=-0.271764 maxoff=0.000000 max_ca=0.000000 max_av=0.000000
   [PR] iter=19 PR_min=2.018001
   [ORB-DIIS] iter=19 form_C: applied expm(K), max|kappa_cum|=0.0416
-[TIME] iter=19  total=1.714ms  form_G=1.040ms  build_sa_focks=0.139ms  build_sa_focks_MO=0.076ms  compute_sa_energies=0.511ms  compute_weighting_factors=0.045ms  form_F=0.313ms  build_generalized_fock=0.024ms  form_C=0.022ms  form_D=0.072ms  build_base_densities=0.058ms  gvb_fon_step=0.214ms  jk_compute_sa=0.038ms  xc_compute_sa_uv=0.006ms
+[TIME] iter=19  total=1.035ms  form_G=0.532ms  build_sa_focks=0.084ms  build_sa_focks_MO=0.032ms  compute_sa_energies=0.246ms  compute_weighting_factors=0.016ms  form_F=0.198ms  build_generalized_fock=0.019ms  form_C=0.016ms  form_D=0.016ms  build_base_densities=0.005ms  gvb_fon_step=0.111ms  jk_compute_sa=0.029ms  xc_compute_sa_uv=0.005ms
    @REKS iter  19:    -2.81215149082853    4.44089e-16   1.98233e-13 ORB-GVB-DIIS
   [E_MICRO] iter=20 E[|a,b,c,a_,b_,c_|]=-3.1636681321 E[|a,b,d,a_,b_,d_|]=-2.5323859719 E[|a,c,e,a_,c_,e_|]=-2.4969542517 E[|a,d,e,a_,d_,e_|]=-1.8593533188 E[|b,c,f,b_,c_,f_|]=-2.5310707719 E[|b,d,f,b_,d_,f_|]=-1.8995686851 E[|c,e,f,c_,e_,f_|]=-1.8579893607 E[|d,e,f,d_,e_,f_|]=-1.2201685012 E[|a,b,c,a_,b_,d_|]=-2.8665258321 E[|a,b,c,d,a_,b_|]=-3.0078101544 E[|a,b,c,a_,c_,e_|]=-2.8467849203 E[|a,b,c,e,a_,c_|]=-2.9901790217 E[|a,b,d,a_,d_,e_|]=-2.2123433737 E[|a,b,d,e,a_,d_|]=-2.3557374751 E[|a,c,d,e,a_,e_|]=-2.3379368876 E[|a,c,e,a_,d_,e_|]=-2.1966525654 E[|a,b,c,b_,c_,f_|]=-2.8659187354 E[|a,b,c,f,b_,c_|]=-3.0070932796 E[|a,b,d,b_,d_,f_|]=-2.2345266119 E[|a,b,d,f,b_,d_|]=-2.3757011561 E[|a,c,e,c_,e_,f_|]=-2.1960210896 E[|a,c,e,f,c_,e_|]=-2.3371956339 E[|a,d,e,d_,e_,f_|]=-1.5583101934 E[|a,d,e,f,d_,e_|]=-1.6994847376 E[|b,c,d,f,b_,f_|]=-2.3751028309 E[|b,c,f,b_,d_,f_|]=-2.2338185087 E[|b,c,e,f,c_,f_|]=-2.3543978961 E[|b,c,f,c_,e_,f_|]=-2.2110037947 E[|b,d,e,f,d_,f_|]=-1.7197364229 E[|b,d,f,d_,e_,f_|]=-1.5763423216 E[|c,d,e,f,e_,f_|]=-1.6988620333 E[|c,e,f,d_,e_,f_|]=-1.5575777111 E[|a,b,c,d,b_,f_|]=-2.7099708996 E[|a,b,c,b_,d_,f_|]=-2.5687375215 E[|a,b,d,b_,c_,f_|]=-2.5687053861 E[|a,b,b_,c_,d_,f_|]=-2.7100406525 E[|a,b,c,e,c_,f_|]=-2.6904888540 E[|a,b,c,c_,e_,f_|]=-2.5444386192 E[|a,b,d,e,d_,f_|]=-2.0559373442 E[|a,b,d,d_,e_,f_|]=-1.9098871094 E[|a,c,e,b_,c_,f_|]=-2.5504486626 E[|a,c,b_,c_,e_,f_|]=-2.6911866306 E[|a,d,e,b_,d_,f_|]=-1.9158971528 E[|a,d,b_,d_,e_,f_|]=-2.0566351208 E[|a,c,d,e,e_,f_|]=-2.0369138674 E[|a,c,e,d_,e_,f_|]=-1.8956804894 E[|a,d,e,c_,e_,f_|]=-1.8956483540 E[|a,e,c_,d_,e_,f_|]=-2.0369836204 E[|a,b,c,d,a_,e_|]=-2.6886816546 E[|a,b,c,a_,d_,e_|]=-2.5450703854 E[|a,b,d,a_,c_,e_|]=-2.5510554689 E[|a,b,a_,c_,d_,e_|]=-2.6900128442 E[|a,b,c,f,c_,e_|]=-2.6879695999 E[|a,b,d,f,d_,e_|]=-2.0534180901 E[|a,c,e,f,b_,c_|]=-2.6892667704 E[|a,d,e,f,b_,d_|]=-2.0547152606 E[|b,c,d,f,e_,f_|]=-2.0527905658 E[|b,c,f,d_,e_,f_|]=-1.9091792966 E[|b,d,f,c_,e_,f_|]=-1.9151643800 E[|b,f,c_,d_,e_,f_|]=-2.0541217553 E[|a,b,c,e,a_,d_|]=-2.6911198942 E[|a,b,d,e,a_,c_|]=-2.6917941629 E[|a,b,c,f,b_,d_|]=-2.7098613306 E[|a,b,d,f,b_,c_|]=-2.7099306655 E[|a,c,e,f,d_,e_|]=-2.0368042985 E[|a,d,e,f,c_,e_|]=-2.0368736333 E[|b,c,e,f,d_,f_|]=-2.0552288054 E[|b,d,e,f,c_,f_|]=-2.0559030740 E[|a,b,c,d,e,f|]=-2.6892219709
   [C_MICRO] iter=20 C[|a,b,c,a_,b_,c_|]=0.1696022260 C[|a,b,d,a_,b_,d_|]=0.0101783940 C[|a,c,e,a_,c_,e_|]=0.0085104431 C[|a,d,e,a_,d_,e_|]=0.0005107400 C[|b,c,f,b_,c_,f_|]=0.0100594331 C[|b,d,f,b_,d_,f_|]=0.0006037001 C[|c,e,f,c_,e_,f_|]=0.0005047707 C[|d,e,f,d_,e_,f_|]=0.0000302930 C[|a,b,c,a_,b_,d_|]=0.3060514095 C[|a,b,c,d,a_,b_|]=-0.1260916010 C[|a,b,c,a_,c_,e_|]=0.3107818840 C[|a,b,c,e,a_,c_|]=-0.1322958321 C[|a,b,d,a_,d_,e_|]=0.0182561625 C[|a,b,d,e,a_,d_|]=-0.0077420669 C[|a,c,d,e,a_,e_|]=-0.0061452761 C[|a,c,e,a_,d_,e_|]=0.0149935965 C[|a,b,c,b_,c_,f_|]=0.3063545037 C[|a,b,c,f,b_,c_|]=-0.1265121764 C[|a,b,d,b_,d_,f_|]=0.0183725351 C[|a,b,d,f,b_,d_|]=-0.0075860077 C[|a,c,e,c_,e_,f_|]=0.0150057331 C[|a,c,e,f,c_,e_|]=-0.0061648440 C[|a,d,e,d_,e_,f_|]=0.0008999139 C[|a,d,e,f,d_,e_|]=-0.0003696577 C[|b,c,d,f,b_,f_|]=-0.0074723477 C[|b,c,f,b_,d_,f_|]=0.0181397220 C[|b,c,e,f,c_,f_|]=-0.0076482992 C[|b,c,f,c_,e_,f_|]=0.0180362288 C[|b,d,e,f,d_,f_|]=-0.0004475085 C[|b,d,f,d_,e_,f_|]=0.0010594313 C[|c,d,e,f,e_,f_|]=-0.0003641741 C[|c,e,f,d_,e_,f_|]=0.0008886709 C[|a,b,c,d,b_,f_|]=0.0285458329 C[|a,b,c,b_,d_,f_|]=-0.0568248764 C[|a,b,d,b_,c_,f_|]=-0.0568248764 C[|a,b,b_,c_,d_,f_|]=0.0285458329 C[|a,b,c,e,c_,f_|]=0.0240584849 C[|a,b,c,c_,e_,f_|]=-0.0516700076 C[|a,b,d,e,d_,f_|]=0.0014429724 C[|a,b,d,d_,e_,f_|]=-0.0030694871 C[|a,c,e,b_,c_,f_|]=-0.0516700076 C[|a,c,b_,c_,e_,f_|]=0.0240584849 C[|a,d,e,b_,d_,f_|]=-0.0030694871 C[|a,d,b_,d_,e_,f_|]=0.0014429724 C[|a,c,d,e,e_,f_|]=0.0014032878 C[|a,c,e,d_,e_,f_|]=-0.0027937207 C[|a,d,e,c_,e_,f_|]=-0.0027937207 C[|a,e,c_,d_,e_,f_|]=0.0014032878 C[|a,b,c,d,a_,e_|]=0.0278980550 C[|a,b,c,a_,d_,e_|]=-0.0519761559 C[|a,b,d,a_,c_,e_|]=-0.0519761559 C[|a,b,a_,c_,d_,e_|]=0.0278980550 C[|a,b,c,f,c_,e_|]=0.0276115227 C[|a,b,d,f,d_,e_|]=0.0016265147 C[|a,c,e,f,b_,c_|]=0.0276115227 C[|a,d,e,f,b_,d_|]=0.0016265147 C[|b,c,d,f,e_,f_|]=0.0016236733 C[|b,c,f,d_,e_,f_|]=-0.0030509370 C[|b,d,f,c_,e_,f_|]=-0.0030509370 C[|b,f,c_,d_,e_,f_|]=0.0016236733 C[|a,b,c,e,a_,d_|]=0.0240781009 C[|a,b,d,e,a_,c_|]=0.0240781009 C[|a,b,c,f,b_,d_|]=0.0282790435 C[|a,b,d,f,b_,c_|]=0.0282790435 C[|a,c,e,f,d_,e_|]=0.0013904329 C[|a,d,e,f,c_,e_|]=0.0013904329 C[|b,c,e,f,d_,f_|]=0.0014272638 C[|b,d,e,f,c_,f_|]=0.0014272638 C[|a,b,c,d,e,f|]=0.2000000000
@@ -8314,7 +8314,7 @@ gradient() will perform analytic gradient computation.
   [F_REKS] iter=20 GVB(0,5)[0,5]=-0.272716 GVB(1,4)[1,4]=-0.293514 GVB(2,3)[2,3]=-0.271764 maxoff=0.000000 max_ca=0.000000 max_av=0.000000
   [PR] iter=20 PR_min=2.018001
   [ORB-DIIS] iter=20 form_C: applied expm(K), max|kappa_cum|=0.0416
-[TIME] iter=20  total=1.118ms  form_G=0.569ms  build_sa_focks=0.093ms  build_sa_focks_MO=0.036ms  compute_sa_energies=0.256ms  compute_weighting_factors=0.017ms  form_F=0.201ms  build_generalized_fock=0.022ms  form_C=0.021ms  form_D=0.020ms  build_base_densities=0.007ms  gvb_fon_step=0.117ms  jk_compute_sa=0.033ms  xc_compute_sa_uv=0.006ms
+[TIME] iter=20  total=1.054ms  form_G=0.552ms  build_sa_focks=0.084ms  build_sa_focks_MO=0.031ms  compute_sa_energies=0.266ms  compute_weighting_factors=0.015ms  form_F=0.196ms  build_generalized_fock=0.019ms  form_C=0.016ms  form_D=0.017ms  build_base_densities=0.006ms  gvb_fon_step=0.106ms  jk_compute_sa=0.029ms  xc_compute_sa_uv=0.006ms
    @REKS iter  20:    -2.81215149082853    4.44089e-16   3.97946e-14 ORB-GVB-DIIS
 
   Energy and wave function converged.
@@ -8349,11 +8349,11 @@ gradient() will perform analytic gradient computation.
     One-Electron Energy =                  -9.0947368606237422
     Two-Electron Energy =                   3.1943483265475097
     Total Energy =                         -2.8121514908285361
-[TIME] SCF SUMMARY  iters=20  total=0.039s  form_G=0.016s  build_sa_focks=0.002s  build_sa_focks_MO=0.001s  compute_sa_energies=0.008s  compute_weighting_factors=0.000s  form_F=0.006s  build_generalized_fock=0.000s  form_C=0.002s  form_D=0.000s  build_base_densities=0.000s  gvb_fon_step=0.004s  jk_compute_sa=0.001s  xc_compute_sa_uv=0.000s
-[TIME] SCF SUMMARY f_jk/f_xc  total=0.039s  jk=0.001s (1.6%)  xc=0.000s (0.3%)  other=0.039s (98.1%)
+[TIME] SCF SUMMARY  iters=20  total=0.034s  form_G=0.013s  build_sa_focks=0.002s  build_sa_focks_MO=0.001s  compute_sa_energies=0.006s  compute_weighting_factors=0.000s  form_F=0.005s  build_generalized_fock=0.000s  form_C=0.001s  form_D=0.000s  build_base_densities=0.000s  gvb_fon_step=0.003s  jk_compute_sa=0.001s  xc_compute_sa_uv=0.000s
+[TIME] SCF SUMMARY f_jk/f_xc  total=0.034s  jk=0.001s (1.9%)  xc=0.000s (0.4%)  other=0.033s (97.7%)
 [TIME] SCF SUMMARY   jk:  jk_compute_sa=0.001s
 [TIME] SCF SUMMARY   xc:  xc_compute_sa_uv=0.000s
-[MEM] SCF SUMMARY  rss=0.128GiB  peak=0.216GiB  base=0.099GiB
+[MEM] SCF SUMMARY  rss=0.121GiB  peak=0.221GiB  base=0.101GiB
 
   ==> REKS Memory Footprint (converged SCF) <==
 
@@ -8404,7 +8404,7 @@ gradient() will perform analytic gradient computation.
     jk_->wK()                    0                 0 x 0         0.000
     ---------------------------------------------------------------------
     TOTAL                                                        0.000
-    [MEM] rss=0.128GiB  peak=0.216GiB
+    [MEM] rss=0.121GiB  peak=0.221GiB
 
 
    => SA-REKS energy decomposition <=
@@ -10837,7 +10837,7 @@ gradient() will perform analytic gradient computation.
            5  (c,f)       -                   2.000000/0.000000   -
       -----------------------------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF; - = not in that set.
       A geminal read by several families has one row per family, k-th row = k-th family by root in each set (families by name at REKS_REPORT_LEVEL 3).
@@ -11083,55 +11083,55 @@ gradient() will perform analytic gradient computation.
     apply calls (count x vectors per call): 2 x 7 1 x 8
     CSR passes: 3 (8 vectors per pass); intra-block pair fraction f = 0.1156 of 12254 pairs
   H_eff Spectral, SI cassette 0: 2 dressed states, window k' = 2, edge E_k' - E_k'-1 = 1.350e-02 Eh, max_m |Delta_mk'| = 1.659e-04 Eh, min |E_m - lambda_q| over coupled q = 0.420225 Eh
-[TIME] POST-SCF (compute_si done)  total=25.513ms  compute_si=25.328ms  fon_relax=18.205ms  compute_SI_energies=5.993ms  si_selector_packs=0.234ms  si_build_hamiltonian_overlap=3.880ms  si_diagonalize=1.844ms  jk_compute_active_eri=0.096ms  xc_compute_si=0.444ms
-[TIME] compute_si f_jk/f_xc  total=0.026s  jk=0.000s (0.4%)  xc=0.000s (1.7%)  other=0.025s (97.9%)
+[TIME] POST-SCF (compute_si done)  total=19.378ms  compute_si=19.198ms  fon_relax=12.717ms  compute_SI_energies=5.527ms  si_selector_packs=0.294ms  si_build_hamiltonian_overlap=3.743ms  si_diagonalize=1.461ms  jk_compute_active_eri=0.087ms  xc_compute_si=0.314ms
+[TIME] compute_si f_jk/f_xc  total=0.019s  jk=0.000s (0.4%)  xc=0.000s (1.6%)  other=0.019s (97.9%)
 [TIME] compute_si   jk:  jk_compute_active_eri=0.000s
 [TIME] compute_si   xc:  xc_compute_si=0.000s
-[MEM] POST-SCF (compute_si done)  rss=0.129GiB  peak=0.216GiB  use=0.047GiB
+[MEM] POST-SCF (compute_si done)  rss=0.122GiB  peak=0.221GiB  use=0.048GiB
 [MEM] catalog overlay new=0.000GiB again=0.003GiB resident=0.002GiB maps=1 read=0.00s
-[MEM]   compute_si                     in=   0.128GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.046->   0.047GiB  calls=1
-[MEM]   fon_relax                      in=   0.128GiB  out=   0.128GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.046->   0.046GiB  calls=1
-[MEM]   compute_SI_energies            in=   0.128GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.047->   0.047GiB  calls=1
-[MEM]   si_selector_packs              in=   0.128GiB  out=   0.128GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.047->   0.047GiB  calls=1
-[MEM]   si_build_hamiltonian_overlap   in=   0.128GiB  out=   0.128GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.047->   0.048GiB  calls=1
-[MEM]   si_diagonalize                 in=   0.128GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.047->   0.047GiB  calls=1
-[MEM]   jk_compute_active_eri          in=   0.128GiB  out=   0.128GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.046->   0.046GiB  calls=1
-[MEM]   xc_compute_si                  in=   0.128GiB  out=   0.128GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.046->   0.046GiB  calls=1
-[TIME] POST-SCF (state_properties done)  total=27.236ms  compute_si=25.328ms  fon_relax=18.205ms  compute_SI_energies=5.993ms  si_selector_packs=0.234ms  si_build_hamiltonian_overlap=3.880ms  si_diagonalize=1.844ms  property_cache=0.485ms  state_properties=0.005ms  build_diabatic_rdm=1.061ms  jk_compute_active_eri=0.096ms  xc_compute_si=0.444ms
-[TIME] state_properties f_jk/f_xc  total=0.027s  jk=0.000s (0.4%)  xc=0.000s (1.6%)  other=0.027s (98.0%)
+[MEM]   compute_si                     in=   0.121GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.052->   0.048GiB  calls=1
+[MEM]   fon_relax                      in=   0.121GiB  out=   0.121GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.052->   0.052GiB  calls=1
+[MEM]   compute_SI_energies            in=   0.121GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.052->   0.048GiB  calls=1
+[MEM]   si_selector_packs              in=   0.121GiB  out=   0.121GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.052->   0.048GiB  calls=1
+[MEM]   si_build_hamiltonian_overlap   in=   0.121GiB  out=   0.121GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.048->   0.048GiB  calls=1
+[MEM]   si_diagonalize                 in=   0.121GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.048->   0.048GiB  calls=1
+[MEM]   jk_compute_active_eri          in=   0.121GiB  out=   0.121GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.052->   0.052GiB  calls=1
+[MEM]   xc_compute_si                  in=   0.121GiB  out=   0.121GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.052->   0.052GiB  calls=1
+[TIME] POST-SCF (state_properties done)  total=20.986ms  compute_si=19.198ms  fon_relax=12.717ms  compute_SI_energies=5.527ms  si_selector_packs=0.294ms  si_build_hamiltonian_overlap=3.743ms  si_diagonalize=1.461ms  property_cache=0.383ms  state_properties=0.007ms  build_diabatic_rdm=1.056ms  jk_compute_active_eri=0.087ms  xc_compute_si=0.314ms
+[TIME] state_properties f_jk/f_xc  total=0.021s  jk=0.000s (0.4%)  xc=0.000s (1.5%)  other=0.021s (98.1%)
 [TIME] state_properties   jk:  jk_compute_active_eri=0.000s
 [TIME] state_properties   xc:  xc_compute_si=0.000s
-[MEM] POST-SCF (state_properties done)  rss=0.129GiB  peak=0.216GiB  use=0.048GiB
+[MEM] POST-SCF (state_properties done)  rss=0.122GiB  peak=0.221GiB  use=0.048GiB
 [MEM] catalog overlay new=0.000GiB again=0.003GiB resident=0.002GiB maps=1 read=0.00s
-[MEM]   compute_si                     in=   0.128GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.046->   0.047GiB  calls=1
-[MEM]   fon_relax                      in=   0.128GiB  out=   0.128GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.046->   0.046GiB  calls=1
-[MEM]   compute_SI_energies            in=   0.128GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.047->   0.047GiB  calls=1
-[MEM]   si_selector_packs              in=   0.128GiB  out=   0.128GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.047->   0.047GiB  calls=1
-[MEM]   si_build_hamiltonian_overlap   in=   0.128GiB  out=   0.128GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.047->   0.048GiB  calls=1
-[MEM]   si_diagonalize                 in=   0.128GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.047->   0.047GiB  calls=1
-[MEM]   property_cache                 in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.047->   0.048GiB  calls=1
-[MEM]   state_properties               in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.048->   0.048GiB  calls=1
-[MEM]   build_diabatic_rdm             in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.048->   0.049GiB  calls=1
-[MEM]   jk_compute_active_eri          in=   0.128GiB  out=   0.128GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.046->   0.046GiB  calls=1
-[MEM]   xc_compute_si                  in=   0.128GiB  out=   0.128GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.046->   0.046GiB  calls=1
-[TIME] POST-SCF (state_natural done)  total=27.334ms  compute_si=25.328ms  fon_relax=18.205ms  compute_SI_energies=5.993ms  si_selector_packs=0.234ms  si_build_hamiltonian_overlap=3.880ms  si_diagonalize=1.844ms  property_cache=0.485ms  state_properties=0.005ms  state_natural=0.014ms  build_diabatic_rdm=1.061ms  jk_compute_active_eri=0.096ms  xc_compute_si=0.444ms
-[TIME] state_natural f_jk/f_xc  total=0.027s  jk=0.000s (0.4%)  xc=0.000s (1.6%)  other=0.027s (98.0%)
+[MEM]   compute_si                     in=   0.121GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.052->   0.048GiB  calls=1
+[MEM]   fon_relax                      in=   0.121GiB  out=   0.121GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.052->   0.052GiB  calls=1
+[MEM]   compute_SI_energies            in=   0.121GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.052->   0.048GiB  calls=1
+[MEM]   si_selector_packs              in=   0.121GiB  out=   0.121GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.052->   0.048GiB  calls=1
+[MEM]   si_build_hamiltonian_overlap   in=   0.121GiB  out=   0.121GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.048->   0.048GiB  calls=1
+[MEM]   si_diagonalize                 in=   0.121GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.048->   0.048GiB  calls=1
+[MEM]   property_cache                 in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.048->   0.048GiB  calls=1
+[MEM]   state_properties               in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.048->   0.048GiB  calls=1
+[MEM]   build_diabatic_rdm             in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.048->   0.049GiB  calls=1
+[MEM]   jk_compute_active_eri          in=   0.121GiB  out=   0.121GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.052->   0.052GiB  calls=1
+[MEM]   xc_compute_si                  in=   0.121GiB  out=   0.121GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.052->   0.052GiB  calls=1
+[TIME] POST-SCF (state_natural done)  total=21.069ms  compute_si=19.198ms  fon_relax=12.717ms  compute_SI_energies=5.527ms  si_selector_packs=0.294ms  si_build_hamiltonian_overlap=3.743ms  si_diagonalize=1.461ms  property_cache=0.383ms  state_properties=0.007ms  state_natural=0.014ms  build_diabatic_rdm=1.056ms  jk_compute_active_eri=0.087ms  xc_compute_si=0.314ms
+[TIME] state_natural f_jk/f_xc  total=0.021s  jk=0.000s (0.4%)  xc=0.000s (1.5%)  other=0.021s (98.1%)
 [TIME] state_natural   jk:  jk_compute_active_eri=0.000s
 [TIME] state_natural   xc:  xc_compute_si=0.000s
-[MEM] POST-SCF (state_natural done)  rss=0.129GiB  peak=0.216GiB  use=0.048GiB
+[MEM] POST-SCF (state_natural done)  rss=0.122GiB  peak=0.221GiB  use=0.048GiB
 [MEM] catalog overlay new=0.000GiB again=0.003GiB resident=0.002GiB maps=1 read=0.00s
-[MEM]   compute_si                     in=   0.128GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.046->   0.047GiB  calls=1
-[MEM]   fon_relax                      in=   0.128GiB  out=   0.128GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.046->   0.046GiB  calls=1
-[MEM]   compute_SI_energies            in=   0.128GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.047->   0.047GiB  calls=1
-[MEM]   si_selector_packs              in=   0.128GiB  out=   0.128GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.047->   0.047GiB  calls=1
-[MEM]   si_build_hamiltonian_overlap   in=   0.128GiB  out=   0.128GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.047->   0.048GiB  calls=1
-[MEM]   si_diagonalize                 in=   0.128GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.047->   0.047GiB  calls=1
-[MEM]   property_cache                 in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.047->   0.048GiB  calls=1
-[MEM]   state_properties               in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.048->   0.048GiB  calls=1
-[MEM]   state_natural                  in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.048->   0.048GiB  calls=1
-[MEM]   build_diabatic_rdm             in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.048->   0.049GiB  calls=1
-[MEM]   jk_compute_active_eri          in=   0.128GiB  out=   0.128GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.046->   0.046GiB  calls=1
-[MEM]   xc_compute_si                  in=   0.128GiB  out=   0.128GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.046->   0.046GiB  calls=1
+[MEM]   compute_si                     in=   0.121GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.052->   0.048GiB  calls=1
+[MEM]   fon_relax                      in=   0.121GiB  out=   0.121GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.052->   0.052GiB  calls=1
+[MEM]   compute_SI_energies            in=   0.121GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.052->   0.048GiB  calls=1
+[MEM]   si_selector_packs              in=   0.121GiB  out=   0.121GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.052->   0.048GiB  calls=1
+[MEM]   si_build_hamiltonian_overlap   in=   0.121GiB  out=   0.121GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.048->   0.048GiB  calls=1
+[MEM]   si_diagonalize                 in=   0.121GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.048->   0.048GiB  calls=1
+[MEM]   property_cache                 in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.048->   0.048GiB  calls=1
+[MEM]   state_properties               in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.048->   0.048GiB  calls=1
+[MEM]   state_natural                  in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.048->   0.048GiB  calls=1
+[MEM]   build_diabatic_rdm             in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.048->   0.049GiB  calls=1
+[MEM]   jk_compute_active_eri          in=   0.121GiB  out=   0.121GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.052->   0.052GiB  calls=1
+[MEM]   xc_compute_si                  in=   0.121GiB  out=   0.121GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.052->   0.052GiB  calls=1
 
   ==> State interaction: cassette 0, 161SI-5SA-REKS(6,6) <==
 
@@ -14898,9 +14898,9 @@ gradient() will perform analytic gradient computation.
          6     1.392e-06     2.229e-06        3       0.00
          7     2.036e-07     4.187e-07        3       0.00
          8     4.077e-08     9.262e-08        3       0.00
-         9     5.413e-09     1.313e-08        3       0.01
-        10     4.662e-10     1.111e-09        2       0.01
-        11     2.866e-11     4.786e-11        0       0.01
+         9     5.413e-09     1.313e-08        3       0.00
+        10     4.662e-10     1.111e-09        2       0.00
+        11     2.866e-11     4.786e-11        0       0.00
       ----------------------------------------------------
       Z-vectors converged in 11 iterations.
 
@@ -14982,54 +14982,54 @@ gradient() will perform analytic gradient computation.
       H5            0.003460
       H6           -0.003374
       ----------------------
-[TIME] POST-SCF (response done)  total=69.102ms  compute_si=25.328ms  fon_relax=18.205ms  compute_SI_energies=5.993ms  si_selector_packs=0.234ms  si_build_hamiltonian_overlap=3.880ms  si_diagonalize=1.844ms  property_cache=0.485ms  state_properties=0.005ms  state_natural=0.014ms  build_diabatic_rdm=1.061ms  jk_compute_active_eri=0.096ms  xc_compute_si=0.444ms  grad_response_data=23.321ms  grad_fon_system=15.543ms  grad_fon_jacobian=0.756ms  grad_dress_response=1.353ms  grad_assemble_Y=7.714ms  grad_assemble_X_deck=4.475ms  grad_fock_book=0.104ms  grad_engine=0.124ms  grad_pair_sources=0.939ms  grad_solve_targets=7.431ms  grad_rhs_jk=0.442ms  grad_cg_jk=6.011ms  grad_cg_algebra=0.241ms  grad_assemble_X=0.125ms  grad_nac=0.044ms
-[TIME] response f_jk/f_xc  total=0.069s  jk=0.007s (9.5%)  xc=0.000s (0.6%)  other=0.062s (89.9%)
-[TIME] response   jk:  jk_compute_active_eri=0.000s grad_rhs_jk=0.000s grad_cg_jk=0.006s
+[TIME] POST-SCF (response done)  total=53.060ms  compute_si=19.198ms  fon_relax=12.717ms  compute_SI_energies=5.527ms  si_selector_packs=0.294ms  si_build_hamiltonian_overlap=3.743ms  si_diagonalize=1.461ms  property_cache=0.383ms  state_properties=0.007ms  state_natural=0.014ms  build_diabatic_rdm=1.056ms  jk_compute_active_eri=0.087ms  xc_compute_si=0.314ms  grad_response_data=19.075ms  grad_fon_system=13.127ms  grad_fon_jacobian=0.546ms  grad_dress_response=1.078ms  grad_assemble_Y=6.627ms  grad_assemble_X_deck=3.719ms  grad_fock_book=0.097ms  grad_engine=0.076ms  grad_pair_sources=0.916ms  grad_solve_targets=5.640ms  grad_rhs_jk=0.389ms  grad_cg_jk=4.487ms  grad_cg_algebra=0.171ms  grad_assemble_X=0.098ms  grad_nac=0.047ms
+[TIME] response f_jk/f_xc  total=0.053s  jk=0.005s (9.4%)  xc=0.000s (0.6%)  other=0.048s (90.1%)
+[TIME] response   jk:  jk_compute_active_eri=0.000s grad_rhs_jk=0.000s grad_cg_jk=0.004s
 [TIME] response   xc:  xc_compute_si=0.000s
-[MEM] POST-SCF (response done)  rss=0.129GiB  peak=0.216GiB  use=0.049GiB
+[MEM] POST-SCF (response done)  rss=0.122GiB  peak=0.221GiB  use=0.049GiB
 [MEM] catalog overlay new=0.000GiB again=0.009GiB resident=0.002GiB maps=1 read=0.00s
-[MEM]   compute_si                     in=   0.128GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.046->   0.047GiB  calls=1
-[MEM]   fon_relax                      in=   0.128GiB  out=   0.128GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.046->   0.046GiB  calls=1
-[MEM]   compute_SI_energies            in=   0.128GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.047->   0.047GiB  calls=1
-[MEM]   si_selector_packs              in=   0.128GiB  out=   0.128GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.047->   0.047GiB  calls=1
-[MEM]   si_build_hamiltonian_overlap   in=   0.128GiB  out=   0.128GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.047->   0.048GiB  calls=1
-[MEM]   si_diagonalize                 in=   0.128GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.047->   0.047GiB  calls=1
-[MEM]   property_cache                 in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.047->   0.048GiB  calls=1
-[MEM]   state_properties               in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.048->   0.048GiB  calls=1
-[MEM]   state_natural                  in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.048->   0.048GiB  calls=1
-[MEM]   build_diabatic_rdm             in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.048->   0.049GiB  calls=1
-[MEM]   jk_compute_active_eri          in=   0.128GiB  out=   0.128GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.046->   0.046GiB  calls=1
-[MEM]   xc_compute_si                  in=   0.128GiB  out=   0.128GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.046->   0.046GiB  calls=1
-[MEM]   grad_response_data             in=   0.129GiB  out=   0.129GiB  d= +0.001GiB  peak=   0.216GiB   use=   0.049->   0.049GiB  calls=1
-[MEM]   grad_fon_system                in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.049->   0.049GiB  calls=1
-[MEM]   grad_fon_jacobian              in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.049->   0.049GiB  calls=1
-[MEM]   grad_dress_response            in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.049->   0.049GiB  calls=1
-[MEM]   grad_assemble_Y                in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.049->   0.049GiB  calls=1
-[MEM]   grad_assemble_X_deck           in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.048->   0.049GiB  calls=1
-[MEM]   grad_fock_book                 in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.049->   0.049GiB  calls=2
-[MEM]   grad_engine                    in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.049->   0.049GiB  calls=1
-[MEM]   grad_pair_sources              in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.049->   0.049GiB  calls=1
-[MEM]   grad_solve_targets             in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.049->   0.049GiB  calls=1
-[MEM]   grad_rhs_jk                    in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.049->   0.049GiB  calls=1
-[MEM]   grad_cg_jk                     in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.049->   0.049GiB  calls=12
-[MEM]   grad_cg_algebra                in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.049->   0.049GiB  calls=24
-[MEM]   grad_assemble_X                in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.049->   0.049GiB  calls=1
-[MEM]   grad_nac                       in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.049->   0.049GiB  calls=1
+[MEM]   compute_si                     in=   0.121GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.052->   0.048GiB  calls=1
+[MEM]   fon_relax                      in=   0.121GiB  out=   0.121GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.052->   0.052GiB  calls=1
+[MEM]   compute_SI_energies            in=   0.121GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.052->   0.048GiB  calls=1
+[MEM]   si_selector_packs              in=   0.121GiB  out=   0.121GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.052->   0.048GiB  calls=1
+[MEM]   si_build_hamiltonian_overlap   in=   0.121GiB  out=   0.121GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.048->   0.048GiB  calls=1
+[MEM]   si_diagonalize                 in=   0.121GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.048->   0.048GiB  calls=1
+[MEM]   property_cache                 in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.048->   0.048GiB  calls=1
+[MEM]   state_properties               in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.048->   0.048GiB  calls=1
+[MEM]   state_natural                  in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.048->   0.048GiB  calls=1
+[MEM]   build_diabatic_rdm             in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.048->   0.049GiB  calls=1
+[MEM]   jk_compute_active_eri          in=   0.121GiB  out=   0.121GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.052->   0.052GiB  calls=1
+[MEM]   xc_compute_si                  in=   0.121GiB  out=   0.121GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.052->   0.052GiB  calls=1
+[MEM]   grad_response_data             in=   0.122GiB  out=   0.122GiB  d= +0.001GiB  peak=   0.221GiB   use=   0.049->   0.049GiB  calls=1
+[MEM]   grad_fon_system                in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.049->   0.049GiB  calls=1
+[MEM]   grad_fon_jacobian              in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.049->   0.049GiB  calls=1
+[MEM]   grad_dress_response            in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.050->   0.049GiB  calls=1
+[MEM]   grad_assemble_Y                in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.049->   0.049GiB  calls=1
+[MEM]   grad_assemble_X_deck           in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.049->   0.049GiB  calls=1
+[MEM]   grad_fock_book                 in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.050->   0.049GiB  calls=2
+[MEM]   grad_engine                    in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.049->   0.049GiB  calls=1
+[MEM]   grad_pair_sources              in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.049->   0.050GiB  calls=1
+[MEM]   grad_solve_targets             in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.049->   0.049GiB  calls=1
+[MEM]   grad_rhs_jk                    in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.050->   0.050GiB  calls=1
+[MEM]   grad_cg_jk                     in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.049->   0.049GiB  calls=12
+[MEM]   grad_cg_algebra                in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.049->   0.049GiB  calls=24
+[MEM]   grad_assemble_X                in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.049->   0.050GiB  calls=1
+[MEM]   grad_nac                       in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.050->   0.050GiB  calls=1
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:54 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:08 2026
 Module time:
 	user time   =       0.09 seconds =       0.00 minutes
-	system time =       0.04 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	system time =       0.02 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       2.58 seconds =       0.04 minutes
-	system time =       0.14 seconds =       0.00 minutes
+	user time   =       2.65 seconds =       0.04 minutes
+	system time =       0.12 seconds =       0.00 minutes
 	total time  =          3 seconds =       0.05 minutes
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:54 2026
+*** at Sun Dec 13 00:13:08 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -17022,53 +17022,53 @@ Total time:
 
       Primary references of the REKS/SSR methods used in this run and, under Analysis, of the analysis
       methods whose tables were printed (ACS style).
-[TIME] POST-SCF (gradient done)  total=134.526ms  compute_si=25.328ms  fon_relax=18.205ms  compute_SI_energies=5.993ms  si_selector_packs=0.234ms  si_build_hamiltonian_overlap=3.880ms  si_diagonalize=1.844ms  property_cache=0.485ms  state_properties=0.005ms  state_natural=0.014ms  build_diabatic_rdm=1.061ms  jk_compute_active_eri=0.096ms  xc_compute_si=0.444ms  grad_response_data=23.321ms  grad_fon_system=15.543ms  grad_fon_jacobian=0.756ms  grad_dress_response=1.353ms  grad_assemble_Y=7.714ms  grad_assemble_X_deck=4.475ms  grad_fock_book=0.104ms  grad_engine=0.124ms  grad_pair_sources=0.939ms  grad_solve_targets=7.431ms  grad_rhs_jk=0.442ms  grad_cg_jk=6.011ms  grad_cg_algebra=0.241ms  grad_assemble_X=0.125ms  grad_nac=0.044ms  grad_jk_slots=0.189ms  grad_jk_gradient=56.141ms  grad_overlap=0.054ms  grad_one_electron=0.102ms  grad_assemble=1.060ms
-[TIME] gradient f_jk/f_xc  total=0.135s  jk=0.063s (46.6%)  xc=0.000s (0.3%)  other=0.071s (53.1%)
-[TIME] gradient   jk:  jk_compute_active_eri=0.000s grad_rhs_jk=0.000s grad_cg_jk=0.006s grad_jk_gradient=0.056s
+[TIME] POST-SCF (gradient done)  total=107.519ms  compute_si=19.198ms  fon_relax=12.717ms  compute_SI_energies=5.527ms  si_selector_packs=0.294ms  si_build_hamiltonian_overlap=3.743ms  si_diagonalize=1.461ms  property_cache=0.383ms  state_properties=0.007ms  state_natural=0.014ms  build_diabatic_rdm=1.056ms  jk_compute_active_eri=0.087ms  xc_compute_si=0.314ms  grad_response_data=19.075ms  grad_fon_system=13.127ms  grad_fon_jacobian=0.546ms  grad_dress_response=1.078ms  grad_assemble_Y=6.627ms  grad_assemble_X_deck=3.719ms  grad_fock_book=0.097ms  grad_engine=0.076ms  grad_pair_sources=0.916ms  grad_solve_targets=5.640ms  grad_rhs_jk=0.389ms  grad_cg_jk=4.487ms  grad_cg_algebra=0.171ms  grad_assemble_X=0.098ms  grad_nac=0.047ms  grad_jk_slots=0.146ms  grad_jk_gradient=48.196ms  grad_overlap=0.055ms  grad_one_electron=0.089ms  grad_assemble=0.681ms
+[TIME] gradient f_jk/f_xc  total=0.108s  jk=0.053s (49.4%)  xc=0.000s (0.3%)  other=0.054s (50.3%)
+[TIME] gradient   jk:  jk_compute_active_eri=0.000s grad_rhs_jk=0.000s grad_cg_jk=0.004s grad_jk_gradient=0.048s
 [TIME] gradient   xc:  xc_compute_si=0.000s
-[MEM] POST-SCF (gradient done)  rss=0.134GiB  peak=0.216GiB  use=0.057GiB
+[MEM] POST-SCF (gradient done)  rss=0.126GiB  peak=0.221GiB  use=0.057GiB
 [MEM] catalog overlay new=0.000GiB again=0.009GiB resident=0.002GiB maps=1 read=0.00s
-[MEM]   compute_si                     in=   0.128GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.046->   0.047GiB  calls=1
-[MEM]   fon_relax                      in=   0.128GiB  out=   0.128GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.046->   0.046GiB  calls=1
-[MEM]   compute_SI_energies            in=   0.128GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.047->   0.047GiB  calls=1
-[MEM]   si_selector_packs              in=   0.128GiB  out=   0.128GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.047->   0.047GiB  calls=1
-[MEM]   si_build_hamiltonian_overlap   in=   0.128GiB  out=   0.128GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.047->   0.048GiB  calls=1
-[MEM]   si_diagonalize                 in=   0.128GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.047->   0.047GiB  calls=1
-[MEM]   property_cache                 in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.047->   0.048GiB  calls=1
-[MEM]   state_properties               in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.048->   0.048GiB  calls=1
-[MEM]   state_natural                  in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.048->   0.048GiB  calls=1
-[MEM]   build_diabatic_rdm             in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.048->   0.049GiB  calls=1
-[MEM]   jk_compute_active_eri          in=   0.128GiB  out=   0.128GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.046->   0.046GiB  calls=1
-[MEM]   xc_compute_si                  in=   0.128GiB  out=   0.128GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.046->   0.046GiB  calls=1
-[MEM]   grad_response_data             in=   0.129GiB  out=   0.129GiB  d= +0.001GiB  peak=   0.216GiB   use=   0.049->   0.049GiB  calls=1
-[MEM]   grad_fon_system                in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.049->   0.049GiB  calls=1
-[MEM]   grad_fon_jacobian              in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.049->   0.049GiB  calls=1
-[MEM]   grad_dress_response            in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.049->   0.049GiB  calls=1
-[MEM]   grad_assemble_Y                in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.049->   0.049GiB  calls=1
-[MEM]   grad_assemble_X_deck           in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.048->   0.049GiB  calls=1
-[MEM]   grad_fock_book                 in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.049->   0.049GiB  calls=2
-[MEM]   grad_engine                    in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.049->   0.049GiB  calls=1
-[MEM]   grad_pair_sources              in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.049->   0.049GiB  calls=1
-[MEM]   grad_solve_targets             in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.049->   0.049GiB  calls=1
-[MEM]   grad_rhs_jk                    in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.049->   0.049GiB  calls=1
-[MEM]   grad_cg_jk                     in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.049->   0.049GiB  calls=12
-[MEM]   grad_cg_algebra                in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.049->   0.049GiB  calls=24
-[MEM]   grad_assemble_X                in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.049->   0.049GiB  calls=1
-[MEM]   grad_nac                       in=   0.129GiB  out=   0.129GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.049->   0.049GiB  calls=1
-[MEM]   grad_jk_slots                  in=   0.129GiB  out=   0.130GiB  d= +0.001GiB  peak=   0.216GiB   use=   0.050->   0.051GiB  calls=1
-[MEM]   grad_jk_gradient               in=   0.130GiB  out=   0.134GiB  d= +0.005GiB  peak=   0.216GiB   use=   0.051->   0.057GiB  calls=1
-[MEM]   grad_overlap                   in=   0.134GiB  out=   0.134GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.057->   0.057GiB  calls=1
-[MEM]   grad_one_electron              in=   0.134GiB  out=   0.134GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.057->   0.057GiB  calls=1
-[MEM]   grad_assemble                  in=   0.134GiB  out=   0.134GiB  d= +0.000GiB  peak=   0.216GiB   use=   0.057->   0.057GiB  calls=1
+[MEM]   compute_si                     in=   0.121GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.052->   0.048GiB  calls=1
+[MEM]   fon_relax                      in=   0.121GiB  out=   0.121GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.052->   0.052GiB  calls=1
+[MEM]   compute_SI_energies            in=   0.121GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.052->   0.048GiB  calls=1
+[MEM]   si_selector_packs              in=   0.121GiB  out=   0.121GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.052->   0.048GiB  calls=1
+[MEM]   si_build_hamiltonian_overlap   in=   0.121GiB  out=   0.121GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.048->   0.048GiB  calls=1
+[MEM]   si_diagonalize                 in=   0.121GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.048->   0.048GiB  calls=1
+[MEM]   property_cache                 in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.048->   0.048GiB  calls=1
+[MEM]   state_properties               in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.048->   0.048GiB  calls=1
+[MEM]   state_natural                  in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.048->   0.048GiB  calls=1
+[MEM]   build_diabatic_rdm             in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.048->   0.049GiB  calls=1
+[MEM]   jk_compute_active_eri          in=   0.121GiB  out=   0.121GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.052->   0.052GiB  calls=1
+[MEM]   xc_compute_si                  in=   0.121GiB  out=   0.121GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.052->   0.052GiB  calls=1
+[MEM]   grad_response_data             in=   0.122GiB  out=   0.122GiB  d= +0.001GiB  peak=   0.221GiB   use=   0.049->   0.049GiB  calls=1
+[MEM]   grad_fon_system                in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.049->   0.049GiB  calls=1
+[MEM]   grad_fon_jacobian              in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.049->   0.049GiB  calls=1
+[MEM]   grad_dress_response            in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.050->   0.049GiB  calls=1
+[MEM]   grad_assemble_Y                in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.049->   0.049GiB  calls=1
+[MEM]   grad_assemble_X_deck           in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.049->   0.049GiB  calls=1
+[MEM]   grad_fock_book                 in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.050->   0.049GiB  calls=2
+[MEM]   grad_engine                    in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.049->   0.049GiB  calls=1
+[MEM]   grad_pair_sources              in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.049->   0.050GiB  calls=1
+[MEM]   grad_solve_targets             in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.049->   0.049GiB  calls=1
+[MEM]   grad_rhs_jk                    in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.050->   0.050GiB  calls=1
+[MEM]   grad_cg_jk                     in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.049->   0.049GiB  calls=12
+[MEM]   grad_cg_algebra                in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.049->   0.049GiB  calls=24
+[MEM]   grad_assemble_X                in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.049->   0.050GiB  calls=1
+[MEM]   grad_nac                       in=   0.122GiB  out=   0.122GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.050->   0.050GiB  calls=1
+[MEM]   grad_jk_slots                  in=   0.122GiB  out=   0.123GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.050->   0.051GiB  calls=1
+[MEM]   grad_jk_gradient               in=   0.123GiB  out=   0.126GiB  d= +0.003GiB  peak=   0.221GiB   use=   0.051->   0.057GiB  calls=1
+[MEM]   grad_overlap                   in=   0.126GiB  out=   0.126GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.057->   0.057GiB  calls=1
+[MEM]   grad_one_electron              in=   0.126GiB  out=   0.126GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.057->   0.057GiB  calls=1
+[MEM]   grad_assemble                  in=   0.126GiB  out=   0.126GiB  d= +0.000GiB  peak=   0.221GiB   use=   0.057->   0.057GiB  calls=1
 
-*** tstop() called on constlike at Sat Dec 12 01:59:54 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:08 2026
 Module time:
 	user time   =       0.05 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       2.63 seconds =       0.04 minutes
-	system time =       0.14 seconds =       0.00 minutes
+	user time   =       2.70 seconds =       0.05 minutes
+	system time =       0.13 seconds =       0.00 minutes
 	total time  =          3 seconds =       0.05 minutes
 
     Spectral Davidson block: 0.2 s
@@ -17085,7 +17085,7 @@ Total time:
     H6 Davidson: SSR CONFIGURATION DRESSING symmetric.....................................PASSED
     Spectral H6 Davidson: complement solve applied and converged..........................PASSED
 
-    Psi4 stopped on: Saturday, 12 December 2026 01:59AM
-    Psi4 wall time for execution: 0:00:02.85
+    Psi4 stopped on: Sunday, 13 December 2026 12:13AM
+    Psi4 wall time for execution: 0:00:02.88
 
 *** Psi4 exiting successfully. Buy a developer a beer!

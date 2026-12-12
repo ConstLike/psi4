@@ -1,9 +1,9 @@
 
     -----------------------------------------------------------------------
           Psi4: An Open-Source Ab Initio Electronic Structure Package
-                               Psi4 1.12a1.dev728 
+                               Psi4 1.12a1.dev730 
 
-                         Git: Rev {kk/reks.v42} 7293e22 
+                         Git: Rev {kk/reks.v42} ba5f806 
 
 
     D. G. A. Smith, L. A. Burns, A. C. Simmonett, R. M. Parrish,
@@ -32,9 +32,9 @@
     -----------------------------------------------------------------------
 
 
-    Psi4 started on: Saturday, 12 December 2026 11:12PM
+    Psi4 started on: Sunday, 13 December 2026 12:12AM
 
-    Process ID: 32175
+    Process ID: 74886
     Host:       constlike
     PSIDATADIR: /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4
     Memory:     500.0 MiB
@@ -267,7 +267,7 @@ compare_values(e_lindep_ref, e_sa, 8, "lin-dep E_SA")  #TEST
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_closed.npy> to </tmp/output.default.32175.180.npy> for internal processing
+ Copying restart file <h4_closed.npy> to </tmp/output.default.74886.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -276,7 +276,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:12 2026
+*** at Sun Dec 13 00:12:40 2026
 
    => Loading Basis Set <=
 
@@ -526,7 +526,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.default.32175.180.npy, no projection.
+  Reading orbitals from file /tmp/output.default.74886.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -672,7 +672,7 @@ Scratch directory: /tmp/
            1  (b,d)       1.999909/0.000091   1.999790/0.000210
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -821,21 +821,21 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:12 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:40 2026
 Module time:
-	user time   =       0.36 seconds =       0.01 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	user time   =       0.35 seconds =       0.01 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.36 seconds =       0.01 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	user time   =       0.35 seconds =       0.01 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
     READ seed E_SA........................................................................PASSED
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_converged.npy> to </tmp/output.default.32175.180.npy> for internal processing
+ Copying restart file <h4_converged.npy> to </tmp/output.default.74886.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -844,7 +844,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:12 2026
+*** at Sun Dec 13 00:12:40 2026
 
    => Loading Basis Set <=
 
@@ -1094,7 +1094,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.default.32175.180.npy, no projection.
+  Reading orbitals from file /tmp/output.default.74886.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -1229,7 +1229,7 @@ Scratch directory: /tmp/
            1  (b,d)       1.999909/0.000091   1.999790/0.000210
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -1378,14 +1378,14 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:12 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:40 2026
 Module time:
-	user time   =       0.10 seconds =       0.00 minutes
+	user time   =       0.09 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.49 seconds =       0.01 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	user time   =       0.47 seconds =       0.01 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
     READ REKS E_SA........................................................................PASSED
     READ REKS iterations..................................................................PASSED
@@ -1400,7 +1400,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:13 2026
+*** at Sun Dec 13 00:12:40 2026
 
    => Loading Basis Set <=
 
@@ -1782,7 +1782,7 @@ Scratch directory: /tmp/
            1  (b,d)       1.999909/0.000091   1.999790/0.000210
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -1931,15 +1931,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:13 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:40 2026
 Module time:
-	user time   =       0.34 seconds =       0.01 minutes
+	user time   =       0.33 seconds =       0.01 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.85 seconds =       0.01 minutes
-	system time =       0.01 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	user time   =       0.82 seconds =       0.01 minutes
+	system time =       0.02 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
     SAD E_SA..............................................................................PASSED
   Threads set to 1 by Python driver.
 
@@ -1952,7 +1952,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:13 2026
+*** at Sun Dec 13 00:12:41 2026
 
    => Loading Basis Set <=
 
@@ -2333,7 +2333,7 @@ Scratch directory: /tmp/
            1  (b,d)       1.999909/0.000091   1.999790/0.000210
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -2482,21 +2482,21 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:13 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:41 2026
 Module time:
-	user time   =       0.34 seconds =       0.01 minutes
+	user time   =       0.32 seconds =       0.01 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       1.21 seconds =       0.02 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       1.16 seconds =       0.02 minutes
+	system time =       0.02 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
     HUCKEL E_SA...........................................................................PASSED
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_closed.npy> to </tmp/output.default.32175.180.npy> for internal processing
+ Copying restart file <h4_closed.npy> to </tmp/output.default.74886.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -2505,7 +2505,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:13 2026
+*** at Sun Dec 13 00:12:41 2026
 
    => Loading Basis Set <=
 
@@ -2755,7 +2755,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.default.32175.180.npy, projecting to new basis.
+  Reading orbitals from file /tmp/output.default.74886.180.npy, projecting to new basis.
   Computing basis projection from 6-31G to CC-PVDZ
 
   ==> Integral Setup <==
@@ -2906,7 +2906,7 @@ Scratch directory: /tmp/
            1  (b,d)       1.999939/0.000061   1.999877/0.000123
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -3055,21 +3055,21 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:14 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:41 2026
 Module time:
-	user time   =       0.42 seconds =       0.01 minutes
+	user time   =       0.39 seconds =       0.01 minutes
 	system time =       0.01 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       1.65 seconds =       0.03 minutes
-	system time =       0.02 seconds =       0.00 minutes
-	total time  =          2 seconds =       0.03 minutes
+	user time   =       1.57 seconds =       0.03 minutes
+	system time =       0.03 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
     READ new basis E_SA...................................................................PASSED
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_closed.npy> to </tmp/output.default.32175.180.npy> for internal processing
+ Copying restart file <h4_closed.npy> to </tmp/output.default.74886.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -3078,7 +3078,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:14 2026
+*** at Sun Dec 13 00:12:41 2026
 
    => Loading Basis Set <=
 
@@ -3328,7 +3328,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.default.32175.180.npy, following orbitals to the new
+  Reading orbitals from file /tmp/output.default.74886.180.npy, following orbitals to the new
   geometry (diabatic transport: fixed MO coefficients + block Lowdin).
 
   ==> Integral Setup <==
@@ -3475,7 +3475,7 @@ Scratch directory: /tmp/
            1  (b,d)       1.999744/0.000256   1.999294/0.000706
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -3624,21 +3624,21 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:14 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:42 2026
 Module time:
-	user time   =       0.38 seconds =       0.01 minutes
+	user time   =       0.35 seconds =       0.01 minutes
 	system time =       0.00 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       2.05 seconds =       0.03 minutes
-	system time =       0.02 seconds =       0.00 minutes
+	user time   =       1.94 seconds =       0.03 minutes
+	system time =       0.03 seconds =       0.00 minutes
 	total time  =          2 seconds =       0.03 minutes
     READ new geometry E_SA................................................................PASSED
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_closed.npy> to </tmp/output.default.32175.180.npy> for internal processing
+ Copying restart file <h4_closed.npy> to </tmp/output.default.74886.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -3647,7 +3647,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:14 2026
+*** at Sun Dec 13 00:12:42 2026
 
    => Loading Basis Set <=
 
@@ -3897,7 +3897,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.default.32175.180.npy, projecting to new basis then
+  Reading orbitals from file /tmp/output.default.74886.180.npy, projecting to new basis then
   following to new geometry.
 
    => Loading Basis Set <=
@@ -4055,7 +4055,7 @@ Scratch directory: /tmp/
            1  (b,d)       1.999813/0.000187   1.999550/0.000450
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -4204,15 +4204,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:15 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:42 2026
 Module time:
-	user time   =       0.42 seconds =       0.01 minutes
-	system time =       0.00 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	user time   =       0.40 seconds =       0.01 minutes
+	system time =       0.01 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       2.50 seconds =       0.04 minutes
-	system time =       0.03 seconds =       0.00 minutes
-	total time  =          3 seconds =       0.05 minutes
+	user time   =       2.36 seconds =       0.04 minutes
+	system time =       0.04 seconds =       0.00 minutes
+	total time  =          2 seconds =       0.03 minutes
     READ new basis and geometry E_SA......................................................PASSED
 
 Scratch directory: /tmp/
@@ -4224,7 +4224,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:15 2026
+*** at Sun Dec 13 00:12:42 2026
 
    => Loading Basis Set <=
 
@@ -4394,9 +4394,9 @@ Scratch directory: /tmp/
                         Total Energy        Delta E     RMS |[F,P]|
 
    @RKS iter SAD:    -1.76820782264319   -1.76821e+00   0.00000e+00 
-   @RKS iter   1:    -2.09372716043644   -3.25519e-01   2.76889e-03 ADIIS/DIIS
-   @RKS iter   2:    -2.09494787294637   -1.22071e-03   1.24852e-03 ADIIS/DIIS
-   @RKS iter   3:    -2.09509412353672   -1.46251e-04   5.16940e-04 ADIIS/DIIS
+   @RKS iter   1:    -2.09372716043644   -3.25519e-01   2.76889e-03 DIIS/ADIIS
+   @RKS iter   2:    -2.09494787294637   -1.22071e-03   1.24852e-03 DIIS/ADIIS
+   @RKS iter   3:    -2.09509412353672   -1.46251e-04   5.16940e-04 DIIS/ADIIS
    @RKS iter   4:    -2.09512928619426   -3.51627e-05   4.38371e-05 DIIS
    @RKS iter   5:    -2.09512960443002   -3.18236e-07   7.57903e-07 DIIS
   Energy and wave function converged.
@@ -4459,15 +4459,15 @@ Properties computed using the SCF density matrix
 
  ------------------------------------------------------------------------------------
 
-*** tstop() called on constlike at Sat Dec 12 23:12:15 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:42 2026
 Module time:
-	user time   =       0.27 seconds =       0.00 minutes
-	system time =       0.05 seconds =       0.00 minutes
+	user time   =       0.26 seconds =       0.00 minutes
+	system time =       0.04 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       2.79 seconds =       0.05 minutes
+	user time   =       2.65 seconds =       0.04 minutes
 	system time =       0.08 seconds =       0.00 minutes
-	total time  =          3 seconds =       0.05 minutes
+	total time  =          2 seconds =       0.03 minutes
 
 Scratch directory: /tmp/
    => Libint2 <=
@@ -4478,7 +4478,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:15 2026
+*** at Sun Dec 13 00:12:42 2026
 
    => Loading Basis Set <=
 
@@ -4649,9 +4649,9 @@ Scratch directory: /tmp/
                         Total Energy        Delta E     RMS |[F,P]|
 
    @RKS iter SAD:    -1.76820782264319   -1.76821e+00   0.00000e+00 
-   @RKS iter   1:    -2.09372716043644   -3.25519e-01   2.76889e-03 ADIIS/DIIS
-   @RKS iter   2:    -2.09494787294637   -1.22071e-03   1.24852e-03 ADIIS/DIIS
-   @RKS iter   3:    -2.09509412353672   -1.46251e-04   5.16940e-04 ADIIS/DIIS
+   @RKS iter   1:    -2.09372716043644   -3.25519e-01   2.76889e-03 DIIS/ADIIS
+   @RKS iter   2:    -2.09494787294637   -1.22071e-03   1.24852e-03 DIIS/ADIIS
+   @RKS iter   3:    -2.09509412353672   -1.46251e-04   5.16940e-04 DIIS/ADIIS
    @RKS iter   4:    -2.09512928619426   -3.51627e-05   4.38371e-05 DIIS
    @RKS iter   5:    -2.09512960443002   -3.18236e-07   7.57903e-07 DIIS
   Energy and wave function converged.
@@ -4714,21 +4714,21 @@ Properties computed using the SCF density matrix
 
  ------------------------------------------------------------------------------------
 
-*** tstop() called on constlike at Sat Dec 12 23:12:15 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:42 2026
 Module time:
-	user time   =       0.08 seconds =       0.00 minutes
+	user time   =       0.07 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       2.89 seconds =       0.05 minutes
+	user time   =       2.74 seconds =       0.05 minutes
 	system time =       0.08 seconds =       0.00 minutes
-	total time  =          3 seconds =       0.05 minutes
+	total time  =          2 seconds =       0.03 minutes
     RKS with GUESS_ACTIVE_WINDOW: window ignored..........................................PASSED
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_rks.npy> to </tmp/output.default.32175.180.npy> for internal processing
+ Copying restart file <h4_rks.npy> to </tmp/output.default.74886.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -4737,7 +4737,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:15 2026
+*** at Sun Dec 13 00:12:43 2026
 
    => Loading Basis Set <=
 
@@ -4987,7 +4987,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.default.32175.180.npy, no projection.
+  Reading orbitals from file /tmp/output.default.74886.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -5127,7 +5127,7 @@ Scratch directory: /tmp/
            1  (b,d)       1.999909/0.000091   1.999790/0.000210
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -5276,13 +5276,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:15 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:43 2026
 Module time:
-	user time   =       0.32 seconds =       0.01 minutes
+	user time   =       0.31 seconds =       0.01 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       3.23 seconds =       0.05 minutes
+	user time   =       3.07 seconds =       0.05 minutes
 	system time =       0.09 seconds =       0.00 minutes
 	total time  =          3 seconds =       0.05 minutes
     READ RKS E_SA.........................................................................PASSED
@@ -5290,7 +5290,7 @@ Total time:
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_rks.npy> to </tmp/output.default.32175.180.npy> for internal processing
+ Copying restart file <h4_rks.npy> to </tmp/output.default.74886.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -5299,7 +5299,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:15 2026
+*** at Sun Dec 13 00:12:43 2026
 
    => Loading Basis Set <=
 
@@ -5550,7 +5550,7 @@ Scratch directory: /tmp/
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
   GUESS READ: active window ['HOMO-1', 'HOMO', 'LUMO', 'LUMO+1'] -> MO columns [0, 1, 2, 3] (swaps [])
-  Reading orbitals from file /tmp/output.default.32175.180.npy, no projection.
+  Reading orbitals from file /tmp/output.default.74886.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -5690,7 +5690,7 @@ Scratch directory: /tmp/
            1  (b,d)       1.999909/0.000091   1.999790/0.000210
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -5839,21 +5839,21 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:16 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:43 2026
 Module time:
-	user time   =       0.33 seconds =       0.01 minutes
+	user time   =       0.30 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       3.58 seconds =       0.06 minutes
+	user time   =       3.39 seconds =       0.06 minutes
 	system time =       0.09 seconds =       0.00 minutes
-	total time  =          4 seconds =       0.07 minutes
+	total time  =          3 seconds =       0.05 minutes
     READ RKS window E_SA..................................................................PASSED
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_rks.npy> to </tmp/output.default.32175.180.npy> for internal processing
+ Copying restart file <h4_rks.npy> to </tmp/output.default.74886.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -5862,7 +5862,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:16 2026
+*** at Sun Dec 13 00:12:43 2026
 
    => Loading Basis Set <=
 
@@ -6113,7 +6113,7 @@ Scratch directory: /tmp/
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
   GUESS READ: active window ['HOMO-1', 'HOMO', 'LUMO', 'LUMO+2'] -> MO columns [0, 1, 2, 3] (swaps [(3, 4)])
-  Reading orbitals from file /tmp/output.default.32175.180.npy, no projection.
+  Reading orbitals from file /tmp/output.default.74886.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -6255,7 +6255,7 @@ Scratch directory: /tmp/
            1  (b,d)       2.000000/0.000000   2.000000/0.000000
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -6404,21 +6404,21 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:16 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:44 2026
 Module time:
-	user time   =       0.37 seconds =       0.01 minutes
-	system time =       0.01 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	user time   =       0.35 seconds =       0.01 minutes
+	system time =       0.00 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       3.97 seconds =       0.07 minutes
-	system time =       0.10 seconds =       0.00 minutes
+	user time   =       3.76 seconds =       0.06 minutes
+	system time =       0.09 seconds =       0.00 minutes
 	total time  =          4 seconds =       0.07 minutes
     READ RKS window LUMO+2 E_SA...........................................................PASSED
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_rks.npy> to </tmp/output.default.32175.180.npy> for internal processing
+ Copying restart file <h4_rks.npy> to </tmp/output.default.74886.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -6427,7 +6427,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:16 2026
+*** at Sun Dec 13 00:12:44 2026
 
    => Loading Basis Set <=
 
@@ -6677,7 +6677,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.default.32175.180.npy, projecting to new basis.
+  Reading orbitals from file /tmp/output.default.74886.180.npy, projecting to new basis.
   Computing basis projection from 6-31G to CC-PVDZ
 
   ==> Integral Setup <==
@@ -6822,7 +6822,7 @@ Scratch directory: /tmp/
            1  (b,d)       1.999939/0.000061   1.999877/0.000123
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -6971,13 +6971,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:16 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:44 2026
 Module time:
-	user time   =       0.36 seconds =       0.01 minutes
+	user time   =       0.34 seconds =       0.01 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       4.35 seconds =       0.07 minutes
+	user time   =       4.12 seconds =       0.07 minutes
 	system time =       0.10 seconds =       0.00 minutes
 	total time  =          4 seconds =       0.07 minutes
     READ RKS new basis E_SA...............................................................PASSED
@@ -6985,7 +6985,7 @@ Total time:
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_rks.npy> to </tmp/output.default.32175.180.npy> for internal processing
+ Copying restart file <h4_rks.npy> to </tmp/output.default.74886.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -6994,7 +6994,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:16 2026
+*** at Sun Dec 13 00:12:44 2026
 
    => Loading Basis Set <=
 
@@ -7244,7 +7244,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.default.32175.180.npy, projecting to new geometry.
+  Reading orbitals from file /tmp/output.default.74886.180.npy, projecting to new geometry.
   Same basis name but atoms moved; cross-geometry basis_projection
   (Polly et al., Mol. Phys. 102, 2311 (2004)).
 
@@ -7386,7 +7386,7 @@ Scratch directory: /tmp/
            1  (b,d)       1.999744/0.000256   1.999294/0.000706
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -7535,15 +7535,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:17 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:44 2026
 Module time:
-	user time   =       0.31 seconds =       0.01 minutes
-	system time =       0.01 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	user time   =       0.30 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       4.69 seconds =       0.08 minutes
-	system time =       0.11 seconds =       0.00 minutes
-	total time  =          5 seconds =       0.08 minutes
+	user time   =       4.45 seconds =       0.07 minutes
+	system time =       0.10 seconds =       0.00 minutes
+	total time  =          4 seconds =       0.07 minutes
     READ RKS new geometry E_SA............................................................PASSED
   Threads set to 1 by Python driver.
 
@@ -7556,7 +7556,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:17 2026
+*** at Sun Dec 13 00:12:44 2026
 
    => Loading Basis Set <=
 
@@ -7670,8 +7670,8 @@ Scratch directory: /tmp/
                         Total Energy        Delta E     RMS |[F,P]|
 
    @RHF iter SAD:    -1.94922970426040   -1.94923e+00   0.00000e+00 
-   @RHF iter   1:    -2.15799073888893   -2.08761e-01   1.59703e-03 ADIIS/DIIS
-   @RHF iter   2:    -2.16583734758973   -7.84661e-03   3.30271e-04 ADIIS/DIIS
+   @RHF iter   1:    -2.15799073888893   -2.08761e-01   1.59703e-03 DIIS/ADIIS
+   @RHF iter   2:    -2.16583734758973   -7.84661e-03   3.30271e-04 DIIS/ADIIS
    @RHF iter   3:    -2.16622093319885   -3.83586e-04   4.08871e-05 DIIS
    @RHF iter   4:    -2.16622846891979   -7.53572e-06   8.30466e-06 DIIS
    @RHF iter   5:    -2.16622894407354   -4.75154e-07   1.66717e-06 DIIS
@@ -7748,15 +7748,15 @@ Properties computed using the SCF density matrix
 
  ------------------------------------------------------------------------------------
 
-*** tstop() called on constlike at Sat Dec 12 23:12:17 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:44 2026
 Module time:
 	user time   =       0.11 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       4.83 seconds =       0.08 minutes
+	user time   =       4.59 seconds =       0.08 minutes
 	system time =       0.11 seconds =       0.00 minutes
-	total time  =          5 seconds =       0.08 minutes
+	total time  =          4 seconds =       0.07 minutes
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
@@ -7768,7 +7768,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:17 2026
+*** at Sun Dec 13 00:12:44 2026
 
    => Loading Basis Set <=
 
@@ -8113,7 +8113,7 @@ Scratch directory: /tmp/
            1  (b,d)       2.000000/0.000000   2.000000/0.000000
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -8262,20 +8262,20 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:17 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:45 2026
 Module time:
-	user time   =       0.23 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	user time   =       0.24 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       5.09 seconds =       0.08 minutes
-	system time =       0.12 seconds =       0.00 minutes
+	user time   =       4.85 seconds =       0.08 minutes
+	system time =       0.11 seconds =       0.00 minutes
 	total time  =          5 seconds =       0.08 minutes
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_frame_reks.npy> to </tmp/output.h4_frame.32175.180.npy> for internal processing
+ Copying restart file <h4_frame_reks.npy> to </tmp/output.h4_frame.74886.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -8284,7 +8284,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:17 2026
+*** at Sun Dec 13 00:12:45 2026
 
    => Loading Basis Set <=
 
@@ -8480,7 +8480,7 @@ Scratch directory: /tmp/
     atoms 1-4 entry H          line    23 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/cc-pvtz.gbs 
 
   GUESS READ: saved orbitals carried along the rigid motion of the molecule
-  Reading orbitals from file /tmp/output.h4_frame.32175.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4_frame.74886.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -8623,7 +8623,7 @@ Scratch directory: /tmp/
            1  (b,d)       2.000000/0.000000   2.000000/0.000000
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -8772,13 +8772,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:17 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:45 2026
 Module time:
-	user time   =       0.08 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	user time   =       0.09 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       5.20 seconds =       0.09 minutes
+	user time   =       4.97 seconds =       0.08 minutes
 	system time =       0.12 seconds =       0.00 minutes
 	total time  =          5 seconds =       0.08 minutes
     READ REKS, rotated frame, spherical: iteration 1......................................PASSED
@@ -8788,7 +8788,7 @@ Total time:
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_frame_reks.npy> to </tmp/output.h4_frame.32175.180.npy> for internal processing
+ Copying restart file <h4_frame_reks.npy> to </tmp/output.h4_frame.74886.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -8797,7 +8797,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:17 2026
+*** at Sun Dec 13 00:12:45 2026
 
    => Loading Basis Set <=
 
@@ -8997,7 +8997,7 @@ Scratch directory: /tmp/
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_frame_reks.npy> to </tmp/output.h4_frame.32175.180.npy> for internal processing
+ Copying restart file <h4_frame_reks.npy> to </tmp/output.h4_frame.74886.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -9006,7 +9006,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:17 2026
+*** at Sun Dec 13 00:12:45 2026
 
    => Loading Basis Set <=
 
@@ -9202,7 +9202,7 @@ Scratch directory: /tmp/
     atoms 1-4 entry H          line    23 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/cc-pvtz.gbs 
 
   GUESS READ: saved orbitals carried along the rigid motion of the molecule
-  Reading orbitals from file /tmp/output.h4_frame.32175.180.npy, following orbitals to the new
+  Reading orbitals from file /tmp/output.h4_frame.74886.180.npy, following orbitals to the new
   geometry (diabatic transport: fixed MO coefficients + block Lowdin).
 
   ==> Integral Setup <==
@@ -9363,7 +9363,7 @@ Scratch directory: /tmp/
            1  (b,d)       2.000000/0.000000   2.000000/0.000000
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -9508,21 +9508,21 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:18 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:45 2026
 Module time:
-	user time   =       0.20 seconds =       0.00 minutes
+	user time   =       0.21 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       5.48 seconds =       0.09 minutes
+	user time   =       5.25 seconds =       0.09 minutes
 	system time =       0.13 seconds =       0.00 minutes
-	total time  =          6 seconds =       0.10 minutes
+	total time  =          5 seconds =       0.08 minutes
     READ REKS, rotated frame and displaced atoms, spherical: E_SA.........................PASSED
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_frame_reks.npy> to </tmp/output.h4_frame.32175.180.npy> for internal processing
+ Copying restart file <h4_frame_reks.npy> to </tmp/output.h4_frame.74886.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -9531,7 +9531,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:18 2026
+*** at Sun Dec 13 00:12:45 2026
 
    => Loading Basis Set <=
 
@@ -9727,7 +9727,7 @@ Scratch directory: /tmp/
     atoms 1-4 entry H          line    23 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/cc-pvtz.gbs 
 
   GUESS READ: saved orbitals carried along the rigid motion of the molecule
-  Reading orbitals from file /tmp/output.h4_frame.32175.180.npy, following orbitals to the new
+  Reading orbitals from file /tmp/output.h4_frame.74886.180.npy, following orbitals to the new
   geometry (diabatic transport: fixed MO coefficients + block Lowdin).
 
   ==> Integral Setup <==
@@ -9897,7 +9897,7 @@ Scratch directory: /tmp/
            1  (b,d)       2.000000/0.000000   2.000000/0.000000
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -10046,21 +10046,21 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:18 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:45 2026
 Module time:
-	user time   =       0.27 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.28 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       5.78 seconds =       0.10 minutes
-	system time =       0.14 seconds =       0.00 minutes
-	total time  =          6 seconds =       0.10 minutes
+	user time   =       5.55 seconds =       0.09 minutes
+	system time =       0.13 seconds =       0.00 minutes
+	total time  =          5 seconds =       0.08 minutes
     READ REKS, reflected molecule, spherical: E_SA........................................PASSED
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_frame_rhf.npy> to </tmp/output.h4_frame.32175.180.npy> for internal processing
+ Copying restart file <h4_frame_rhf.npy> to </tmp/output.h4_frame.74886.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -10069,7 +10069,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:18 2026
+*** at Sun Dec 13 00:12:45 2026
 
    => Loading Basis Set <=
 
@@ -10264,7 +10264,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    23 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/cc-pvtz.gbs 
 
-  Reading orbitals from file /tmp/output.h4_frame.32175.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4_frame.74886.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -10424,7 +10424,7 @@ Scratch directory: /tmp/
            1  (b,d)       2.000000/0.000000   2.000000/0.000000
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -10573,20 +10573,20 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:18 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:46 2026
 Module time:
 	user time   =       0.23 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       6.04 seconds =       0.10 minutes
+	user time   =       5.80 seconds =       0.10 minutes
 	system time =       0.14 seconds =       0.00 minutes
 	total time  =          6 seconds =       0.10 minutes
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_frame_rhf.npy> to </tmp/output.h4_frame.32175.180.npy> for internal processing
+ Copying restart file <h4_frame_rhf.npy> to </tmp/output.h4_frame.74886.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -10595,7 +10595,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:18 2026
+*** at Sun Dec 13 00:12:46 2026
 
    => Loading Basis Set <=
 
@@ -10791,7 +10791,7 @@ Scratch directory: /tmp/
     atoms 1-4 entry H          line    23 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/cc-pvtz.gbs 
 
   GUESS READ: saved orbitals carried along the rigid motion of the molecule
-  Reading orbitals from file /tmp/output.h4_frame.32175.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4_frame.74886.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -10951,7 +10951,7 @@ Scratch directory: /tmp/
            1  (b,d)       2.000000/0.000000   2.000000/0.000000
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -11100,13 +11100,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:18 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:46 2026
 Module time:
 	user time   =       0.23 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       6.30 seconds =       0.10 minutes
+	user time   =       6.06 seconds =       0.10 minutes
 	system time =       0.14 seconds =       0.00 minutes
 	total time  =          6 seconds =       0.10 minutes
     READ RHF into cc-pvtz, rotated frame, spherical: iteration 1..........................PASSED
@@ -11115,7 +11115,7 @@ Total time:
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_frame_reks.npy> to </tmp/output.h4_frame.32175.180.npy> for internal processing
+ Copying restart file <h4_frame_reks.npy> to </tmp/output.h4_frame.74886.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -11124,7 +11124,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:18 2026
+*** at Sun Dec 13 00:12:46 2026
 
    => Loading Basis Set <=
 
@@ -11319,7 +11319,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    23 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/cc-pvtz.gbs 
 
-  Reading orbitals from file /tmp/output.h4_frame.32175.180.npy, projecting to new basis.
+  Reading orbitals from file /tmp/output.h4_frame.74886.180.npy, projecting to new basis.
   Computing basis projection from CC-PVTZ to CC-PVDZ
 
   ==> Integral Setup <==
@@ -11467,7 +11467,7 @@ Scratch directory: /tmp/
            1  (b,d)       2.000000/0.000000   2.000000/0.000000
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -11612,20 +11612,20 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:19 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:46 2026
 Module time:
 	user time   =       0.06 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	system time =       0.01 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       6.39 seconds =       0.11 minutes
+	user time   =       6.14 seconds =       0.10 minutes
 	system time =       0.15 seconds =       0.00 minutes
-	total time  =          7 seconds =       0.12 minutes
+	total time  =          6 seconds =       0.10 minutes
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_frame_reks.npy> to </tmp/output.h4_frame.32175.180.npy> for internal processing
+ Copying restart file <h4_frame_reks.npy> to </tmp/output.h4_frame.74886.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -11634,7 +11634,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:19 2026
+*** at Sun Dec 13 00:12:46 2026
 
    => Loading Basis Set <=
 
@@ -11830,7 +11830,7 @@ Scratch directory: /tmp/
     atoms 1-4 entry H          line    23 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/cc-pvtz.gbs 
 
   GUESS READ: saved orbitals carried along the rigid motion of the molecule
-  Reading orbitals from file /tmp/output.h4_frame.32175.180.npy, projecting to new basis.
+  Reading orbitals from file /tmp/output.h4_frame.74886.180.npy, projecting to new basis.
   Computing basis projection from CC-PVTZ to CC-PVDZ
 
   ==> Integral Setup <==
@@ -11978,7 +11978,7 @@ Scratch directory: /tmp/
            1  (b,d)       2.000000/0.000000   2.000000/0.000000
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -12123,15 +12123,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:19 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:46 2026
 Module time:
-	user time   =       0.07 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.06 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       6.48 seconds =       0.11 minutes
-	system time =       0.16 seconds =       0.00 minutes
-	total time  =          7 seconds =       0.12 minutes
+	user time   =       6.22 seconds =       0.10 minutes
+	system time =       0.15 seconds =       0.00 minutes
+	total time  =          6 seconds =       0.10 minutes
     READ REKS into cc-pvdz, rotated frame, spherical: iteration 1.........................PASSED
     READ REKS into cc-pvdz, rotated frame, spherical: E_SA................................PASSED
   Threads set to 1 by Python driver.
@@ -12145,7 +12145,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:19 2026
+*** at Sun Dec 13 00:12:46 2026
 
    => Loading Basis Set <=
 
@@ -12259,8 +12259,8 @@ Scratch directory: /tmp/
                         Total Energy        Delta E     RMS |[F,P]|
 
    @RHF iter SAD:    -1.94766973936905   -1.94767e+00   0.00000e+00 
-   @RHF iter   1:    -2.15789809502213   -2.10228e-01   1.49495e-03 ADIIS/DIIS
-   @RHF iter   2:    -2.16585381682965   -7.95572e-03   3.11533e-04 ADIIS/DIIS
+   @RHF iter   1:    -2.15789809502213   -2.10228e-01   1.49495e-03 DIIS/ADIIS
+   @RHF iter   2:    -2.16585381682965   -7.95572e-03   3.11533e-04 DIIS/ADIIS
    @RHF iter   3:    -2.16624537083507   -3.91554e-04   3.79264e-05 DIIS
    @RHF iter   4:    -2.16625275070405   -7.37987e-06   7.61977e-06 DIIS
    @RHF iter   5:    -2.16625320395480   -4.53251e-07   1.55349e-06 DIIS
@@ -12339,15 +12339,15 @@ Properties computed using the SCF density matrix
 
  ------------------------------------------------------------------------------------
 
-*** tstop() called on constlike at Sat Dec 12 23:12:19 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:46 2026
 Module time:
 	user time   =       0.12 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       6.62 seconds =       0.11 minutes
+	user time   =       6.36 seconds =       0.11 minutes
 	system time =       0.16 seconds =       0.00 minutes
-	total time  =          7 seconds =       0.12 minutes
+	total time  =          6 seconds =       0.10 minutes
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
@@ -12359,7 +12359,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:19 2026
+*** at Sun Dec 13 00:12:46 2026
 
    => Loading Basis Set <=
 
@@ -12705,7 +12705,7 @@ Scratch directory: /tmp/
            1  (b,d)       2.000000/0.000000   2.000000/0.000000
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -12854,20 +12854,20 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:19 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:46 2026
 Module time:
 	user time   =       0.28 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       6.93 seconds =       0.12 minutes
-	system time =       0.17 seconds =       0.00 minutes
-	total time  =          7 seconds =       0.12 minutes
+	user time   =       6.66 seconds =       0.11 minutes
+	system time =       0.16 seconds =       0.00 minutes
+	total time  =          6 seconds =       0.10 minutes
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_frame_reks.npy> to </tmp/output.h4_frame.32175.180.npy> for internal processing
+ Copying restart file <h4_frame_reks.npy> to </tmp/output.h4_frame.74886.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -12876,7 +12876,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:19 2026
+*** at Sun Dec 13 00:12:47 2026
 
    => Loading Basis Set <=
 
@@ -13072,7 +13072,7 @@ Scratch directory: /tmp/
     atoms 1-4 entry H          line    23 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/cc-pvtz.gbs 
 
   GUESS READ: saved orbitals carried along the rigid motion of the molecule
-  Reading orbitals from file /tmp/output.h4_frame.32175.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4_frame.74886.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -13216,7 +13216,7 @@ Scratch directory: /tmp/
            1  (b,d)       2.000000/0.000000   2.000000/0.000000
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -13365,13 +13365,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:19 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:47 2026
 Module time:
 	user time   =       0.09 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       7.05 seconds =       0.12 minutes
+	user time   =       6.78 seconds =       0.11 minutes
 	system time =       0.17 seconds =       0.00 minutes
 	total time  =          7 seconds =       0.12 minutes
     READ REKS, rotated frame, Cartesian: iteration 1......................................PASSED
@@ -13381,7 +13381,7 @@ Total time:
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_frame_reks.npy> to </tmp/output.h4_frame.32175.180.npy> for internal processing
+ Copying restart file <h4_frame_reks.npy> to </tmp/output.h4_frame.74886.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -13390,7 +13390,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:19 2026
+*** at Sun Dec 13 00:12:47 2026
 
    => Loading Basis Set <=
 
@@ -13590,7 +13590,7 @@ Scratch directory: /tmp/
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_frame_reks.npy> to </tmp/output.h4_frame.32175.180.npy> for internal processing
+ Copying restart file <h4_frame_reks.npy> to </tmp/output.h4_frame.74886.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -13599,7 +13599,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:19 2026
+*** at Sun Dec 13 00:12:47 2026
 
    => Loading Basis Set <=
 
@@ -13795,7 +13795,7 @@ Scratch directory: /tmp/
     atoms 1-4 entry H          line    23 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/cc-pvtz.gbs 
 
   GUESS READ: saved orbitals carried along the rigid motion of the molecule
-  Reading orbitals from file /tmp/output.h4_frame.32175.180.npy, following orbitals to the new
+  Reading orbitals from file /tmp/output.h4_frame.74886.180.npy, following orbitals to the new
   geometry (diabatic transport: fixed MO coefficients + block Lowdin).
 
   ==> Integral Setup <==
@@ -13959,7 +13959,7 @@ Scratch directory: /tmp/
            1  (b,d)       2.000000/0.000000   2.000000/0.000000
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -14104,21 +14104,21 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:20 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:47 2026
 Module time:
-	user time   =       0.27 seconds =       0.00 minutes
+	user time   =       0.26 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       7.41 seconds =       0.12 minutes
+	user time   =       7.13 seconds =       0.12 minutes
 	system time =       0.18 seconds =       0.00 minutes
-	total time  =          8 seconds =       0.13 minutes
+	total time  =          7 seconds =       0.12 minutes
     READ REKS, rotated frame and displaced atoms, Cartesian: E_SA.........................PASSED
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_frame_reks.npy> to </tmp/output.h4_frame.32175.180.npy> for internal processing
+ Copying restart file <h4_frame_reks.npy> to </tmp/output.h4_frame.74886.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -14127,7 +14127,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:20 2026
+*** at Sun Dec 13 00:12:47 2026
 
    => Loading Basis Set <=
 
@@ -14323,7 +14323,7 @@ Scratch directory: /tmp/
     atoms 1-4 entry H          line    23 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/cc-pvtz.gbs 
 
   GUESS READ: saved orbitals carried along the rigid motion of the molecule
-  Reading orbitals from file /tmp/output.h4_frame.32175.180.npy, following orbitals to the new
+  Reading orbitals from file /tmp/output.h4_frame.74886.180.npy, following orbitals to the new
   geometry (diabatic transport: fixed MO coefficients + block Lowdin).
 
   ==> Integral Setup <==
@@ -14481,7 +14481,7 @@ Scratch directory: /tmp/
            1  (b,d)       2.000000/0.000000   2.000000/0.000000
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -14630,21 +14630,21 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:20 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:47 2026
 Module time:
-	user time   =       0.20 seconds =       0.00 minutes
+	user time   =       0.21 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       7.64 seconds =       0.13 minutes
+	user time   =       7.36 seconds =       0.12 minutes
 	system time =       0.19 seconds =       0.00 minutes
-	total time  =          8 seconds =       0.13 minutes
+	total time  =          7 seconds =       0.12 minutes
     READ REKS, reflected molecule, Cartesian: E_SA........................................PASSED
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_frame_rhf.npy> to </tmp/output.h4_frame.32175.180.npy> for internal processing
+ Copying restart file <h4_frame_rhf.npy> to </tmp/output.h4_frame.74886.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -14653,7 +14653,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:20 2026
+*** at Sun Dec 13 00:12:47 2026
 
    => Loading Basis Set <=
 
@@ -14848,7 +14848,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    23 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/cc-pvtz.gbs 
 
-  Reading orbitals from file /tmp/output.h4_frame.32175.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4_frame.74886.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -15006,7 +15006,7 @@ Scratch directory: /tmp/
            1  (b,d)       2.000000/0.000000   2.000000/0.000000
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -15155,20 +15155,20 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:20 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:47 2026
 Module time:
-	user time   =       0.26 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.25 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       7.93 seconds =       0.13 minutes
-	system time =       0.20 seconds =       0.00 minutes
-	total time  =          8 seconds =       0.13 minutes
+	user time   =       7.64 seconds =       0.13 minutes
+	system time =       0.19 seconds =       0.00 minutes
+	total time  =          7 seconds =       0.12 minutes
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_frame_rhf.npy> to </tmp/output.h4_frame.32175.180.npy> for internal processing
+ Copying restart file <h4_frame_rhf.npy> to </tmp/output.h4_frame.74886.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -15177,7 +15177,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:20 2026
+*** at Sun Dec 13 00:12:47 2026
 
    => Loading Basis Set <=
 
@@ -15373,7 +15373,7 @@ Scratch directory: /tmp/
     atoms 1-4 entry H          line    23 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/cc-pvtz.gbs 
 
   GUESS READ: saved orbitals carried along the rigid motion of the molecule
-  Reading orbitals from file /tmp/output.h4_frame.32175.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4_frame.74886.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -15531,7 +15531,7 @@ Scratch directory: /tmp/
            1  (b,d)       2.000000/0.000000   2.000000/0.000000
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -15680,13 +15680,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:20 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:48 2026
 Module time:
-	user time   =       0.26 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	user time   =       0.25 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       8.21 seconds =       0.14 minutes
+	user time   =       7.91 seconds =       0.13 minutes
 	system time =       0.20 seconds =       0.00 minutes
 	total time  =          8 seconds =       0.13 minutes
     READ RHF into cc-pvtz, rotated frame, Cartesian: iteration 1..........................PASSED
@@ -15695,7 +15695,7 @@ Total time:
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_frame_reks.npy> to </tmp/output.h4_frame.32175.180.npy> for internal processing
+ Copying restart file <h4_frame_reks.npy> to </tmp/output.h4_frame.74886.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -15704,7 +15704,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:20 2026
+*** at Sun Dec 13 00:12:48 2026
 
    => Loading Basis Set <=
 
@@ -15899,7 +15899,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    23 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/cc-pvtz.gbs 
 
-  Reading orbitals from file /tmp/output.h4_frame.32175.180.npy, projecting to new basis.
+  Reading orbitals from file /tmp/output.h4_frame.74886.180.npy, projecting to new basis.
   Computing basis projection from CC-PVTZ to CC-PVDZ
 
   ==> Integral Setup <==
@@ -16047,7 +16047,7 @@ Scratch directory: /tmp/
            1  (b,d)       2.000000/0.000000   2.000000/0.000000
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -16192,20 +16192,20 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:20 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:48 2026
 Module time:
 	user time   =       0.06 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       8.29 seconds =       0.14 minutes
-	system time =       0.21 seconds =       0.00 minutes
+	user time   =       7.99 seconds =       0.13 minutes
+	system time =       0.20 seconds =       0.00 minutes
 	total time  =          8 seconds =       0.13 minutes
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_frame_reks.npy> to </tmp/output.h4_frame.32175.180.npy> for internal processing
+ Copying restart file <h4_frame_reks.npy> to </tmp/output.h4_frame.74886.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -16214,7 +16214,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:21 2026
+*** at Sun Dec 13 00:12:48 2026
 
    => Loading Basis Set <=
 
@@ -16410,7 +16410,7 @@ Scratch directory: /tmp/
     atoms 1-4 entry H          line    23 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/cc-pvtz.gbs 
 
   GUESS READ: saved orbitals carried along the rigid motion of the molecule
-  Reading orbitals from file /tmp/output.h4_frame.32175.180.npy, projecting to new basis.
+  Reading orbitals from file /tmp/output.h4_frame.74886.180.npy, projecting to new basis.
   Computing basis projection from CC-PVTZ to CC-PVDZ
 
   ==> Integral Setup <==
@@ -16558,7 +16558,7 @@ Scratch directory: /tmp/
            1  (b,d)       2.000000/0.000000   2.000000/0.000000
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -16703,15 +16703,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:21 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:48 2026
 Module time:
 	user time   =       0.05 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       8.37 seconds =       0.14 minutes
+	user time   =       8.06 seconds =       0.13 minutes
 	system time =       0.21 seconds =       0.00 minutes
-	total time  =          9 seconds =       0.15 minutes
+	total time  =          8 seconds =       0.13 minutes
     READ REKS into cc-pvdz, rotated frame, Cartesian: iteration 1.........................PASSED
     READ REKS into cc-pvdz, rotated frame, Cartesian: E_SA................................PASSED
   Threads set to 1 by Python driver.
@@ -16725,7 +16725,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:21 2026
+*** at Sun Dec 13 00:12:48 2026
 
    => Loading Basis Set <=
 
@@ -17157,20 +17157,20 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:21 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:48 2026
 Module time:
-	user time   =       0.14 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.13 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       8.54 seconds =       0.14 minutes
-	system time =       0.22 seconds =       0.00 minutes
-	total time  =          9 seconds =       0.15 minutes
+	user time   =       8.22 seconds =       0.14 minutes
+	system time =       0.21 seconds =       0.00 minutes
+	total time  =          8 seconds =       0.13 minutes
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_converged.npy> to </tmp/output.default.32175.180.npy> for internal processing
+ Copying restart file <h4_converged.npy> to </tmp/output.default.74886.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -17179,7 +17179,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:21 2026
+*** at Sun Dec 13 00:12:48 2026
 
    => Loading Basis Set <=
 
@@ -17411,7 +17411,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.default.32175.180.npy, no projection.
+  Reading orbitals from file /tmp/output.default.74886.180.npy, no projection.
 
   REKS READ: active space mismatch (4,4) -> (2,2); FON not restored, falling back to default
   ==> Integral Setup <==
@@ -17619,15 +17619,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:21 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:48 2026
 Module time:
-	user time   =       0.11 seconds =       0.00 minutes
+	user time   =       0.10 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       8.67 seconds =       0.14 minutes
-	system time =       0.22 seconds =       0.00 minutes
-	total time  =          9 seconds =       0.15 minutes
+	user time   =       8.34 seconds =       0.14 minutes
+	system time =       0.21 seconds =       0.00 minutes
+	total time  =          8 seconds =       0.13 minutes
     READ REKS(4,4) into REKS(2,2) E_SA = SAD E_SA.........................................PASSED
 
 Scratch directory: /tmp/
@@ -17639,7 +17639,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:21 2026
+*** at Sun Dec 13 00:12:48 2026
 
    => Loading Basis Set <=
 
@@ -17753,10 +17753,10 @@ Scratch directory: /tmp/
                         Total Energy        Delta E     RMS |[F,P]|
 
    @UHF iter SAD:    -1.56229887586178   -1.56230e+00   0.00000e+00 
-   @UHF iter   1:    -1.94728934411014   -3.84990e-01   1.47415e-02 ADIIS/DIIS
-   @UHF iter   2:    -1.97217934323718   -2.48900e-02   7.89049e-03 ADIIS/DIIS
-   @UHF iter   3:    -1.98397871316588   -1.17994e-02   2.35663e-03 ADIIS/DIIS
-   @UHF iter   4:    -1.98507484394292   -1.09613e-03   2.90223e-04 ADIIS/DIIS
+   @UHF iter   1:    -1.94728934411014   -3.84990e-01   1.47415e-02 DIIS/ADIIS
+   @UHF iter   2:    -1.97217934323718   -2.48900e-02   7.89049e-03 DIIS/ADIIS
+   @UHF iter   3:    -1.98397871316588   -1.17994e-02   2.35663e-03 DIIS/ADIIS
+   @UHF iter   4:    -1.98507484394292   -1.09613e-03   2.90223e-04 DIIS/ADIIS
    @UHF iter   5:    -1.98508694085573   -1.20969e-05   3.87188e-05 DIIS
    @UHF iter   6:    -1.98508722942857   -2.88573e-07   7.20174e-06 DIIS
    @UHF iter   7:    -1.98508723599528   -6.56671e-09   1.06479e-06 DIIS
@@ -17842,20 +17842,20 @@ Properties computed using the SCF density matrix
 
  ------------------------------------------------------------------------------------
 
-*** tstop() called on constlike at Sat Dec 12 23:12:21 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:48 2026
 Module time:
 	user time   =       0.05 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       8.75 seconds =       0.15 minutes
+	user time   =       8.41 seconds =       0.14 minutes
 	system time =       0.22 seconds =       0.00 minutes
-	total time  =          9 seconds =       0.15 minutes
+	total time  =          8 seconds =       0.13 minutes
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_uhf.npy> to </tmp/output.default.32175.180.npy> for internal processing
+ Copying restart file <h4_uhf.npy> to </tmp/output.default.74886.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -17864,7 +17864,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:21 2026
+*** at Sun Dec 13 00:12:48 2026
 
    => Loading Basis Set <=
 
@@ -18114,7 +18114,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.default.32175.180.npy, no projection.
+  Reading orbitals from file /tmp/output.default.74886.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -18257,7 +18257,7 @@ Scratch directory: /tmp/
            1  (b,d)       1.999909/0.000091   1.999790/0.000210
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -18406,21 +18406,21 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:21 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:49 2026
 Module time:
-	user time   =       0.32 seconds =       0.01 minutes
-	system time =       0.01 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	user time   =       0.29 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       9.10 seconds =       0.15 minutes
-	system time =       0.23 seconds =       0.00 minutes
+	user time   =       8.73 seconds =       0.15 minutes
+	system time =       0.22 seconds =       0.00 minutes
 	total time  =          9 seconds =       0.15 minutes
     READ UHF E_SA.........................................................................PASSED
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_uhf_permuted.npy> to </tmp/output.default.32175.180.npy> for internal processing
+ Copying restart file <h4_uhf_permuted.npy> to </tmp/output.default.74886.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -18429,7 +18429,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:21 2026
+*** at Sun Dec 13 00:12:49 2026
 
    => Loading Basis Set <=
 
@@ -18679,7 +18679,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.default.32175.180.npy, no projection.
+  Reading orbitals from file /tmp/output.default.74886.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -18822,7 +18822,7 @@ Scratch directory: /tmp/
            1  (b,d)       1.999909/0.000091   1.999790/0.000210
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -18971,15 +18971,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:22 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:49 2026
 Module time:
-	user time   =       0.31 seconds =       0.01 minutes
+	user time   =       0.29 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       9.44 seconds =       0.16 minutes
-	system time =       0.23 seconds =       0.00 minutes
-	total time  =         10 seconds =       0.17 minutes
+	user time   =       9.04 seconds =       0.15 minutes
+	system time =       0.22 seconds =       0.00 minutes
+	total time  =          9 seconds =       0.15 minutes
     READ UHF permuted beta E_SA...........................................................PASSED
   Threads set to 1 by Python driver.
 
@@ -18992,7 +18992,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:22 2026
+*** at Sun Dec 13 00:12:49 2026
 
    => Loading Basis Set <=
 
@@ -19366,15 +19366,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:22 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:49 2026
 Module time:
-	user time   =       0.05 seconds =       0.00 minutes
+	user time   =       0.04 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       9.52 seconds =       0.16 minutes
-	system time =       0.24 seconds =       0.00 minutes
-	total time  =         10 seconds =       0.17 minutes
+	user time   =       9.11 seconds =       0.15 minutes
+	system time =       0.23 seconds =       0.00 minutes
+	total time  =          9 seconds =       0.15 minutes
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
@@ -19386,7 +19386,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:22 2026
+*** at Sun Dec 13 00:12:49 2026
 
    => Loading Basis Set <=
 
@@ -19763,20 +19763,20 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:22 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:49 2026
 Module time:
 	user time   =       0.06 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       9.60 seconds =       0.16 minutes
-	system time =       0.24 seconds =       0.00 minutes
-	total time  =         10 seconds =       0.17 minutes
+	user time   =       9.19 seconds =       0.15 minutes
+	system time =       0.23 seconds =       0.00 minutes
+	total time  =          9 seconds =       0.15 minutes
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <lih_reks_631g.npy> to </tmp/output.lih.32175.180.npy> for internal processing
+ Copying restart file <lih_reks_631g.npy> to </tmp/output.lih.74886.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -19785,7 +19785,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:22 2026
+*** at Sun Dec 13 00:12:49 2026
 
    => Loading Basis Set <=
 
@@ -19902,7 +19902,7 @@ Scratch directory: /tmp/
     S_half_                      1               19 x 19         0.000
     ---------------------------------------------------------------------
     TOTAL                                                        0.000
-    [MEM] rss=0.173GiB  peak=0.225GiB
+    [MEM] rss=0.137GiB  peak=0.188GiB
 
 
    =========================================================================
@@ -20023,7 +20023,7 @@ Scratch directory: /tmp/
     atoms 1 entry LI         line    42 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
     atoms 2 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.lih.32175.180.npy, projecting to new basis.
+  Reading orbitals from file /tmp/output.lih.74886.180.npy, projecting to new basis.
   Computing basis projection from 6-31G to CC-PVDZ
 
   REKS block projection: Ncore=1 n_active=2 n_pairs=1 n_virtual=8
@@ -20131,7 +20131,7 @@ Scratch directory: /tmp/
            virt[   6]   +0.0002   -0.0002   +0.0075   -0.0000   +0.0000   +0.0402   +0.9979
   [FORM_C] iter=1 post_diag: eps= -0.380507 -0.165371 max_mix=0.0168 mix_target=14 swaps=0
   [FORM_C] iter=1 U_diag: U(1,1)=0.999799 U(2,2)=0.999907 | offdiag: U(1,2)=-0.001283
-[TIME] iter=1  total=1.345ms  form_G=0.330ms  build_sa_focks=0.118ms  build_sa_focks_MO=0.021ms  compute_sa_energies=0.054ms  compute_weighting_factors=0.015ms  form_F=0.105ms  build_generalized_fock=0.014ms  form_C=0.516ms  form_D=0.021ms  build_base_densities=0.008ms  gvb_fon_step=0.067ms  jk_compute_sa=0.071ms  xc_compute_sa_uv=0.007ms
+[TIME] iter=1  total=1.036ms  form_G=0.307ms  build_sa_focks=0.122ms  build_sa_focks_MO=0.020ms  compute_sa_energies=0.039ms  compute_weighting_factors=0.014ms  form_F=0.092ms  build_generalized_fock=0.014ms  form_C=0.282ms  form_D=0.021ms  build_base_densities=0.008ms  gvb_fon_step=0.056ms  jk_compute_sa=0.074ms  xc_compute_sa_uv=0.007ms
    @REKS iter   1:    -7.91763168007548   -7.91763e+00   8.03336e-03 SHIFT
   [E_MICRO] iter=2 E[|a,a_|]=-7.9685046499 E[|b,b_|]=-7.3391246691 E[|a,b_|]=-7.8746382823 E[|a,b|]=-7.8774231022
   [C_MICRO] iter=2 C[|a,a_|]=0.4999999975 C[|b,b_|]=0.0000000025 C[|a,b_|]=0.9999998742 C[|a,b|]=-0.4999998742
@@ -20176,7 +20176,7 @@ Scratch directory: /tmp/
            virt[   6]   +0.0001   -0.0009   +0.0060   +0.0000   +0.0000   -0.0016   +1.0000
   [FORM_C] iter=2 post_diag: eps= -0.380582 -0.165351 max_mix=0.0111 mix_target=14 swaps=0
   [FORM_C] iter=2 U_diag: U(1,1)=0.999922 U(2,2)=0.999965 | offdiag: U(1,2)=-0.001270
-[TIME] iter=2  total=1.369ms  form_G=0.332ms  build_sa_focks=0.125ms  build_sa_focks_MO=0.023ms  compute_sa_energies=0.052ms  compute_weighting_factors=0.019ms  form_F=0.118ms  build_generalized_fock=0.018ms  form_C=0.424ms  form_D=0.031ms  build_base_densities=0.013ms  gvb_fon_step=0.038ms  jk_compute_sa=0.071ms  xc_compute_sa_uv=0.007ms
+[TIME] iter=2  total=0.950ms  form_G=0.235ms  build_sa_focks=0.102ms  build_sa_focks_MO=0.014ms  compute_sa_energies=0.032ms  compute_weighting_factors=0.011ms  form_F=0.103ms  build_generalized_fock=0.013ms  form_C=0.274ms  form_D=0.019ms  build_base_densities=0.006ms  gvb_fon_step=0.026ms  jk_compute_sa=0.062ms  xc_compute_sa_uv=0.005ms
    @REKS iter   2:    -7.92017905493242   -2.54737e-03   4.59987e-03 SHIFT
   [E_MICRO] iter=3 E[|a,a_|]=-7.9692384284 E[|b,b_|]=-7.3399133468 E[|a,b_|]=-7.8756155563 E[|a,b|]=-7.8782495749
   [C_MICRO] iter=3 C[|a,a_|]=0.4999999975 C[|b,b_|]=0.0000000025 C[|a,b_|]=0.9999998742 C[|a,b|]=-0.4999998742
@@ -20197,7 +20197,7 @@ Scratch directory: /tmp/
   [F_REKS] iter=3 GVB(0,1)[1,2]=-0.215008 maxoff=0.000657 max_ca=0.000203 max_av=0.015726
   [PR] iter=3 PR_min=1.011034
   [ORB-DIIS] iter=3 form_C: applied expm(K), max|kappa_cum|=0.0166
-[TIME] iter=3  total=1.001ms  form_G=0.301ms  build_sa_focks=0.116ms  build_sa_focks_MO=0.019ms  compute_sa_energies=0.046ms  compute_weighting_factors=0.015ms  form_F=0.109ms  build_generalized_fock=0.015ms  form_C=0.067ms  form_D=0.025ms  build_base_densities=0.010ms  gvb_fon_step=0.033ms  jk_compute_sa=0.065ms  xc_compute_sa_uv=0.008ms
+[TIME] iter=3  total=0.672ms  form_G=0.224ms  build_sa_focks=0.096ms  build_sa_focks_MO=0.014ms  compute_sa_energies=0.032ms  compute_weighting_factors=0.010ms  form_F=0.092ms  build_generalized_fock=0.013ms  form_C=0.023ms  form_D=0.017ms  build_base_densities=0.006ms  gvb_fon_step=0.024ms  jk_compute_sa=0.058ms  xc_compute_sa_uv=0.006ms
    @REKS iter   3:    -7.92110998175317   -9.30927e-04   2.83142e-03 ORB-GVB-DIIS
   [E_MICRO] iter=4 E[|a,a_|]=-7.9697093299 E[|b,b_|]=-7.3414574894 E[|a,b_|]=-7.8762968191 E[|a,b|]=-7.8787511073
   [C_MICRO] iter=4 C[|a,a_|]=0.4999999975 C[|b,b_|]=0.0000000025 C[|a,b_|]=0.9999998742 C[|a,b|]=-0.4999998742
@@ -20218,7 +20218,7 @@ Scratch directory: /tmp/
   [F_REKS] iter=4 GVB(0,1)[1,2]=-0.215324 maxoff=0.000375 max_ca=0.000129 max_av=0.003780
   [PR] iter=4 PR_min=1.010666
   [ORB-DIIS] iter=4 form_C: applied expm(K), max|kappa_cum|=0.0250
-[TIME] iter=4  total=1.011ms  form_G=0.348ms  build_sa_focks=0.118ms  build_sa_focks_MO=0.021ms  compute_sa_energies=0.068ms  compute_weighting_factors=0.017ms  form_F=0.177ms  build_generalized_fock=0.015ms  form_C=0.037ms  form_D=0.030ms  build_base_densities=0.012ms  gvb_fon_step=0.042ms  jk_compute_sa=0.068ms  xc_compute_sa_uv=0.007ms
+[TIME] iter=4  total=0.654ms  form_G=0.230ms  build_sa_focks=0.096ms  build_sa_focks_MO=0.014ms  compute_sa_energies=0.035ms  compute_weighting_factors=0.012ms  form_F=0.089ms  build_generalized_fock=0.012ms  form_C=0.019ms  form_D=0.017ms  build_base_densities=0.006ms  gvb_fon_step=0.026ms  jk_compute_sa=0.057ms  xc_compute_sa_uv=0.006ms
    @REKS iter   4:    -7.92177592909690   -6.65947e-04   6.83628e-04 ORB-GVB-DIIS
   [E_MICRO] iter=5 E[|a,a_|]=-7.9697135300 E[|b,b_|]=-7.3427712412 E[|a,b_|]=-7.8763339902 E[|a,b|]=-7.8787143558
   [C_MICRO] iter=5 C[|a,a_|]=0.4999999975 C[|b,b_|]=0.0000000025 C[|a,b_|]=0.9999998742 C[|a,b|]=-0.4999998742
@@ -20239,7 +20239,7 @@ Scratch directory: /tmp/
   [F_REKS] iter=5 GVB(0,1)[1,2]=-0.215505 maxoff=0.000082 max_ca=0.000060 max_av=0.000633
   [PR] iter=5 PR_min=1.010365
   [ORB-DIIS] iter=5 form_C: applied expm(K), max|kappa_cum|=0.0288
-[TIME] iter=5  total=0.747ms  form_G=0.270ms  build_sa_focks=0.110ms  build_sa_focks_MO=0.019ms  compute_sa_energies=0.037ms  compute_weighting_factors=0.013ms  form_F=0.106ms  build_generalized_fock=0.015ms  form_C=0.023ms  form_D=0.022ms  build_base_densities=0.008ms  gvb_fon_step=0.033ms  jk_compute_sa=0.065ms  xc_compute_sa_uv=0.006ms
+[TIME] iter=5  total=0.687ms  form_G=0.227ms  build_sa_focks=0.094ms  build_sa_focks_MO=0.014ms  compute_sa_energies=0.033ms  compute_weighting_factors=0.011ms  form_F=0.090ms  build_generalized_fock=0.012ms  form_C=0.022ms  form_D=0.016ms  build_base_densities=0.007ms  gvb_fon_step=0.023ms  jk_compute_sa=0.057ms  xc_compute_sa_uv=0.005ms
    @REKS iter   5:    -7.92183357601041   -5.76469e-05   8.16208e-05 ORB-GVB-DIIS
   [E_MICRO] iter=6 E[|a,a_|]=-7.9697530723 E[|b,b_|]=-7.3434303833 E[|a,b_|]=-7.8763269732 E[|a,b|]=-7.8787354246
   [C_MICRO] iter=6 C[|a,a_|]=0.4999999975 C[|b,b_|]=0.0000000025 C[|a,b_|]=0.9999998742 C[|a,b|]=-0.4999998742
@@ -20260,7 +20260,7 @@ Scratch directory: /tmp/
   [F_REKS] iter=6 GVB(0,1)[1,2]=-0.215616 maxoff=0.000075 max_ca=0.000010 max_av=0.000101
   [PR] iter=6 PR_min=1.010417
   [ORB-DIIS] iter=6 form_C: applied expm(K), max|kappa_cum|=0.0291
-[TIME] iter=6  total=0.730ms  form_G=0.254ms  build_sa_focks=0.102ms  build_sa_focks_MO=0.016ms  compute_sa_energies=0.042ms  compute_weighting_factors=0.011ms  form_F=0.100ms  build_generalized_fock=0.014ms  form_C=0.023ms  form_D=0.020ms  build_base_densities=0.007ms  gvb_fon_step=0.029ms  jk_compute_sa=0.061ms  xc_compute_sa_uv=0.006ms
+[TIME] iter=6  total=0.712ms  form_G=0.246ms  build_sa_focks=0.104ms  build_sa_focks_MO=0.015ms  compute_sa_energies=0.035ms  compute_weighting_factors=0.012ms  form_F=0.099ms  build_generalized_fock=0.012ms  form_C=0.019ms  form_D=0.018ms  build_base_densities=0.007ms  gvb_fon_step=0.027ms  jk_compute_sa=0.063ms  xc_compute_sa_uv=0.006ms
    @REKS iter   6:    -7.92183579578931   -2.21978e-06   1.63458e-05 ORB-GVB-DIIS
   [E_MICRO] iter=7 E[|a,a_|]=-7.9697434573 E[|b,b_|]=-7.3434450797 E[|a,b_|]=-7.8763291579 E[|a,b|]=-7.8787300805
   [C_MICRO] iter=7 C[|a,a_|]=0.4999999975 C[|b,b_|]=0.0000000025 C[|a,b_|]=0.9999998742 C[|a,b|]=-0.4999998742
@@ -20281,7 +20281,7 @@ Scratch directory: /tmp/
   [F_REKS] iter=7 GVB(0,1)[1,2]=-0.215615 maxoff=0.000006 max_ca=0.000002 max_av=0.000026
   [PR] iter=7 PR_min=1.010366
   [ORB-DIIS] iter=7 form_C: applied expm(K), max|kappa_cum|=0.0292
-[TIME] iter=7  total=0.727ms  form_G=0.254ms  build_sa_focks=0.102ms  build_sa_focks_MO=0.015ms  compute_sa_energies=0.043ms  compute_weighting_factors=0.013ms  form_F=0.107ms  build_generalized_fock=0.013ms  form_C=0.023ms  form_D=0.020ms  build_base_densities=0.006ms  gvb_fon_step=0.029ms  jk_compute_sa=0.060ms  xc_compute_sa_uv=0.006ms
+[TIME] iter=7  total=0.707ms  form_G=0.240ms  build_sa_focks=0.102ms  build_sa_focks_MO=0.014ms  compute_sa_energies=0.034ms  compute_weighting_factors=0.011ms  form_F=0.104ms  build_generalized_fock=0.014ms  form_C=0.020ms  form_D=0.018ms  build_base_densities=0.007ms  gvb_fon_step=0.027ms  jk_compute_sa=0.061ms  xc_compute_sa_uv=0.006ms
    @REKS iter   7:    -7.92183584506374   -4.92744e-08   5.17565e-06 ORB-GVB-DIIS
   [E_MICRO] iter=8 E[|a,a_|]=-7.9697411646 E[|b,b_|]=-7.3434456315 E[|a,b_|]=-7.8763315535 E[|a,b|]=-7.8787325696
   [C_MICRO] iter=8 C[|a,a_|]=0.4999999975 C[|b,b_|]=0.0000000025 C[|a,b_|]=0.9999998742 C[|a,b|]=-0.4999998742
@@ -20302,7 +20302,7 @@ Scratch directory: /tmp/
   [F_REKS] iter=8 GVB(0,1)[1,2]=-0.215616 maxoff=0.000002 max_ca=0.000000 max_av=0.000006
   [PR] iter=8 PR_min=1.010367
   [ORB-DIIS] iter=8 form_C: applied expm(K), max|kappa_cum|=0.0292
-[TIME] iter=8  total=0.847ms  form_G=0.306ms  build_sa_focks=0.109ms  build_sa_focks_MO=0.017ms  compute_sa_energies=0.050ms  compute_weighting_factors=0.015ms  form_F=0.135ms  build_generalized_fock=0.013ms  form_C=0.027ms  form_D=0.025ms  build_base_densities=0.009ms  gvb_fon_step=0.031ms  jk_compute_sa=0.065ms  xc_compute_sa_uv=0.006ms
+[TIME] iter=8  total=0.696ms  form_G=0.237ms  build_sa_focks=0.102ms  build_sa_focks_MO=0.014ms  compute_sa_energies=0.035ms  compute_weighting_factors=0.011ms  form_F=0.097ms  build_generalized_fock=0.012ms  form_C=0.017ms  form_D=0.018ms  build_base_densities=0.007ms  gvb_fon_step=0.026ms  jk_compute_sa=0.061ms  xc_compute_sa_uv=0.006ms
    @REKS iter   8:    -7.92183584971455   -4.65080e-09   8.11078e-07 ORB-GVB-DIIS
   [E_MICRO] iter=9 E[|a,a_|]=-7.9697411815 E[|b,b_|]=-7.3434431119 E[|a,b_|]=-7.8763316412 E[|a,b|]=-7.8787327614
   [C_MICRO] iter=9 C[|a,a_|]=0.4999999975 C[|b,b_|]=0.0000000025 C[|a,b_|]=0.9999998742 C[|a,b|]=-0.4999998742
@@ -20323,7 +20323,7 @@ Scratch directory: /tmp/
   [F_REKS] iter=9 GVB(0,1)[1,2]=-0.215618 maxoff=0.000000 max_ca=0.000000 max_av=0.000001
   [PR] iter=9 PR_min=1.010369
   [ORB-DIIS] iter=9 form_C: applied expm(K), max|kappa_cum|=0.0292
-[TIME] iter=9  total=0.705ms  form_G=0.243ms  build_sa_focks=0.102ms  build_sa_focks_MO=0.016ms  compute_sa_energies=0.033ms  compute_weighting_factors=0.012ms  form_F=0.104ms  build_generalized_fock=0.012ms  form_C=0.022ms  form_D=0.020ms  build_base_densities=0.007ms  gvb_fon_step=0.028ms  jk_compute_sa=0.060ms  xc_compute_sa_uv=0.006ms
+[TIME] iter=9  total=0.691ms  form_G=0.236ms  build_sa_focks=0.102ms  build_sa_focks_MO=0.014ms  compute_sa_energies=0.034ms  compute_weighting_factors=0.011ms  form_F=0.097ms  build_generalized_fock=0.014ms  form_C=0.017ms  form_D=0.018ms  build_base_densities=0.006ms  gvb_fon_step=0.025ms  jk_compute_sa=0.062ms  xc_compute_sa_uv=0.006ms
    @REKS iter   9:    -7.92183584995525   -2.40706e-10   2.31980e-07 ORB-GVB-DIIS
   [E_MICRO] iter=10 E[|a,a_|]=-7.9697412426 E[|b,b_|]=-7.3434420868 E[|a,b_|]=-7.8763314924 E[|a,b|]=-7.8787325248
   [C_MICRO] iter=10 C[|a,a_|]=0.4999999975 C[|b,b_|]=0.0000000025 C[|a,b_|]=0.9999998742 C[|a,b|]=-0.4999998742
@@ -20344,7 +20344,7 @@ Scratch directory: /tmp/
   [F_REKS] iter=10 GVB(0,1)[1,2]=-0.215618 maxoff=0.000000 max_ca=0.000000 max_av=0.000000
   [PR] iter=10 PR_min=1.010369
   [ORB-DIIS] iter=10 form_C: applied expm(K), max|kappa_cum|=0.0292
-[TIME] iter=10  total=0.699ms  form_G=0.241ms  build_sa_focks=0.100ms  build_sa_focks_MO=0.014ms  compute_sa_energies=0.036ms  compute_weighting_factors=0.011ms  form_F=0.104ms  build_generalized_fock=0.013ms  form_C=0.020ms  form_D=0.019ms  build_base_densities=0.008ms  gvb_fon_step=0.027ms  jk_compute_sa=0.060ms  xc_compute_sa_uv=0.006ms
+[TIME] iter=10  total=0.663ms  form_G=0.227ms  build_sa_focks=0.095ms  build_sa_focks_MO=0.013ms  compute_sa_energies=0.037ms  compute_weighting_factors=0.010ms  form_F=0.102ms  build_generalized_fock=0.012ms  form_C=0.017ms  form_D=0.017ms  build_base_densities=0.007ms  gvb_fon_step=0.023ms  jk_compute_sa=0.058ms  xc_compute_sa_uv=0.006ms
    @REKS iter  10:    -7.92183584996710   -1.18519e-11   3.25790e-08 ORB-GVB-DIIS
   [E_MICRO] iter=11 E[|a,a_|]=-7.9697412776 E[|b,b_|]=-7.3434422800 E[|a,b_|]=-7.8763314817 E[|a,b|]=-7.8787325384
   [C_MICRO] iter=11 C[|a,a_|]=0.4999999975 C[|b,b_|]=0.0000000025 C[|a,b_|]=0.9999998742 C[|a,b|]=-0.4999998742
@@ -20365,7 +20365,7 @@ Scratch directory: /tmp/
   [F_REKS] iter=11 GVB(0,1)[1,2]=-0.215618 maxoff=0.000000 max_ca=0.000000 max_av=0.000000
   [PR] iter=11 PR_min=1.010369
   [ORB-DIIS] iter=11 form_C: applied expm(K), max|kappa_cum|=0.0292
-[TIME] iter=11  total=0.699ms  form_G=0.239ms  build_sa_focks=0.101ms  build_sa_focks_MO=0.016ms  compute_sa_energies=0.034ms  compute_weighting_factors=0.011ms  form_F=0.110ms  build_generalized_fock=0.012ms  form_C=0.021ms  form_D=0.019ms  build_base_densities=0.006ms  gvb_fon_step=0.028ms  jk_compute_sa=0.059ms  xc_compute_sa_uv=0.006ms
+[TIME] iter=11  total=0.653ms  form_G=0.219ms  build_sa_focks=0.095ms  build_sa_focks_MO=0.013ms  compute_sa_energies=0.031ms  compute_weighting_factors=0.011ms  form_F=0.095ms  build_generalized_fock=0.012ms  form_C=0.015ms  form_D=0.016ms  build_base_densities=0.006ms  gvb_fon_step=0.024ms  jk_compute_sa=0.057ms  xc_compute_sa_uv=0.005ms
    @REKS iter  11:    -7.92183584996728   -1.74971e-13   5.81036e-09 ORB-GVB-DIIS
   [E_MICRO] iter=12 E[|a,a_|]=-7.9697412727 E[|b,b_|]=-7.3434423090 E[|a,b_|]=-7.8763314850 E[|a,b|]=-7.8787325402
   [C_MICRO] iter=12 C[|a,a_|]=0.4999999975 C[|b,b_|]=0.0000000025 C[|a,b_|]=0.9999998742 C[|a,b|]=-0.4999998742
@@ -20386,7 +20386,7 @@ Scratch directory: /tmp/
   [F_REKS] iter=12 GVB(0,1)[1,2]=-0.215618 maxoff=0.000000 max_ca=0.000000 max_av=0.000000
   [PR] iter=12 PR_min=1.010369
   [ORB-DIIS] iter=12 form_C: applied expm(K), max|kappa_cum|=0.0292
-[TIME] iter=12  total=0.679ms  form_G=0.236ms  build_sa_focks=0.098ms  build_sa_focks_MO=0.015ms  compute_sa_energies=0.035ms  compute_weighting_factors=0.012ms  form_F=0.105ms  build_generalized_fock=0.012ms  form_C=0.018ms  form_D=0.018ms  build_base_densities=0.007ms  gvb_fon_step=0.026ms  jk_compute_sa=0.059ms  xc_compute_sa_uv=0.006ms
+[TIME] iter=12  total=0.655ms  form_G=0.219ms  build_sa_focks=0.095ms  build_sa_focks_MO=0.013ms  compute_sa_energies=0.031ms  compute_weighting_factors=0.010ms  form_F=0.097ms  build_generalized_fock=0.012ms  form_C=0.016ms  form_D=0.017ms  build_base_densities=0.006ms  gvb_fon_step=0.023ms  jk_compute_sa=0.058ms  xc_compute_sa_uv=0.005ms
    @REKS iter  12:    -7.92183584996729   -7.10543e-15   1.86836e-09 ORB-GVB-DIIS
 
   Energy and wave function converged.
@@ -20423,11 +20423,11 @@ Scratch directory: /tmp/
     One-Electron Energy =                 -12.2333011892696835
     Two-Electron Energy =                   3.3192580692961471
     Total Energy =                         -7.9218358499672856
-[TIME] SCF SUMMARY  iters=12  total=0.017s  form_G=0.003s  build_sa_focks=0.001s  build_sa_focks_MO=0.000s  compute_sa_energies=0.001s  compute_weighting_factors=0.000s  form_F=0.001s  build_generalized_fock=0.000s  form_C=0.001s  form_D=0.000s  build_base_densities=0.000s  gvb_fon_step=0.000s  jk_compute_sa=0.001s  xc_compute_sa_uv=0.000s
-[TIME] SCF SUMMARY f_jk/f_xc  total=0.017s  jk=0.001s (4.4%)  xc=0.000s (0.4%)  other=0.016s (95.1%)
+[TIME] SCF SUMMARY  iters=12  total=0.015s  form_G=0.003s  build_sa_focks=0.001s  build_sa_focks_MO=0.000s  compute_sa_energies=0.000s  compute_weighting_factors=0.000s  form_F=0.001s  build_generalized_fock=0.000s  form_C=0.001s  form_D=0.000s  build_base_densities=0.000s  gvb_fon_step=0.000s  jk_compute_sa=0.001s  xc_compute_sa_uv=0.000s
+[TIME] SCF SUMMARY f_jk/f_xc  total=0.015s  jk=0.001s (5.0%)  xc=0.000s (0.5%)  other=0.014s (94.5%)
 [TIME] SCF SUMMARY   jk:  jk_compute_sa=0.001s
 [TIME] SCF SUMMARY   xc:  xc_compute_sa_uv=0.000s
-[MEM] SCF SUMMARY  rss=0.173GiB  peak=0.225GiB  base=0.075GiB
+[MEM] SCF SUMMARY  rss=0.137GiB  peak=0.188GiB  base=0.072GiB
 
   ==> REKS Memory Footprint (converged SCF) <==
 
@@ -20478,7 +20478,7 @@ Scratch directory: /tmp/
     jk_->wK()                    0                 0 x 0         0.000
     ---------------------------------------------------------------------
     TOTAL                                                        0.000
-    [MEM] rss=0.173GiB  peak=0.225GiB
+    [MEM] rss=0.137GiB  peak=0.188GiB
 
 
    => SA-REKS energy decomposition <=
@@ -20513,55 +20513,55 @@ Scratch directory: /tmp/
   SI overlap diagonal: max_K |sum_L C_L(K) - S_KK| = 0.000e+00 over 3 configs
 
   SI Eigenproblem: standard (S = I), dimension 3
-[TIME] POST-SCF (compute_si done)  total=0.554ms  compute_si=0.400ms  fon_relax=0.015ms  compute_SI_energies=0.104ms  si_selector_packs=0.013ms  si_build_hamiltonian_overlap=0.028ms  si_diagonalize=0.042ms  jk_compute_active_eri=0.037ms  xc_compute_si=0.005ms
-[TIME] compute_si f_jk/f_xc  total=0.001s  jk=0.000s (6.7%)  xc=0.000s (0.9%)  other=0.001s (92.4%)
+[TIME] POST-SCF (compute_si done)  total=0.641ms  compute_si=0.496ms  fon_relax=0.013ms  compute_SI_energies=0.094ms  si_selector_packs=0.015ms  si_build_hamiltonian_overlap=0.037ms  si_diagonalize=0.021ms  jk_compute_active_eri=0.032ms  xc_compute_si=0.005ms
+[TIME] compute_si f_jk/f_xc  total=0.001s  jk=0.000s (5.0%)  xc=0.000s (0.8%)  other=0.001s (94.2%)
 [TIME] compute_si   jk:  jk_compute_active_eri=0.000s
 [TIME] compute_si   xc:  xc_compute_si=0.000s
-[MEM] POST-SCF (compute_si done)  rss=0.173GiB  peak=0.225GiB  use=0.043GiB
+[MEM] POST-SCF (compute_si done)  rss=0.137GiB  peak=0.188GiB  use=0.041GiB
 [MEM] catalog overlay new=0.000GiB again=0.000GiB resident=0.000GiB maps=0 read=0.00s
-[MEM]   compute_si                     in=   0.173GiB  out=   0.173GiB  d= +0.000GiB  peak=   0.225GiB   use=   0.069->   0.043GiB  calls=1
-[MEM]   fon_relax                      in=   0.173GiB  out=   0.173GiB  d= +0.000GiB  peak=   0.225GiB   use=   0.069->   0.069GiB  calls=1
-[MEM]   compute_SI_energies            in=   0.173GiB  out=   0.173GiB  d= +0.000GiB  peak=   0.225GiB   use=   0.043->   0.043GiB  calls=1
-[MEM]   si_selector_packs              in=   0.173GiB  out=   0.173GiB  d= +0.000GiB  peak=   0.225GiB   use=   0.043->   0.043GiB  calls=1
-[MEM]   si_build_hamiltonian_overlap   in=   0.173GiB  out=   0.173GiB  d= +0.000GiB  peak=   0.225GiB   use=   0.043->   0.043GiB  calls=1
-[MEM]   si_diagonalize                 in=   0.173GiB  out=   0.173GiB  d= +0.000GiB  peak=   0.225GiB   use=   0.043->   0.043GiB  calls=1
-[MEM]   jk_compute_active_eri          in=   0.173GiB  out=   0.173GiB  d= +0.000GiB  peak=   0.225GiB   use=   0.069->   0.069GiB  calls=1
-[MEM]   xc_compute_si                  in=   0.173GiB  out=   0.173GiB  d= +0.000GiB  peak=   0.225GiB   use=   0.069->   0.069GiB  calls=1
-[TIME] POST-SCF (state_properties done)  total=1.197ms  compute_si=0.400ms  fon_relax=0.015ms  compute_SI_energies=0.104ms  si_selector_packs=0.013ms  si_build_hamiltonian_overlap=0.028ms  si_diagonalize=0.042ms  property_cache=0.530ms  state_properties=0.007ms  build_diabatic_rdm=0.015ms  jk_compute_active_eri=0.037ms  xc_compute_si=0.005ms
-[TIME] state_properties f_jk/f_xc  total=0.001s  jk=0.000s (3.1%)  xc=0.000s (0.4%)  other=0.001s (96.5%)
+[MEM]   compute_si                     in=   0.137GiB  out=   0.137GiB  d= +0.000GiB  peak=   0.188GiB   use=   0.068->   0.041GiB  calls=1
+[MEM]   fon_relax                      in=   0.137GiB  out=   0.137GiB  d= +0.000GiB  peak=   0.188GiB   use=   0.068->   0.068GiB  calls=1
+[MEM]   compute_SI_energies            in=   0.137GiB  out=   0.137GiB  d= +0.000GiB  peak=   0.188GiB   use=   0.041->   0.041GiB  calls=1
+[MEM]   si_selector_packs              in=   0.137GiB  out=   0.137GiB  d= +0.000GiB  peak=   0.188GiB   use=   0.041->   0.041GiB  calls=1
+[MEM]   si_build_hamiltonian_overlap   in=   0.137GiB  out=   0.137GiB  d= +0.000GiB  peak=   0.188GiB   use=   0.041->   0.041GiB  calls=1
+[MEM]   si_diagonalize                 in=   0.137GiB  out=   0.137GiB  d= +0.000GiB  peak=   0.188GiB   use=   0.041->   0.041GiB  calls=1
+[MEM]   jk_compute_active_eri          in=   0.137GiB  out=   0.137GiB  d= +0.000GiB  peak=   0.188GiB   use=   0.068->   0.068GiB  calls=1
+[MEM]   xc_compute_si                  in=   0.137GiB  out=   0.137GiB  d= +0.000GiB  peak=   0.188GiB   use=   0.068->   0.068GiB  calls=1
+[TIME] POST-SCF (state_properties done)  total=1.296ms  compute_si=0.496ms  fon_relax=0.013ms  compute_SI_energies=0.094ms  si_selector_packs=0.015ms  si_build_hamiltonian_overlap=0.037ms  si_diagonalize=0.021ms  property_cache=0.540ms  state_properties=0.010ms  build_diabatic_rdm=0.016ms  jk_compute_active_eri=0.032ms  xc_compute_si=0.005ms
+[TIME] state_properties f_jk/f_xc  total=0.001s  jk=0.000s (2.5%)  xc=0.000s (0.4%)  other=0.001s (97.1%)
 [TIME] state_properties   jk:  jk_compute_active_eri=0.000s
 [TIME] state_properties   xc:  xc_compute_si=0.000s
-[MEM] POST-SCF (state_properties done)  rss=0.173GiB  peak=0.225GiB  use=0.043GiB
+[MEM] POST-SCF (state_properties done)  rss=0.137GiB  peak=0.188GiB  use=0.041GiB
 [MEM] catalog overlay new=0.000GiB again=0.000GiB resident=0.000GiB maps=0 read=0.00s
-[MEM]   compute_si                     in=   0.173GiB  out=   0.173GiB  d= +0.000GiB  peak=   0.225GiB   use=   0.069->   0.043GiB  calls=1
-[MEM]   fon_relax                      in=   0.173GiB  out=   0.173GiB  d= +0.000GiB  peak=   0.225GiB   use=   0.069->   0.069GiB  calls=1
-[MEM]   compute_SI_energies            in=   0.173GiB  out=   0.173GiB  d= +0.000GiB  peak=   0.225GiB   use=   0.043->   0.043GiB  calls=1
-[MEM]   si_selector_packs              in=   0.173GiB  out=   0.173GiB  d= +0.000GiB  peak=   0.225GiB   use=   0.043->   0.043GiB  calls=1
-[MEM]   si_build_hamiltonian_overlap   in=   0.173GiB  out=   0.173GiB  d= +0.000GiB  peak=   0.225GiB   use=   0.043->   0.043GiB  calls=1
-[MEM]   si_diagonalize                 in=   0.173GiB  out=   0.173GiB  d= +0.000GiB  peak=   0.225GiB   use=   0.043->   0.043GiB  calls=1
-[MEM]   property_cache                 in=   0.173GiB  out=   0.173GiB  d= +0.000GiB  peak=   0.225GiB   use=   0.043->   0.043GiB  calls=1
-[MEM]   state_properties               in=   0.173GiB  out=   0.173GiB  d= +0.000GiB  peak=   0.225GiB   use=   0.043->   0.043GiB  calls=1
-[MEM]   build_diabatic_rdm             in=   0.173GiB  out=   0.173GiB  d= +0.000GiB  peak=   0.225GiB   use=   0.043->   0.043GiB  calls=1
-[MEM]   jk_compute_active_eri          in=   0.173GiB  out=   0.173GiB  d= +0.000GiB  peak=   0.225GiB   use=   0.069->   0.069GiB  calls=1
-[MEM]   xc_compute_si                  in=   0.173GiB  out=   0.173GiB  d= +0.000GiB  peak=   0.225GiB   use=   0.069->   0.069GiB  calls=1
-[TIME] POST-SCF (state_natural done)  total=1.275ms  compute_si=0.400ms  fon_relax=0.015ms  compute_SI_energies=0.104ms  si_selector_packs=0.013ms  si_build_hamiltonian_overlap=0.028ms  si_diagonalize=0.042ms  property_cache=0.530ms  state_properties=0.007ms  state_natural=0.010ms  build_diabatic_rdm=0.015ms  jk_compute_active_eri=0.037ms  xc_compute_si=0.005ms
-[TIME] state_natural f_jk/f_xc  total=0.001s  jk=0.000s (2.9%)  xc=0.000s (0.4%)  other=0.001s (96.7%)
+[MEM]   compute_si                     in=   0.137GiB  out=   0.137GiB  d= +0.000GiB  peak=   0.188GiB   use=   0.068->   0.041GiB  calls=1
+[MEM]   fon_relax                      in=   0.137GiB  out=   0.137GiB  d= +0.000GiB  peak=   0.188GiB   use=   0.068->   0.068GiB  calls=1
+[MEM]   compute_SI_energies            in=   0.137GiB  out=   0.137GiB  d= +0.000GiB  peak=   0.188GiB   use=   0.041->   0.041GiB  calls=1
+[MEM]   si_selector_packs              in=   0.137GiB  out=   0.137GiB  d= +0.000GiB  peak=   0.188GiB   use=   0.041->   0.041GiB  calls=1
+[MEM]   si_build_hamiltonian_overlap   in=   0.137GiB  out=   0.137GiB  d= +0.000GiB  peak=   0.188GiB   use=   0.041->   0.041GiB  calls=1
+[MEM]   si_diagonalize                 in=   0.137GiB  out=   0.137GiB  d= +0.000GiB  peak=   0.188GiB   use=   0.041->   0.041GiB  calls=1
+[MEM]   property_cache                 in=   0.137GiB  out=   0.137GiB  d= +0.000GiB  peak=   0.188GiB   use=   0.041->   0.041GiB  calls=1
+[MEM]   state_properties               in=   0.137GiB  out=   0.137GiB  d= +0.000GiB  peak=   0.188GiB   use=   0.041->   0.041GiB  calls=1
+[MEM]   build_diabatic_rdm             in=   0.137GiB  out=   0.137GiB  d= +0.000GiB  peak=   0.188GiB   use=   0.041->   0.041GiB  calls=1
+[MEM]   jk_compute_active_eri          in=   0.137GiB  out=   0.137GiB  d= +0.000GiB  peak=   0.188GiB   use=   0.068->   0.068GiB  calls=1
+[MEM]   xc_compute_si                  in=   0.137GiB  out=   0.137GiB  d= +0.000GiB  peak=   0.188GiB   use=   0.068->   0.068GiB  calls=1
+[TIME] POST-SCF (state_natural done)  total=1.445ms  compute_si=0.496ms  fon_relax=0.013ms  compute_SI_energies=0.094ms  si_selector_packs=0.015ms  si_build_hamiltonian_overlap=0.037ms  si_diagonalize=0.021ms  property_cache=0.540ms  state_properties=0.010ms  state_natural=0.015ms  build_diabatic_rdm=0.016ms  jk_compute_active_eri=0.032ms  xc_compute_si=0.005ms
+[TIME] state_natural f_jk/f_xc  total=0.001s  jk=0.000s (2.2%)  xc=0.000s (0.3%)  other=0.001s (97.4%)
 [TIME] state_natural   jk:  jk_compute_active_eri=0.000s
 [TIME] state_natural   xc:  xc_compute_si=0.000s
-[MEM] POST-SCF (state_natural done)  rss=0.173GiB  peak=0.225GiB  use=0.043GiB
+[MEM] POST-SCF (state_natural done)  rss=0.137GiB  peak=0.188GiB  use=0.041GiB
 [MEM] catalog overlay new=0.000GiB again=0.000GiB resident=0.000GiB maps=0 read=0.00s
-[MEM]   compute_si                     in=   0.173GiB  out=   0.173GiB  d= +0.000GiB  peak=   0.225GiB   use=   0.069->   0.043GiB  calls=1
-[MEM]   fon_relax                      in=   0.173GiB  out=   0.173GiB  d= +0.000GiB  peak=   0.225GiB   use=   0.069->   0.069GiB  calls=1
-[MEM]   compute_SI_energies            in=   0.173GiB  out=   0.173GiB  d= +0.000GiB  peak=   0.225GiB   use=   0.043->   0.043GiB  calls=1
-[MEM]   si_selector_packs              in=   0.173GiB  out=   0.173GiB  d= +0.000GiB  peak=   0.225GiB   use=   0.043->   0.043GiB  calls=1
-[MEM]   si_build_hamiltonian_overlap   in=   0.173GiB  out=   0.173GiB  d= +0.000GiB  peak=   0.225GiB   use=   0.043->   0.043GiB  calls=1
-[MEM]   si_diagonalize                 in=   0.173GiB  out=   0.173GiB  d= +0.000GiB  peak=   0.225GiB   use=   0.043->   0.043GiB  calls=1
-[MEM]   property_cache                 in=   0.173GiB  out=   0.173GiB  d= +0.000GiB  peak=   0.225GiB   use=   0.043->   0.043GiB  calls=1
-[MEM]   state_properties               in=   0.173GiB  out=   0.173GiB  d= +0.000GiB  peak=   0.225GiB   use=   0.043->   0.043GiB  calls=1
-[MEM]   state_natural                  in=   0.173GiB  out=   0.173GiB  d= +0.000GiB  peak=   0.225GiB   use=   0.043->   0.043GiB  calls=1
-[MEM]   build_diabatic_rdm             in=   0.173GiB  out=   0.173GiB  d= +0.000GiB  peak=   0.225GiB   use=   0.043->   0.043GiB  calls=1
-[MEM]   jk_compute_active_eri          in=   0.173GiB  out=   0.173GiB  d= +0.000GiB  peak=   0.225GiB   use=   0.069->   0.069GiB  calls=1
-[MEM]   xc_compute_si                  in=   0.173GiB  out=   0.173GiB  d= +0.000GiB  peak=   0.225GiB   use=   0.069->   0.069GiB  calls=1
+[MEM]   compute_si                     in=   0.137GiB  out=   0.137GiB  d= +0.000GiB  peak=   0.188GiB   use=   0.068->   0.041GiB  calls=1
+[MEM]   fon_relax                      in=   0.137GiB  out=   0.137GiB  d= +0.000GiB  peak=   0.188GiB   use=   0.068->   0.068GiB  calls=1
+[MEM]   compute_SI_energies            in=   0.137GiB  out=   0.137GiB  d= +0.000GiB  peak=   0.188GiB   use=   0.041->   0.041GiB  calls=1
+[MEM]   si_selector_packs              in=   0.137GiB  out=   0.137GiB  d= +0.000GiB  peak=   0.188GiB   use=   0.041->   0.041GiB  calls=1
+[MEM]   si_build_hamiltonian_overlap   in=   0.137GiB  out=   0.137GiB  d= +0.000GiB  peak=   0.188GiB   use=   0.041->   0.041GiB  calls=1
+[MEM]   si_diagonalize                 in=   0.137GiB  out=   0.137GiB  d= +0.000GiB  peak=   0.188GiB   use=   0.041->   0.041GiB  calls=1
+[MEM]   property_cache                 in=   0.137GiB  out=   0.137GiB  d= +0.000GiB  peak=   0.188GiB   use=   0.041->   0.041GiB  calls=1
+[MEM]   state_properties               in=   0.137GiB  out=   0.137GiB  d= +0.000GiB  peak=   0.188GiB   use=   0.041->   0.041GiB  calls=1
+[MEM]   state_natural                  in=   0.137GiB  out=   0.137GiB  d= +0.000GiB  peak=   0.188GiB   use=   0.041->   0.041GiB  calls=1
+[MEM]   build_diabatic_rdm             in=   0.137GiB  out=   0.137GiB  d= +0.000GiB  peak=   0.188GiB   use=   0.041->   0.041GiB  calls=1
+[MEM]   jk_compute_active_eri          in=   0.137GiB  out=   0.137GiB  d= +0.000GiB  peak=   0.188GiB   use=   0.068->   0.068GiB  calls=1
+[MEM]   xc_compute_si                  in=   0.137GiB  out=   0.137GiB  d= +0.000GiB  peak=   0.188GiB   use=   0.068->   0.068GiB  calls=1
 
   ==> State interaction: cassette 0, 3SI-2SA-REKS(2,2) <==
 
@@ -20723,15 +20723,15 @@ Computation Completed
       Primary references of the REKS/SSR methods used in this run and, under Analysis, of the analysis
       methods whose tables were printed (ACS style).
 
-*** tstop() called on constlike at Sat Dec 12 23:12:22 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:49 2026
 Module time:
-	user time   =       0.05 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.04 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       9.68 seconds =       0.16 minutes
-	system time =       0.25 seconds =       0.00 minutes
-	total time  =         10 seconds =       0.17 minutes
+	user time   =       9.26 seconds =       0.15 minutes
+	system time =       0.24 seconds =       0.00 minutes
+	total time  =          9 seconds =       0.15 minutes
     LiH REKS(2,2): one core orbital.......................................................PASSED
     LiH REKS(2,2)/cc-pVDZ SAD E_SA........................................................PASSED
     LiH READ REKS 6-31G into cc-pVDZ E_SA = SAD E_SA......................................PASSED
@@ -20746,7 +20746,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:22 2026
+*** at Sun Dec 13 00:12:49 2026
 
    => Loading Basis Set <=
 
@@ -20943,15 +20943,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:22 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:49 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       9.74 seconds =       0.16 minutes
-	system time =       0.25 seconds =       0.00 minutes
-	total time  =         10 seconds =       0.17 minutes
+	user time   =       9.32 seconds =       0.16 minutes
+	system time =       0.24 seconds =       0.00 minutes
+	total time  =          9 seconds =       0.15 minutes
     extras-only REKS publishes no FON.....................................................PASSED
   Threads set to 1 by Python driver.
 
@@ -20964,7 +20964,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:22 2026
+*** at Sun Dec 13 00:12:49 2026
 
    => Loading Basis Set <=
 
@@ -21326,21 +21326,21 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:22 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:49 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       9.80 seconds =       0.16 minutes
-	system time =       0.26 seconds =       0.00 minutes
-	total time  =         10 seconds =       0.17 minutes
+	user time   =       9.38 seconds =       0.16 minutes
+	system time =       0.24 seconds =       0.00 minutes
+	total time  =          9 seconds =       0.15 minutes
     REKS(2,2) publishes its FON...........................................................PASSED
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h2_extras_only.npy> to </tmp/output.h2_read.32175.180.npy> for internal processing
+ Copying restart file <h2_extras_only.npy> to </tmp/output.h2_read.74886.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -21349,7 +21349,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:22 2026
+*** at Sun Dec 13 00:12:49 2026
 
    => Loading Basis Set <=
 
@@ -21524,7 +21524,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-2 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h2_read.32175.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h2_read.74886.180.npy, no projection.
 
   REKS READ: saved wavefunction has no FON slot; falling back to default (cold-start convergence expected)
   ==> Integral Setup <==
@@ -21720,15 +21720,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:22 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:49 2026
 Module time:
-	user time   =       0.03 seconds =       0.00 minutes
+	user time   =       0.02 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       9.85 seconds =       0.16 minutes
-	system time =       0.26 seconds =       0.00 minutes
-	total time  =         10 seconds =       0.17 minutes
+	user time   =       9.42 seconds =       0.16 minutes
+	system time =       0.25 seconds =       0.00 minutes
+	total time  =          9 seconds =       0.15 minutes
     READ extras-only REKS into REKS(2,2) E_SA = SAD E_SA..................................PASSED
 
 Scratch directory: /tmp/
@@ -21740,7 +21740,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:22 2026
+*** at Sun Dec 13 00:12:49 2026
 
    => Loading Basis Set <=
 
@@ -21852,8 +21852,8 @@ Scratch directory: /tmp/
                         Total Energy        Delta E     RMS |[F,P]|
 
    @RHF iter SAD:    -0.78065238395916   -7.80652e-01   0.00000e+00 
-   @RHF iter   1:    -1.03536521386192   -2.54713e-01   6.00099e-03 ADIIS/DIIS
-   @RHF iter   2:    -1.03581438849953   -4.49175e-04   9.57171e-04 ADIIS/DIIS
+   @RHF iter   1:    -1.03536521386192   -2.54713e-01   6.00099e-03 DIIS/ADIIS
+   @RHF iter   2:    -1.03581438849953   -4.49175e-04   9.57171e-04 DIIS/ADIIS
    @RHF iter   3:    -1.03582610569798   -1.17172e-05   4.58391e-06 DIIS
    @RHF iter   4:    -1.03582610596669   -2.68711e-10   4.85896e-10 DIIS
   Energy and wave function converged.
@@ -21909,15 +21909,15 @@ Properties computed using the SCF density matrix
 
  ------------------------------------------------------------------------------------
 
-*** tstop() called on constlike at Sat Dec 12 23:12:22 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:49 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       9.91 seconds =       0.17 minutes
-	system time =       0.26 seconds =       0.00 minutes
-	total time  =         10 seconds =       0.17 minutes
+	user time   =       9.48 seconds =       0.16 minutes
+	system time =       0.25 seconds =       0.00 minutes
+	total time  =          9 seconds =       0.15 minutes
 
 Scratch directory: /tmp/
   gradient: seeding orbital guess from h2_rhf_631g.npy (GUESS set to READ).
@@ -21943,9 +21943,9 @@ Scratch directory: /tmp/
 
     -----------------------------------------------------------------------
           Psi4: An Open-Source Ab Initio Electronic Structure Package
-                               Psi4 1.12a1.dev728 
+                               Psi4 1.12a1.dev730 
 
-                         Git: Rev {kk/reks.v42} 7293e22 
+                         Git: Rev {kk/reks.v42} ba5f806 
 
 
     D. G. A. Smith, L. A. Burns, A. C. Simmonett, R. M. Parrish,
@@ -21974,9 +21974,9 @@ Scratch directory: /tmp/
     -----------------------------------------------------------------------
 
 
-    Psi4 started on: Saturday, 12 December 2026 11:12PM
+    Psi4 started on: Sunday, 13 December 2026 12:12AM
 
-    Process ID: 32175
+    Process ID: 74886
     Host:       constlike
     PSIDATADIR: /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4
     Memory:     500.0 MiB
@@ -22050,7 +22050,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:23 2026
+*** at Sun Dec 13 00:12:50 2026
 
    => Loading Basis Set <=
 
@@ -22226,7 +22226,7 @@ Scratch directory: /tmp/
     atoms 1-2 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
   GUESS READ: active window [0, 1] -> MO columns [0, 1] (swaps [])
-  Reading orbitals from file /tmp/h2_read.32175.180.npy, no projection.
+  Reading orbitals from file /tmp/h2_read.74886.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -22422,25 +22422,25 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:23 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:50 2026
 Module time:
-	user time   =       0.03 seconds =       0.00 minutes
+	user time   =       0.02 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =      10.12 seconds =       0.17 minutes
-	system time =       0.30 seconds =       0.01 minutes
-	total time  =         11 seconds =       0.18 minutes
+	user time   =       9.65 seconds =       0.16 minutes
+	system time =       0.28 seconds =       0.00 minutes
+	total time  =         10 seconds =       0.17 minutes
 
-    Psi4 stopped on: Saturday, 12 December 2026 11:12PM
-    Psi4 wall time for execution: 0:00:00.06
+    Psi4 stopped on: Sunday, 13 December 2026 12:12AM
+    Psi4 wall time for execution: 0:00:00.05
 
 
     -----------------------------------------------------------------------
           Psi4: An Open-Source Ab Initio Electronic Structure Package
-                               Psi4 1.12a1.dev728 
+                               Psi4 1.12a1.dev730 
 
-                         Git: Rev {kk/reks.v42} 7293e22 
+                         Git: Rev {kk/reks.v42} ba5f806 
 
 
     D. G. A. Smith, L. A. Burns, A. C. Simmonett, R. M. Parrish,
@@ -22469,9 +22469,9 @@ Total time:
     -----------------------------------------------------------------------
 
 
-    Psi4 started on: Saturday, 12 December 2026 11:12PM
+    Psi4 started on: Sunday, 13 December 2026 12:12AM
 
-    Process ID: 32175
+    Process ID: 74886
     Host:       constlike
     PSIDATADIR: /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4
     Memory:     500.0 MiB
@@ -22544,7 +22544,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:23 2026
+*** at Sun Dec 13 00:12:50 2026
 
    => Loading Basis Set <=
 
@@ -22719,7 +22719,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-2 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/h2_read.32175.180.npy, following orbitals to the new
+  Reading orbitals from file /tmp/h2_read.74886.180.npy, following orbitals to the new
   geometry (diabatic transport: fixed MO coefficients + block Lowdin).
 
   ==> Integral Setup <==
@@ -22918,25 +22918,25 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:23 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:50 2026
 Module time:
-	user time   =       0.05 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.04 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =      10.21 seconds =       0.17 minutes
-	system time =       0.31 seconds =       0.01 minutes
-	total time  =         11 seconds =       0.18 minutes
+	user time   =       9.73 seconds =       0.16 minutes
+	system time =       0.28 seconds =       0.00 minutes
+	total time  =         10 seconds =       0.17 minutes
 
-    Psi4 stopped on: Saturday, 12 December 2026 11:12PM
-    Psi4 wall time for execution: 0:00:00.08
+    Psi4 stopped on: Sunday, 13 December 2026 12:12AM
+    Psi4 wall time for execution: 0:00:00.07
 
 
     -----------------------------------------------------------------------
           Psi4: An Open-Source Ab Initio Electronic Structure Package
-                               Psi4 1.12a1.dev728 
+                               Psi4 1.12a1.dev730 
 
-                         Git: Rev {kk/reks.v42} 7293e22 
+                         Git: Rev {kk/reks.v42} ba5f806 
 
 
     D. G. A. Smith, L. A. Burns, A. C. Simmonett, R. M. Parrish,
@@ -22965,9 +22965,9 @@ Total time:
     -----------------------------------------------------------------------
 
 
-    Psi4 started on: Saturday, 12 December 2026 11:12PM
+    Psi4 started on: Sunday, 13 December 2026 12:12AM
 
-    Process ID: 32175
+    Process ID: 74886
     Host:       constlike
     PSIDATADIR: /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4
     Memory:     500.0 MiB
@@ -23040,7 +23040,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:23 2026
+*** at Sun Dec 13 00:12:50 2026
 
    => Loading Basis Set <=
 
@@ -23215,7 +23215,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-2 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/h2_read.32175.180.npy, following orbitals to the new
+  Reading orbitals from file /tmp/h2_read.74886.180.npy, following orbitals to the new
   geometry (diabatic transport: fixed MO coefficients + block Lowdin).
 
   ==> Integral Setup <==
@@ -23414,18 +23414,18 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:23 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:50 2026
 Module time:
 	user time   =       0.03 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =      10.28 seconds =       0.17 minutes
-	system time =       0.31 seconds =       0.01 minutes
-	total time  =         11 seconds =       0.18 minutes
+	user time   =       9.79 seconds =       0.16 minutes
+	system time =       0.28 seconds =       0.00 minutes
+	total time  =         10 seconds =       0.17 minutes
 
-    Psi4 stopped on: Saturday, 12 December 2026 11:12PM
-    Psi4 wall time for execution: 0:00:00.06
+    Psi4 stopped on: Sunday, 13 December 2026 12:12AM
+    Psi4 wall time for execution: 0:00:00.05
 
 
   //>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>//
@@ -23453,7 +23453,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:23 2026
+*** at Sun Dec 13 00:12:50 2026
 
    => Loading Basis Set <=
 
@@ -23629,7 +23629,7 @@ gradient() will perform analytic gradient computation.
     atoms 1-2 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
   GUESS READ: active window [0, 1] -> MO columns [0, 1] (swaps [])
-  Reading orbitals from file /tmp/output.h2_read.32175.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h2_read.74886.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -23825,18 +23825,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:23 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:50 2026
 Module time:
 	user time   =       0.03 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =      10.36 seconds =       0.17 minutes
-	system time =       0.32 seconds =       0.01 minutes
-	total time  =         11 seconds =       0.18 minutes
+	user time   =       9.86 seconds =       0.16 minutes
+	system time =       0.29 seconds =       0.00 minutes
+	total time  =         10 seconds =       0.17 minutes
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:23 2026
+*** at Sun Dec 13 00:12:50 2026
 
 
   ==> SA-REKS analytic gradient: targets <==
@@ -23879,15 +23879,15 @@ Total time:
 
       Returned gradient of the SA-REKS ensemble.
 
-*** tstop() called on constlike at Sat Dec 12 23:12:23 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:50 2026
 Module time:
 	user time   =       0.00 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =      10.37 seconds =       0.17 minutes
-	system time =       0.32 seconds =       0.01 minutes
-	total time  =         11 seconds =       0.18 minutes
+	user time   =       9.86 seconds =       0.16 minutes
+	system time =       0.29 seconds =       0.00 minutes
+	total time  =         10 seconds =       0.17 minutes
     findif gradient with GUESS_ACTIVE_WINDOW = analytic gradient..........................PASSED
 
 Scratch directory: /tmp/
@@ -23899,7 +23899,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 23:12:23 2026
+*** at Sun Dec 13 00:12:50 2026
 
    => Loading Basis Set <=
 
@@ -24330,20 +24330,20 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 23:12:23 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:50 2026
 Module time:
-	user time   =       0.10 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.08 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =      10.49 seconds =       0.17 minutes
-	system time =       0.33 seconds =       0.01 minutes
-	total time  =         11 seconds =       0.18 minutes
+	user time   =       9.96 seconds =       0.17 minutes
+	system time =       0.29 seconds =       0.00 minutes
+	total time  =         10 seconds =       0.17 minutes
     lin-dep Nmo...........................................................................PASSED
     lin-dep Nso...........................................................................PASSED
     lin-dep E_SA..........................................................................PASSED
 
-    Psi4 stopped on: Saturday, 12 December 2026 11:12PM
-    Psi4 wall time for execution: 0:00:10.99
+    Psi4 stopped on: Sunday, 13 December 2026 12:12AM
+    Psi4 wall time for execution: 0:00:10.39
 
 *** Psi4 exiting successfully. Buy a developer a beer!

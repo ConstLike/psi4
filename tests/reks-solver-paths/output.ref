@@ -1,9 +1,9 @@
 
     -----------------------------------------------------------------------
           Psi4: An Open-Source Ab Initio Electronic Structure Package
-                               Psi4 1.12a1.dev724 
+                               Psi4 1.12a1.dev730 
 
-                         Git: Rev {kk/reks.v42} b9bba3d 
+                         Git: Rev {kk/reks.v42} ba5f806 
 
 
     D. G. A. Smith, L. A. Burns, A. C. Simmonett, R. M. Parrish,
@@ -32,9 +32,9 @@
     -----------------------------------------------------------------------
 
 
-    Psi4 started on: Saturday, 12 December 2026 01:59AM
+    Psi4 started on: Sunday, 13 December 2026 12:12AM
 
-    Process ID: 77959
+    Process ID: 74815
     Host:       constlike
     PSIDATADIR: /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4
     Memory:     500.0 MiB
@@ -119,7 +119,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:24 2026
+*** at Sun Dec 13 00:12:29 2026
 
    => Loading Basis Set <=
 
@@ -503,7 +503,7 @@ Scratch directory: /tmp/
            1  (b,d)       1.711286/0.288714   1.598214/0.401786
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -652,13 +652,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:24 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:29 2026
 Module time:
-	user time   =       0.46 seconds =       0.01 minutes
+	user time   =       0.49 seconds =       0.01 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.46 seconds =       0.01 minutes
+	user time   =       0.49 seconds =       0.01 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
     TRAH -> GVB-DIIS ORB: E_SA............................................................PASSED
@@ -673,7 +673,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:24 2026
+*** at Sun Dec 13 00:12:29 2026
 
    => Loading Basis Set <=
 
@@ -1059,7 +1059,7 @@ Scratch directory: /tmp/
            1  (b,d)       1.711286/0.288714   1.598214/0.401786
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -1208,14 +1208,14 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:25 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:30 2026
 Module time:
-	user time   =       0.83 seconds =       0.01 minutes
-	system time =       0.02 seconds =       0.00 minutes
+	user time   =       0.87 seconds =       0.01 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       1.31 seconds =       0.02 minutes
-	system time =       0.02 seconds =       0.00 minutes
+	user time   =       1.38 seconds =       0.02 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
     TRAH -> GVB-DIIS CFM: E_SA............................................................PASSED
   Threads set to 1 by Python driver.
@@ -1229,7 +1229,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:25 2026
+*** at Sun Dec 13 00:12:30 2026
 
    => Loading Basis Set <=
 
@@ -1641,7 +1641,7 @@ Scratch directory: /tmp/
            1  (b,d)       1.711286/0.288714   1.598214/0.401786
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -1790,13 +1790,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:29 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:34 2026
 Module time:
-	user time   =       3.57 seconds =       0.06 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       3.81 seconds =       0.06 minutes
+	system time =       0.02 seconds =       0.00 minutes
 	total time  =          4 seconds =       0.07 minutes
 Total time:
-	user time   =       4.90 seconds =       0.08 minutes
+	user time   =       5.21 seconds =       0.09 minutes
 	system time =       0.03 seconds =       0.00 minutes
 	total time  =          5 seconds =       0.08 minutes
     TRAH, static level shift: E_SA........................................................PASSED
@@ -1811,7 +1811,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:29 2026
+*** at Sun Dec 13 00:12:34 2026
 
    => Loading Basis Set <=
 
@@ -2192,7 +2192,7 @@ Scratch directory: /tmp/
            1  (b,d)       1.711286/0.288714   1.598214/0.401786
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -2341,14 +2341,14 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:29 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:34 2026
 Module time:
-	user time   =       0.28 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.30 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       5.20 seconds =       0.09 minutes
-	system time =       0.04 seconds =       0.00 minutes
+	user time   =       5.53 seconds =       0.09 minutes
+	system time =       0.03 seconds =       0.00 minutes
 	total time  =          5 seconds =       0.08 minutes
     GVB-DIIS, gate streak 1: E_SA.........................................................PASSED
   Threads set to 1 by Python driver.
@@ -2362,7 +2362,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:29 2026
+*** at Sun Dec 13 00:12:34 2026
 
    => Loading Basis Set <=
 
@@ -2746,7 +2746,7 @@ Scratch directory: /tmp/
            1  (b,d)       1.711285/0.288715   1.598214/0.401786
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -2895,15 +2895,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:29 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:35 2026
 Module time:
-	user time   =       0.34 seconds =       0.01 minutes
-	system time =       0.00 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	user time   =       0.37 seconds =       0.01 minutes
+	system time =       0.01 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       5.56 seconds =       0.09 minutes
+	user time   =       5.92 seconds =       0.10 minutes
 	system time =       0.04 seconds =       0.00 minutes
-	total time  =          5 seconds =       0.08 minutes
+	total time  =          6 seconds =       0.10 minutes
     GVB-DIIS, Tikhonov ridge always: E_SA.................................................PASSED
   Threads set to 1 by Python driver.
 
@@ -2916,7 +2916,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:29 2026
+*** at Sun Dec 13 00:12:35 2026
 
    => Loading Basis Set <=
 
@@ -3300,7 +3300,7 @@ Scratch directory: /tmp/
            1  (b,d)       1.711286/0.288714   1.598214/0.401786
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -3449,14 +3449,14 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:30 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:35 2026
 Module time:
-	user time   =       0.34 seconds =       0.01 minutes
-	system time =       0.01 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	user time   =       0.37 seconds =       0.01 minutes
+	system time =       0.00 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       5.92 seconds =       0.10 minutes
-	system time =       0.05 seconds =       0.00 minutes
+	user time   =       6.31 seconds =       0.11 minutes
+	system time =       0.04 seconds =       0.00 minutes
 	total time  =          6 seconds =       0.10 minutes
     GVB-DIIS, one-step cycle window: E_SA.................................................PASSED
   Threads set to 1 by Python driver.
@@ -3470,7 +3470,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:30 2026
+*** at Sun Dec 13 00:12:35 2026
 
    => Loading Basis Set <=
 
@@ -3850,7 +3850,7 @@ PsiException: Could not converge SCF iterations in 6 iterations.
            1  (b,d)       1.711930/0.288070   1.598409/0.401591
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -3999,20 +3999,20 @@ PsiException: Could not converge SCF iterations in 6 iterations.
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:30 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:35 2026
 Module time:
-	user time   =       0.19 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	user time   =       0.21 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       6.13 seconds =       0.10 minutes
+	user time   =       6.54 seconds =       0.11 minutes
 	system time =       0.05 seconds =       0.00 minutes
 	total time  =          6 seconds =       0.10 minutes
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <stopped.npy> to </tmp/output.h4.77959.180.npy> for internal processing
+ Copying restart file <stopped.npy> to </tmp/output.h4.74815.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -4021,7 +4021,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:30 2026
+*** at Sun Dec 13 00:12:35 2026
 
    => Loading Basis Set <=
 
@@ -4271,7 +4271,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h4.77959.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4.74815.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -4408,7 +4408,7 @@ PsiException: Could not converge SCF iterations in 1 iterations.
            1  (b,d)       1.711930/0.288070   1.598409/0.401591
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -4557,15 +4557,15 @@ PsiException: Could not converge SCF iterations in 1 iterations.
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:30 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:36 2026
 Module time:
-	user time   =       0.06 seconds =       0.00 minutes
+	user time   =       0.08 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       6.22 seconds =       0.10 minutes
+	user time   =       6.64 seconds =       0.11 minutes
 	system time =       0.05 seconds =       0.00 minutes
-	total time  =          6 seconds =       0.10 minutes
+	total time  =          7 seconds =       0.12 minutes
     bhhlyp GVB-DIIS ORB: MAXITER E_SA.....................................................PASSED
   Threads set to 1 by Python driver.
 
@@ -4578,7 +4578,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:30 2026
+*** at Sun Dec 13 00:12:36 2026
 
    => Loading Basis Set <=
 
@@ -4958,7 +4958,7 @@ PsiException: Could not converge SCF iterations in 6 iterations.
            1  (b,d)       1.724851/0.275149   1.603217/0.396783
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -5107,20 +5107,20 @@ PsiException: Could not converge SCF iterations in 6 iterations.
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:30 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:36 2026
 Module time:
-	user time   =       0.19 seconds =       0.00 minutes
+	user time   =       0.21 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       6.44 seconds =       0.11 minutes
+	user time   =       6.87 seconds =       0.11 minutes
 	system time =       0.06 seconds =       0.00 minutes
-	total time  =          6 seconds =       0.10 minutes
+	total time  =          7 seconds =       0.12 minutes
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <stopped.npy> to </tmp/output.h4.77959.180.npy> for internal processing
+ Copying restart file <stopped.npy> to </tmp/output.h4.74815.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -5129,7 +5129,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:30 2026
+*** at Sun Dec 13 00:12:36 2026
 
    => Loading Basis Set <=
 
@@ -5379,7 +5379,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h4.77959.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4.74815.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -5516,7 +5516,7 @@ PsiException: Could not converge SCF iterations in 1 iterations.
            1  (b,d)       1.724851/0.275149   1.603217/0.396783
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -5665,15 +5665,15 @@ PsiException: Could not converge SCF iterations in 1 iterations.
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:30 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:36 2026
 Module time:
 	user time   =       0.07 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       6.53 seconds =       0.11 minutes
+	user time   =       6.96 seconds =       0.12 minutes
 	system time =       0.06 seconds =       0.00 minutes
-	total time  =          6 seconds =       0.10 minutes
+	total time  =          7 seconds =       0.12 minutes
     bhhlyp GVB-DIIS CFM: MAXITER E_SA.....................................................PASSED
   Threads set to 1 by Python driver.
 
@@ -5686,7 +5686,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:30 2026
+*** at Sun Dec 13 00:12:36 2026
 
    => Loading Basis Set <=
 
@@ -6063,7 +6063,7 @@ PsiException: Could not converge SCF iterations in 6 iterations.
            1  (b,d)       1.973341/0.026659   1.765178/0.234822
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -6214,20 +6214,20 @@ PsiException: Could not converge SCF iterations in 6 iterations.
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:31 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:37 2026
 Module time:
-	user time   =       0.71 seconds =       0.01 minutes
+	user time   =       0.76 seconds =       0.01 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       7.27 seconds =       0.12 minutes
+	user time   =       7.76 seconds =       0.13 minutes
 	system time =       0.07 seconds =       0.00 minutes
-	total time  =          7 seconds =       0.12 minutes
+	total time  =          8 seconds =       0.13 minutes
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <stopped.npy> to </tmp/output.h4.77959.180.npy> for internal processing
+ Copying restart file <stopped.npy> to </tmp/output.h4.74815.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -6236,7 +6236,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:31 2026
+*** at Sun Dec 13 00:12:37 2026
 
    => Loading Basis Set <=
 
@@ -6483,7 +6483,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h4.77959.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4.74815.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -6620,7 +6620,7 @@ PsiException: Could not converge SCF iterations in 1 iterations.
            1  (b,d)       1.973341/0.026659   1.765178/0.234822
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -6771,15 +6771,15 @@ PsiException: Could not converge SCF iterations in 1 iterations.
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:31 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:37 2026
 Module time:
-	user time   =       0.16 seconds =       0.00 minutes
+	user time   =       0.17 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       7.45 seconds =       0.12 minutes
+	user time   =       7.95 seconds =       0.13 minutes
 	system time =       0.07 seconds =       0.00 minutes
-	total time  =          7 seconds =       0.12 minutes
+	total time  =          8 seconds =       0.13 minutes
     pbe TRAH: MAXITER E_SA................................................................PASSED
   Threads set to 1 by Python driver.
 
@@ -6792,7 +6792,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:31 2026
+*** at Sun Dec 13 00:12:37 2026
 
    => Loading Basis Set <=
 
@@ -7169,7 +7169,7 @@ PsiException: Could not converge SCF iterations in 6 iterations.
            1  (b,d)       1.988996/0.011004   1.772692/0.227308
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -7320,20 +7320,20 @@ PsiException: Could not converge SCF iterations in 6 iterations.
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:32 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:37 2026
 Module time:
-	user time   =       0.39 seconds =       0.01 minutes
+	user time   =       0.41 seconds =       0.01 minutes
 	system time =       0.01 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       7.86 seconds =       0.13 minutes
+	user time   =       8.39 seconds =       0.14 minutes
 	system time =       0.08 seconds =       0.00 minutes
 	total time  =          8 seconds =       0.13 minutes
   Threads set to 1 by Python driver.
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <stopped.npy> to </tmp/output.h4.77959.180.npy> for internal processing
+ Copying restart file <stopped.npy> to </tmp/output.h4.74815.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -7342,7 +7342,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:32 2026
+*** at Sun Dec 13 00:12:37 2026
 
    => Loading Basis Set <=
 
@@ -7589,7 +7589,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h4.77959.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4.74815.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -7726,7 +7726,7 @@ PsiException: Could not converge SCF iterations in 1 iterations.
            1  (b,d)       1.988996/0.011004   1.772692/0.227308
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -7877,18 +7877,18 @@ PsiException: Could not converge SCF iterations in 1 iterations.
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:32 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:38 2026
 Module time:
-	user time   =       0.16 seconds =       0.00 minutes
+	user time   =       0.17 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       8.05 seconds =       0.13 minutes
+	user time   =       8.59 seconds =       0.14 minutes
 	system time =       0.08 seconds =       0.00 minutes
-	total time  =          8 seconds =       0.13 minutes
+	total time  =          9 seconds =       0.15 minutes
     pbe TRAH -> GVB-DIIS ORB: MAXITER E_SA................................................PASSED
 
-    Psi4 stopped on: Saturday, 12 December 2026 01:59AM
-    Psi4 wall time for execution: 0:00:08.20
+    Psi4 stopped on: Sunday, 13 December 2026 12:12AM
+    Psi4 wall time for execution: 0:00:08.72
 
 *** Psi4 exiting successfully. Buy a developer a beer!

@@ -1,9 +1,9 @@
 
     -----------------------------------------------------------------------
           Psi4: An Open-Source Ab Initio Electronic Structure Package
-                               Psi4 1.12a1.dev724 
+                               Psi4 1.12a1.dev730 
 
-                         Git: Rev {kk/reks.v42} b9bba3d 
+                         Git: Rev {kk/reks.v42} ba5f806 
 
 
     D. G. A. Smith, L. A. Burns, A. C. Simmonett, R. M. Parrish,
@@ -32,9 +32,9 @@
     -----------------------------------------------------------------------
 
 
-    Psi4 started on: Saturday, 12 December 2026 01:59AM
+    Psi4 started on: Sunday, 13 December 2026 12:12AM
 
-    Process ID: 78082
+    Process ID: 75027
     Host:       constlike
     PSIDATADIR: /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4
     Memory:     500.0 MiB
@@ -352,7 +352,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:40 2026
+*** at Sun Dec 13 00:12:54 2026
 
    => Loading Basis Set <=
 
@@ -563,7 +563,7 @@ gradient() will perform analytic gradient computation.
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h4.78082.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4.75027.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -809,7 +809,7 @@ gradient() will perform analytic gradient computation.
            1  (b,d)       1.954730/0.045270
       -------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -1092,18 +1092,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:40 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:54 2026
 Module time:
-	user time   =       0.07 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.08 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.07 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.08 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:40 2026
+*** at Sun Dec 13 00:12:54 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -1187,14 +1187,14 @@ Total time:
 
       Returned gradient of S1 (cassette 0).
 
-*** tstop() called on constlike at Sat Dec 12 01:59:40 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:54 2026
 Module time:
 	user time   =       0.00 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.07 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.09 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
     followed state: S1 of cassette 0......................................................PASSED
     polarizer energy index S1.............................................................PASSED
@@ -1230,7 +1230,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:41 2026
+*** at Sun Dec 13 00:12:54 2026
 
    => Loading Basis Set <=
 
@@ -1456,7 +1456,7 @@ gradient() will perform analytic gradient computation.
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h4.78082.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4.75027.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -1689,7 +1689,7 @@ gradient() will perform analytic gradient computation.
            1  (b,d)       1.999106/0.000894   1.994265/0.005735   1.994265/0.005735
       -----------------------------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -2072,18 +2072,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:41 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:54 2026
 Module time:
 	user time   =       0.08 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.18 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	user time   =       0.20 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:41 2026
+*** at Sun Dec 13 00:12:54 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -2446,15 +2446,15 @@ Total time:
       Primary references of the REKS/SSR methods used in this run and, under Analysis, of the analysis
       methods whose tables were printed (ACS style).
 
-*** tstop() called on constlike at Sat Dec 12 01:59:41 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:54 2026
 Module time:
 	user time   =       0.00 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.18 seconds =       0.00 minutes
+	user time   =       0.20 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
     rank-deficient cassette: rank 16 of 18................................................PASSED
     rank-deficient cassette: r_P = H c_P - E_P S c_P != 0.................................PASSED
     rank-deficient cassette: S0 gradient, QM atoms........................................PASSED
@@ -2485,7 +2485,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:41 2026
+*** at Sun Dec 13 00:12:54 2026
 
    => Loading Basis Set <=
 
@@ -2758,8 +2758,8 @@ gradient() will perform analytic gradient computation.
     atoms 1-2 entry C          line   111 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
     atoms 3-6 entry H          line    44 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
 
-  Reading orbitals from file /tmp/output.c2h4.78082.180.npy, following orbitals to the new
-  geometry (diabatic transport: fixed MO coefficients + block Lowdin).
+  GUESS READ: saved orbitals carried along the rigid motion of the molecule
+  Reading orbitals from file /tmp/output.c2h4.75027.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -2819,32 +2819,32 @@ gradient() will perform analytic gradient computation.
 
                            Total Energy        Delta E       |g|_F/nmo
 
-   @DF-REKS iter   1:   -78.14683636404305   -7.81468e+01   3.35136e-04 SHIFT
-   @DF-REKS iter   2:   -78.14685102055073   -1.46565e-05   2.23096e-04 SHIFT
-   @DF-REKS iter   3:   -78.14685712301907   -6.10247e-06   1.62759e-04 ORB-GVB-DIIS
-   @DF-REKS iter   4:   -78.14686341935439   -6.29634e-06   7.55248e-05 ORB-GVB-DIIS
-   @DF-REKS iter   5:   -78.14686626612982   -2.84678e-06   1.83889e-05 ORB-GVB-DIIS
-   @DF-REKS iter   6:   -78.14686637040066   -1.04271e-07   1.67922e-05 ORB-GVB-DIIS
-   @DF-REKS iter   7:   -78.14686630194390    6.84568e-08   1.79082e-05 ORB-GVB-DIIS
-   @DF-REKS iter   8:   -78.14686634836262   -4.64187e-08   1.71824e-05 ORB-GVB-DIIS
-   @DF-REKS iter   9:   -78.14686631748040    3.08822e-08   1.76787e-05 ORB-GVB-DIIS
-   @DF-REKS iter  10:   -78.14686633831694   -2.08365e-08   1.73500e-05 ORB-GVB-DIIS
-   @DF-REKS iter  11:   -78.14686632438075    1.39362e-08   1.75726e-05 ORB-GVB-DIIS
-   @DF-REKS iter  12:   -78.14686633375936   -9.37861e-09   1.74240e-05 ORB-GVB-DIIS
-   @DF-REKS iter  13:   -78.14686632747308    6.28629e-09   1.75242e-05 ORB-GVB-DIIS
-   @DF-REKS iter  14:   -78.14686686106872   -5.33596e-07   1.47966e-05 ORB-GVB-DIIS
-   @DF-REKS iter  15:   -78.14686556493372    1.29613e-06   3.81083e-05 ORB-GVB-DIIS
-   @DF-REKS iter  16:   -78.14686388631492    1.67862e-06   1.59568e-05 ORB-GVB-DIIS
-   @DF-REKS iter  17:   -78.14686390739215   -2.10772e-08   4.84510e-06 ORB-GVB-DIIS
-   @DF-REKS iter  18:   -78.14686399046396   -8.30718e-08   6.25928e-06 ORB-GVB-DIIS
-   @DF-REKS iter  19:   -78.14686403489705   -4.44331e-08   1.27414e-06 ORB-GVB-DIIS
-   @DF-REKS iter  20:   -78.14686403724690   -2.34985e-09   7.35535e-07 ORB-GVB-DIIS
-   @DF-REKS iter  21:   -78.14686403902358   -1.77668e-09   4.79625e-07 ORB-GVB-DIIS
-   @DF-REKS iter  22:   -78.14686403986772   -8.44139e-10   5.06188e-07 ORB-GVB-DIIS
-   @DF-REKS iter  23:   -78.14686403992613   -5.84066e-11   1.36420e-07 ORB-GVB-DIIS
-   @DF-REKS iter  24:   -78.14686403993004   -3.90799e-12   1.82936e-08 ORB-GVB-DIIS
-   @DF-REKS iter  25:   -78.14686403993015   -1.13687e-13   4.19458e-09 ORB-GVB-DIIS
-   @DF-REKS iter  26:   -78.14686403993018   -2.84217e-14   1.44365e-09 ORB-GVB-DIIS
+   @DF-REKS iter   1:   -78.14683636404310   -7.81468e+01   3.35136e-04 SHIFT
+   @DF-REKS iter   2:   -78.14685102055081   -1.46565e-05   2.23096e-04 SHIFT
+   @DF-REKS iter   3:   -78.14685712301919   -6.10247e-06   1.62759e-04 ORB-GVB-DIIS
+   @DF-REKS iter   4:   -78.14686341935446   -6.29634e-06   7.55248e-05 ORB-GVB-DIIS
+   @DF-REKS iter   5:   -78.14686626612990   -2.84678e-06   1.83889e-05 ORB-GVB-DIIS
+   @DF-REKS iter   6:   -78.14686637040076   -1.04271e-07   1.67922e-05 ORB-GVB-DIIS
+   @DF-REKS iter   7:   -78.14686630194402    6.84567e-08   1.79082e-05 ORB-GVB-DIIS
+   @DF-REKS iter   8:   -78.14686634836269   -4.64187e-08   1.71824e-05 ORB-GVB-DIIS
+   @DF-REKS iter   9:   -78.14686631748044    3.08822e-08   1.76787e-05 ORB-GVB-DIIS
+   @DF-REKS iter  10:   -78.14686633831704   -2.08366e-08   1.73500e-05 ORB-GVB-DIIS
+   @DF-REKS iter  11:   -78.14686632438087    1.39362e-08   1.75726e-05 ORB-GVB-DIIS
+   @DF-REKS iter  12:   -78.14686633375945   -9.37858e-09   1.74240e-05 ORB-GVB-DIIS
+   @DF-REKS iter  13:   -78.14686632747318    6.28627e-09   1.75242e-05 ORB-GVB-DIIS
+   @DF-REKS iter  14:   -78.14686686106883   -5.33596e-07   1.47966e-05 ORB-GVB-DIIS
+   @DF-REKS iter  15:   -78.14686556493383    1.29613e-06   3.81083e-05 ORB-GVB-DIIS
+   @DF-REKS iter  16:   -78.14686388631500    1.67862e-06   1.59568e-05 ORB-GVB-DIIS
+   @DF-REKS iter  17:   -78.14686390739224   -2.10772e-08   4.84510e-06 ORB-GVB-DIIS
+   @DF-REKS iter  18:   -78.14686399046403   -8.30718e-08   6.25928e-06 ORB-GVB-DIIS
+   @DF-REKS iter  19:   -78.14686403489719   -4.44332e-08   1.27414e-06 ORB-GVB-DIIS
+   @DF-REKS iter  20:   -78.14686403724698   -2.34979e-09   7.35535e-07 ORB-GVB-DIIS
+   @DF-REKS iter  21:   -78.14686403902367   -1.77668e-09   4.79625e-07 ORB-GVB-DIIS
+   @DF-REKS iter  22:   -78.14686403986782   -8.44153e-10   5.06188e-07 ORB-GVB-DIIS
+   @DF-REKS iter  23:   -78.14686403992623   -5.84066e-11   1.36420e-07 ORB-GVB-DIIS
+   @DF-REKS iter  24:   -78.14686403993014   -3.90799e-12   1.82936e-08 ORB-GVB-DIIS
+   @DF-REKS iter  25:   -78.14686403993025   -1.13687e-13   4.19458e-09 ORB-GVB-DIIS
+   @DF-REKS iter  26:   -78.14686403993025    0.00000e+00   1.44365e-09 ORB-GVB-DIIS
 
   Energy and wave function converged.
 
@@ -2853,82 +2853,82 @@ gradient() will perform analytic gradient computation.
   @REKS-ENV pass  1:   26 inner iterations at 1e-10/1e-08   E(S1) =     -78.192950537441   dE = ----------   max|rho_P - D_pol| = 1.724e-01   gap 7.099e-03
       P selected by energy index (cold start: no transported polarizer); energy index 1 (saved 1), input root 1
       next polarizer: outer DIIS over 1 pair(s), |c|^2 = 1.000e+00; next pass at 1e-11/1e-11
-   @DF-REKS iter  27:   -78.14684125206365   -7.81468e+01   1.63645e-05 ORB-GVB-DIIS
-   @DF-REKS iter  28:   -78.14684130888804   -5.68244e-08   6.58895e-06 ORB-GVB-DIIS
-   @DF-REKS iter  29:   -78.14684132275288   -1.38648e-08   2.18380e-06 ORB-GVB-DIIS
-   @DF-REKS iter  30:   -78.14684132391143   -1.15855e-09   4.44969e-07 ORB-GVB-DIIS
-   @DF-REKS iter  31:   -78.14684132397704   -6.56115e-11   4.18397e-07 ORB-GVB-DIIS
-   @DF-REKS iter  32:   -78.14684132393783    3.92077e-11   4.34994e-07 ORB-GVB-DIIS
-   @DF-REKS iter  33:   -78.14684132396152   -2.36895e-11   4.25215e-07 ORB-GVB-DIIS
-   @DF-REKS iter  34:   -78.14684132394729    1.42393e-11   4.31199e-07 ORB-GVB-DIIS
-   @DF-REKS iter  35:   -78.14684132395584   -8.55493e-12   4.27614e-07 ORB-GVB-DIIS
-   @DF-REKS iter  36:   -78.14684132395067    5.17275e-12   4.29791e-07 ORB-GVB-DIIS
-   @DF-REKS iter  37:   -78.14684132395381   -3.14060e-12   4.28479e-07 ORB-GVB-DIIS
-   @DF-REKS iter  38:   -78.14684132449557   -5.41760e-10   4.61000e-07 ORB-GVB-DIIS
-   @DF-REKS iter  39:   -78.14684132284249    1.65308e-09   4.99167e-07 ORB-GVB-DIIS
-   @DF-REKS iter  40:   -78.14684132223867    6.03819e-10   6.00187e-07 ORB-GVB-DIIS
-   @DF-REKS iter  41:   -78.14684132227087   -3.22018e-11   4.79707e-07 ORB-GVB-DIIS
-   @DF-REKS iter  42:   -78.14684132248357   -2.12694e-10   2.87233e-07 ORB-GVB-DIIS
-   @DF-REKS iter  43:   -78.14684132251928   -3.57119e-11   8.82356e-08 ORB-GVB-DIIS
-   @DF-REKS iter  44:   -78.14684132252827   -8.99547e-12   5.14032e-08 ORB-GVB-DIIS
-   @DF-REKS iter  45:   -78.14684132253072   -2.44427e-12   6.38479e-08 ORB-GVB-DIIS
-   @DF-REKS iter  46:   -78.14684132253269   -1.97531e-12   1.11800e-08 ORB-GVB-DIIS
-   @DF-REKS iter  47:   -78.14684132253272   -2.84217e-14   1.33389e-09 ORB-GVB-DIIS
-   @DF-REKS iter  48:   -78.14684132253272    0.00000e+00   2.98606e-10 ORB-GVB-DIIS
-   @DF-REKS iter  49:   -78.14684132253269    2.84217e-14   1.14225e-10 ORB-GVB-DIIS
-   @DF-REKS iter  50:   -78.14684132253269    0.00000e+00   1.52124e-11 ORB-GVB-DIIS
-   @DF-REKS iter  51:   -78.14684132253271   -1.42109e-14   4.45193e-12 ORB-GVB-DIIS
-   @DF-REKS iter  52:   -78.14684132253268    2.84217e-14   4.30156e-12 ORB-GVB-DIIS
+   @DF-REKS iter  27:   -78.14684125206378   -7.81468e+01   1.63645e-05 ORB-GVB-DIIS
+   @DF-REKS iter  28:   -78.14684130888816   -5.68244e-08   6.58895e-06 ORB-GVB-DIIS
+   @DF-REKS iter  29:   -78.14684132275300   -1.38648e-08   2.18380e-06 ORB-GVB-DIIS
+   @DF-REKS iter  30:   -78.14684132391159   -1.15858e-09   4.44969e-07 ORB-GVB-DIIS
+   @DF-REKS iter  31:   -78.14684132397717   -6.55831e-11   4.18397e-07 ORB-GVB-DIIS
+   @DF-REKS iter  32:   -78.14684132393795    3.92220e-11   4.34994e-07 ORB-GVB-DIIS
+   @DF-REKS iter  33:   -78.14684132396165   -2.37037e-11   4.25215e-07 ORB-GVB-DIIS
+   @DF-REKS iter  34:   -78.14684132394737    1.42819e-11   4.31199e-07 ORB-GVB-DIIS
+   @DF-REKS iter  35:   -78.14684132395601   -8.64020e-12   4.27614e-07 ORB-GVB-DIIS
+   @DF-REKS iter  36:   -78.14684132395078    5.22959e-12   4.29791e-07 ORB-GVB-DIIS
+   @DF-REKS iter  37:   -78.14684132395394   -3.15481e-12   4.28479e-07 ORB-GVB-DIIS
+   @DF-REKS iter  38:   -78.14684132449571   -5.41775e-10   4.61000e-07 ORB-GVB-DIIS
+   @DF-REKS iter  39:   -78.14684132284260    1.65311e-09   4.99167e-07 ORB-GVB-DIIS
+   @DF-REKS iter  40:   -78.14684132223874    6.03862e-10   6.00187e-07 ORB-GVB-DIIS
+   @DF-REKS iter  41:   -78.14684132227099   -3.22444e-11   4.79707e-07 ORB-GVB-DIIS
+   @DF-REKS iter  42:   -78.14684132248365   -2.12665e-10   2.87233e-07 ORB-GVB-DIIS
+   @DF-REKS iter  43:   -78.14684132251936   -3.57119e-11   8.82356e-08 ORB-GVB-DIIS
+   @DF-REKS iter  44:   -78.14684132252839   -9.02389e-12   5.14032e-08 ORB-GVB-DIIS
+   @DF-REKS iter  45:   -78.14684132253080   -2.41585e-12   6.38479e-08 ORB-GVB-DIIS
+   @DF-REKS iter  46:   -78.14684132253279   -1.98952e-12   1.11800e-08 ORB-GVB-DIIS
+   @DF-REKS iter  47:   -78.14684132253282   -2.84217e-14   1.33389e-09 ORB-GVB-DIIS
+   @DF-REKS iter  48:   -78.14684132253284   -1.42109e-14   2.98606e-10 ORB-GVB-DIIS
+   @DF-REKS iter  49:   -78.14684132253279    4.26326e-14   1.14225e-10 ORB-GVB-DIIS
+   @DF-REKS iter  50:   -78.14684132253279    0.00000e+00   1.52124e-11 ORB-GVB-DIIS
+   @DF-REKS iter  51:   -78.14684132253281   -1.42109e-14   4.45189e-12 ORB-GVB-DIIS
+   @DF-REKS iter  52:   -78.14684132253282   -1.42109e-14   4.30131e-12 ORB-GVB-DIIS
 
   Energy and wave function converged.
   @REKS-ENV pass  2:   26 inner iterations at 1e-11/1e-11   E(S1) =     -78.192972086052   dE = -2.155e-05   max|rho_P - D_pol| = 3.990e-04   overlap 0.999999   gap 7.133e-03
       next polarizer: outer DIIS over 2 pair(s), |c|^2 = 1.001e+00; next pass at 1e-11/1e-11
-   @DF-REKS iter  53:   -78.14684115122500   -7.81468e+01   2.16089e-07 ORB-GVB-DIIS
-   @DF-REKS iter  54:   -78.14684115123494   -9.93339e-12   7.37932e-08 ORB-GVB-DIIS
-   @DF-REKS iter  55:   -78.14684115123720   -2.25953e-12   1.94938e-08 ORB-GVB-DIIS
-   @DF-REKS iter  56:   -78.14684115123731   -1.13687e-13   1.64455e-08 ORB-GVB-DIIS
-   @DF-REKS iter  57:   -78.14684115123582    1.49214e-12   2.12855e-08 ORB-GVB-DIIS
-   @DF-REKS iter  58:   -78.14684115123529    5.25802e-13   7.78503e-09 ORB-GVB-DIIS
-   @DF-REKS iter  59:   -78.14684115123534   -4.26326e-14   1.52013e-08 ORB-GVB-DIIS
-   @DF-REKS iter  60:   -78.14684115123542   -8.52651e-14   4.65132e-09 ORB-GVB-DIIS
-   @DF-REKS iter  61:   -78.14684115123542    0.00000e+00   7.61585e-10 ORB-GVB-DIIS
-   @DF-REKS iter  62:   -78.14684115123541    1.42109e-14   2.14047e-10 ORB-GVB-DIIS
-   @DF-REKS iter  63:   -78.14684115123539    1.42109e-14   1.38821e-10 ORB-GVB-DIIS
-   @DF-REKS iter  64:   -78.14684115123544   -4.26326e-14   9.69174e-11 ORB-GVB-DIIS
-   @DF-REKS iter  65:   -78.14684115123541    2.84217e-14   2.70430e-11 ORB-GVB-DIIS
-   @DF-REKS iter  66:   -78.14684115123541    0.00000e+00   4.92807e-12 ORB-GVB-DIIS
-   @DF-REKS iter  67:   -78.14684115123539    1.42109e-14   2.04223e-12 ORB-GVB-DIIS
+   @DF-REKS iter  53:   -78.14684115122509   -7.81468e+01   2.16089e-07 ORB-GVB-DIIS
+   @DF-REKS iter  54:   -78.14684115123502   -9.93339e-12   7.37932e-08 ORB-GVB-DIIS
+   @DF-REKS iter  55:   -78.14684115123725   -2.23110e-12   1.94938e-08 ORB-GVB-DIIS
+   @DF-REKS iter  56:   -78.14684115123738   -1.27898e-13   1.64455e-08 ORB-GVB-DIIS
+   @DF-REKS iter  57:   -78.14684115123592    1.46372e-12   2.12855e-08 ORB-GVB-DIIS
+   @DF-REKS iter  58:   -78.14684115123542    4.97380e-13   7.78503e-09 ORB-GVB-DIIS
+   @DF-REKS iter  59:   -78.14684115123546   -4.26326e-14   1.52013e-08 ORB-GVB-DIIS
+   @DF-REKS iter  60:   -78.14684115123552   -5.68434e-14   4.65132e-09 ORB-GVB-DIIS
+   @DF-REKS iter  61:   -78.14684115123552    0.00000e+00   7.61585e-10 ORB-GVB-DIIS
+   @DF-REKS iter  62:   -78.14684115123549    2.84217e-14   2.14047e-10 ORB-GVB-DIIS
+   @DF-REKS iter  63:   -78.14684115123548    1.42109e-14   1.38820e-10 ORB-GVB-DIIS
+   @DF-REKS iter  64:   -78.14684115123552   -4.26326e-14   9.69176e-11 ORB-GVB-DIIS
+   @DF-REKS iter  65:   -78.14684115123552    0.00000e+00   2.70432e-11 ORB-GVB-DIIS
+   @DF-REKS iter  66:   -78.14684115123552    0.00000e+00   4.92815e-12 ORB-GVB-DIIS
+   @DF-REKS iter  67:   -78.14684115123551    1.42109e-14   2.04267e-12 ORB-GVB-DIIS
 
   Energy and wave function converged.
   @REKS-ENV pass  3:   15 inner iterations at 1e-11/1e-11   E(S1) =     -78.192972098427   dE = -1.237e-08   max|rho_P - D_pol| = 1.607e-05   overlap 1.000000   gap 7.133e-03
       next polarizer: outer DIIS over 3 pair(s), |c|^2 = 1.069e+00; next pass at 1e-11/1e-11
-   @DF-REKS iter  68:   -78.14684114907035   -7.81468e+01   8.99597e-09 ORB-GVB-DIIS
-   @DF-REKS iter  69:   -78.14684114907037   -1.42109e-14   3.01170e-09 ORB-GVB-DIIS
-   @DF-REKS iter  70:   -78.14684114907035    1.42109e-14   7.35673e-10 ORB-GVB-DIIS
-   @DF-REKS iter  71:   -78.14684114907037   -1.42109e-14   8.47272e-10 ORB-GVB-DIIS
-   @DF-REKS iter  72:   -78.14684114907035    1.42109e-14   1.01069e-09 ORB-GVB-DIIS
-   @DF-REKS iter  73:   -78.14684114907038   -2.84217e-14   3.80009e-10 ORB-GVB-DIIS
-   @DF-REKS iter  74:   -78.14684114907038    0.00000e+00   6.65534e-10 ORB-GVB-DIIS
-   @DF-REKS iter  75:   -78.14684114907038    0.00000e+00   1.98473e-10 ORB-GVB-DIIS
-   @DF-REKS iter  76:   -78.14684114907038    0.00000e+00   2.72686e-11 ORB-GVB-DIIS
-   @DF-REKS iter  77:   -78.14684114907037    1.42109e-14   6.52976e-12 ORB-GVB-DIIS
-   @DF-REKS iter  78:   -78.14684114907035    1.42109e-14   2.50915e-12 ORB-GVB-DIIS
+   @DF-REKS iter  68:   -78.14684114907050   -7.81468e+01   8.99597e-09 ORB-GVB-DIIS
+   @DF-REKS iter  69:   -78.14684114907050    0.00000e+00   3.01170e-09 ORB-GVB-DIIS
+   @DF-REKS iter  70:   -78.14684114907050    0.00000e+00   7.35673e-10 ORB-GVB-DIIS
+   @DF-REKS iter  71:   -78.14684114907047    2.84217e-14   8.47272e-10 ORB-GVB-DIIS
+   @DF-REKS iter  72:   -78.14684114907050   -2.84217e-14   1.01068e-09 ORB-GVB-DIIS
+   @DF-REKS iter  73:   -78.14684114907053   -2.84217e-14   3.80010e-10 ORB-GVB-DIIS
+   @DF-REKS iter  74:   -78.14684114907048    4.26326e-14   6.65534e-10 ORB-GVB-DIIS
+   @DF-REKS iter  75:   -78.14684114907050   -1.42109e-14   1.98471e-10 ORB-GVB-DIIS
+   @DF-REKS iter  76:   -78.14684114907051   -1.42109e-14   2.72685e-11 ORB-GVB-DIIS
+   @DF-REKS iter  77:   -78.14684114907048    2.84217e-14   6.52995e-12 ORB-GVB-DIIS
+   @DF-REKS iter  78:   -78.14684114907050   -1.42109e-14   2.50915e-12 ORB-GVB-DIIS
 
   Energy and wave function converged.
   @REKS-ENV pass  4:   11 inner iterations at 1e-11/1e-11   E(S1) =     -78.192972098795   dE = -3.682e-10   max|rho_P - D_pol| = 2.576e-07   overlap 1.000000   gap 7.133e-03
       next polarizer: outer DIIS over 4 pair(s), |c|^2 = 1.041e+00; next pass at 1e-11/1e-11
-   @DF-REKS iter  79:   -78.14684114906137   -7.81468e+01   1.34536e-10 ORB-GVB-DIIS
-   @DF-REKS iter  80:   -78.14684114906136    1.42109e-14   4.45212e-11 ORB-GVB-DIIS
-   @DF-REKS iter  81:   -78.14684114906137   -1.42109e-14   1.09183e-11 ORB-GVB-DIIS
-   @DF-REKS iter  82:   -78.14684114906137    0.00000e+00   1.36318e-11 ORB-GVB-DIIS
-   @DF-REKS iter  83:   -78.14684114906137    0.00000e+00   1.62654e-11 ORB-GVB-DIIS
-   @DF-REKS iter  84:   -78.14684114906139   -1.42109e-14   6.60274e-12 ORB-GVB-DIIS
-   @DF-REKS iter  85:   -78.14684114906137    1.42109e-14   1.25955e-11 ORB-GVB-DIIS
-   @DF-REKS iter  86:   -78.14684114906137    0.00000e+00   4.19332e-12 ORB-GVB-DIIS
-   @DF-REKS iter  87:   -78.14684114906139   -1.42109e-14   3.13390e-12 ORB-GVB-DIIS
+   @DF-REKS iter  79:   -78.14684114906149   -7.81468e+01   1.34536e-10 ORB-GVB-DIIS
+   @DF-REKS iter  80:   -78.14684114906152   -2.84217e-14   4.45213e-11 ORB-GVB-DIIS
+   @DF-REKS iter  81:   -78.14684114906150    1.42109e-14   1.09185e-11 ORB-GVB-DIIS
+   @DF-REKS iter  82:   -78.14684114906149    1.42109e-14   1.36321e-11 ORB-GVB-DIIS
+   @DF-REKS iter  83:   -78.14684114906150   -1.42109e-14   1.62668e-11 ORB-GVB-DIIS
+   @DF-REKS iter  84:   -78.14684114906154   -4.26326e-14   6.60228e-12 ORB-GVB-DIIS
+   @DF-REKS iter  85:   -78.14684114906149    5.68434e-14   1.25959e-11 ORB-GVB-DIIS
+   @DF-REKS iter  86:   -78.14684114906150   -1.42109e-14   4.19369e-12 ORB-GVB-DIIS
+   @DF-REKS iter  87:   -78.14684114906152   -1.42109e-14   3.13364e-12 ORB-GVB-DIIS
 
   Energy and wave function converged.
-  @REKS-ENV pass  5:    9 inner iterations at 1e-11/1e-11   E(S1) =     -78.192972098797   dE = -2.331e-12   max|rho_P - D_pol| = 5.495e-10   overlap 1.000000   gap 7.133e-03
+  @REKS-ENV pass  5:    9 inner iterations at 1e-11/1e-11   E(S1) =     -78.192972098798   dE = -2.458e-12   max|rho_P - D_pol| = 5.494e-10   overlap 1.000000   gap 7.133e-03
 
   REKS environment polarized by S1: converged in 5 macro iterations (87 inner iterations).
 
@@ -2967,18 +2967,18 @@ gradient() will perform analytic gradient computation.
         35A      2.317685    36A      2.335462    37A      4.172405
         38A      4.190139
 
-  @DF-REKS Final Energy:   -78.14684114906139
+  @DF-REKS Final Energy:   -78.14684114906152
 
    => Energetics <=
 
     Nuclear Repulsion Energy =             25.1844817236300891
-    One-Electron Energy =                -153.6508010595036637
-    Two-Electron Energy =                  56.5673067000510557
-    DFT Exchange-Correlation Energy =      -6.2435430197540045
+    One-Electron Energy =                -153.6508010595039764
+    Two-Electron Energy =                  56.5673067000511764
+    DFT Exchange-Correlation Energy =      -6.2435430197540116
     Empirical Dispersion Energy =           0.0000000000000000
     VV10 Nonlocal Energy =                  0.0000000000000000
-    Sites Energy =                         -0.0042854934848349
-    Total Energy =                        -78.1468411490613448
+    Sites Energy =                         -0.0042854934848351
+    Total Energy =                        -78.1468411490615580
 
    => SA-REKS energy decomposition <=
 
@@ -2987,9 +2987,9 @@ gradient() will perform analytic gradient computation.
       PPS1          0.250000     -78.292922739535       -19.573230684884
       OSS1          0.250000     -78.012932861667       -19.503233215417
       OSS2          0.250000     -78.082968412287       -19.520742103072
-      |a,b,c,d|     0.250000     -78.198540582757       -19.549635145689
+      |a,b,c,d|     0.250000     -78.198540582758       -19.549635145689
       ------------------------------------------------------------------
-      E[SA-REKS]                                        -78.146841149061
+      E[SA-REKS]                                        -78.146841149062
 
   ==> State interaction: setup over the union of the SI cassettes <==
 
@@ -3004,8 +3004,8 @@ gradient() will perform analytic gradient computation.
 
       Set     Geminals  Iterations   Last change      Residual
       --------------------------------------------------------
-      n              2           1       1.4e-11       8.4e-13
-      m              2           1       2.4e-12       4.9e-07
+      n              2           1       1.4e-11       1.2e-12
+      m              2           1       0.0e+00       4.9e-07
       --------------------------------------------------------
 
       Scheme  Geminal     n                   m
@@ -3016,7 +3016,7 @@ gradient() will perform analytic gradient computation.
            1  (b,d)       1.997863/0.002137   1.999709/0.000291
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -3038,15 +3038,15 @@ gradient() will perform analytic gradient computation.
       State            E [Eh]  E-E(S0) [eV]   Leading configurations (w_j in %)
       -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
       S0     -78.311857497100         0.000   PPS1(61.5); PPS2(35.7); DOSS_SPS_1(2.7) 7A(a)->9A(c), 8A(b)->10A(d)
-      S1     -78.192972098797         3.235   OSS4(91.1) 8A(b)->10A(d); OSS_DES4(5.6) 7A(a)->9A(c), 8A(b),8A(b)->10A(d),10A(d); OSS3(2.7) 7A(a)->9A(c)
-      S2     -78.185839009973         3.429   DES2(45.6) 8A(b),8A(b)->9A(c),9A(c); DOSS_SPS_0(22.2) 7A(a)->10A(d), 8A(b)->9A(c); DES4(10.3) 8A(b),8A(b)->10A(d),10A(d); PPS2(7.7); DDES1(5.4) 7A(a),7A(a)->10A(d),10A(d), 8A(b),8A(b)->9A(c),9A(c)
+      S1     -78.192972098798         3.235   OSS4(91.1) 8A(b)->10A(d); OSS_DES4(5.6) 7A(a)->9A(c), 8A(b),8A(b)->10A(d),10A(d); OSS3(2.7) 7A(a)->9A(c)
+      S2     -78.185839009974         3.429   DES2(45.6) 8A(b),8A(b)->9A(c),9A(c); DOSS_SPS_0(22.2) 7A(a)->10A(d), 8A(b)->9A(c); DES4(10.3) 8A(b),8A(b)->10A(d),10A(d); PPS2(7.7); DDES1(5.4) 7A(a),7A(a)->10A(d),10A(d), 8A(b),8A(b)->9A(c),9A(c)
       S3     -78.181542125981         3.546   OSS2(64.0) 8A(b)->9A(c); OSS_DES2(22.1) 7A(a)->10A(d), 8A(b),8A(b)->9A(c),9A(c); OSS_DES1(6.6) 7A(a),7A(a)->10A(d),10A(d), 8A(b)->9A(c); OSS1(5.2) 7A(a)->10A(d)
-      S4     -78.122904514013         5.142   OSS3(92.9) 7A(a)->9A(c); OSS_DES3(3.7) 7A(a),7A(a)->9A(c),9A(c), 8A(b)->10A(d); OSS4(3.4) 8A(b)->10A(d)
+      S4     -78.122904514014         5.142   OSS3(92.9) 7A(a)->9A(c); OSS_DES3(3.7) 7A(a),7A(a)->9A(c),9A(c), 8A(b)->10A(d); OSS4(3.4) 8A(b)->10A(d)
       S5     -78.116498454326         5.316   DOSS_SPS_1(78.1) 7A(a)->9A(c), 8A(b)->10A(d); DES4(18.9) 8A(b),8A(b)->10A(d),10A(d); PPS1(1.6)
       S6     -78.084602553359         6.184   DES4(69.8) 8A(b),8A(b)->10A(d),10A(d); DOSS_SPS_1(14.4) 7A(a)->9A(c), 8A(b)->10A(d); DES2(11.2) 8A(b),8A(b)->9A(c),9A(c)
       S7     -78.009614838417         8.224   OSS1(91.0) 7A(a)->10A(d); OSS2(7.7) 8A(b)->9A(c); OSS_DES1(1.0) 7A(a),7A(a)->10A(d),10A(d), 8A(b)->9A(c)
       S8     -77.949525510802         9.860   DES3(48.7) 7A(a),7A(a)->9A(c),9A(c); DES2(16.3) 8A(b),8A(b)->9A(c),9A(c); DES1(13.4) 7A(a),7A(a)->10A(d),10A(d); DOSS_SPS_0(10.4) 7A(a)->10A(d), 8A(b)->9A(c); DDES1(9.1) 7A(a),7A(a)->10A(d),10A(d), 8A(b),8A(b)->9A(c),9A(c)
-      S9     -77.934556766914        10.267   OSS_DES4(94.3) 7A(a)->9A(c), 8A(b),8A(b)->10A(d),10A(d); OSS4(5.2) 8A(b)->10A(d); OSS3(0.5) 7A(a)->9A(c)
+      S9     -77.934556766912        10.267   OSS_DES4(94.3) 7A(a)->9A(c), 8A(b),8A(b)->10A(d),10A(d); OSS4(5.2) 8A(b)->10A(d); OSS3(0.5) 7A(a)->9A(c)
       S10    -77.904961605224        11.072   DES3(42.7) 7A(a),7A(a)->9A(c),9A(c); DES1(28.0) 7A(a),7A(a)->10A(d),10A(d); DOSS_SPS_0(8.0) 7A(a)->10A(d), 8A(b)->9A(c); DDES1(5.8) 7A(a),7A(a)->10A(d),10A(d), 8A(b),8A(b)->9A(c),9A(c)
       S11    -77.901472271360        11.167   OSS_DES2(33.0) 7A(a)->10A(d), 8A(b),8A(b)->9A(c),9A(c); OSS_DES1(32.1) 7A(a),7A(a)->10A(d),10A(d), 8A(b)->9A(c); OSS2(22.1) 8A(b)->9A(c)
       S12    -77.853592385700        12.470   DES1(36.9) 7A(a),7A(a)->10A(d),10A(d); DDES2(31.4) 7A(a),7A(a)->9A(c),9A(c), 8A(b),8A(b)->10A(d),10A(d); DOSS_SPS_0(16.7) 7A(a)->10A(d), 8A(b)->9A(c)
@@ -3154,10 +3154,10 @@ gradient() will perform analytic gradient computation.
       State            E [Eh]  E-E(S0) [eV]  E-E(S0) [kcal/mol]  lambda [nm]    f_len     Main configurations (w_j in %)
       ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
       S0     -78.311857497100         0.000                0.00            -        -     PPS1(61.5); PPS2(35.7); DOSS_SPS_1(2.7) 7A(a)->9A(c), 8A(b)->10A(d)
-      S1     -78.192972098797         3.235               74.60        383.3  0.00014     OSS4(91.1) 8A(b)->10A(d); OSS_DES4(5.6) 7A(a)->9A(c), 8A(b),8A(b)->10A(d),10A(d); OSS3(2.7) 7A(a)->9A(c)
-      S2     -78.185839009973         3.429               79.08        361.6  0.00031     DES2(45.6) 8A(b),8A(b)->9A(c),9A(c); DOSS_SPS_0(22.2) 7A(a)->10A(d), 8A(b)->9A(c); DES4(10.3) 8A(b),8A(b)->10A(d),10A(d)
+      S1     -78.192972098798         3.235               74.60        383.3  0.00014     OSS4(91.1) 8A(b)->10A(d); OSS_DES4(5.6) 7A(a)->9A(c), 8A(b),8A(b)->10A(d),10A(d); OSS3(2.7) 7A(a)->9A(c)
+      S2     -78.185839009974         3.429               79.08        361.6  0.00031     DES2(45.6) 8A(b),8A(b)->9A(c),9A(c); DOSS_SPS_0(22.2) 7A(a)->10A(d), 8A(b)->9A(c); DES4(10.3) 8A(b),8A(b)->10A(d),10A(d)
       S3     -78.181542125981         3.546               81.77        349.6  0.01556 *   OSS2(64.0) 8A(b)->9A(c); OSS_DES2(22.1) 7A(a)->10A(d), 8A(b),8A(b)->9A(c),9A(c); OSS_DES1(6.6) 7A(a),7A(a)->10A(d),10A(d), 8A(b)->9A(c)
-      S4     -78.122904514013         5.142              118.57        241.1  0.00000     OSS3(92.9) 7A(a)->9A(c); OSS_DES3(3.7) 7A(a),7A(a)->9A(c),9A(c), 8A(b)->10A(d); OSS4(3.4) 8A(b)->10A(d)
+      S4     -78.122904514014         5.142              118.57        241.1  0.00000     OSS3(92.9) 7A(a)->9A(c); OSS_DES3(3.7) 7A(a),7A(a)->9A(c),9A(c), 8A(b)->10A(d); OSS4(3.4) 8A(b)->10A(d)
       ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
       Printed states of the first cassette of each spin multiplicity, ordered by energy.
       lambda, f_len: - for a spin multiplicity other than S0's (no spin-orbit coupling).
@@ -3187,20 +3187,20 @@ gradient() will perform analytic gradient computation.
       Iter      Mean |R|       Max |R|   Remain   Time [s]
       ----------------------------------------------------
          1     3.856e-02     4.410e-02        3       0.02
-         2     1.401e-02     2.592e-02        3       0.03
+         2     1.401e-02     2.592e-02        3       0.04
          3     8.958e-03     1.783e-02        3       0.05
          4     5.967e-03     1.184e-02        3       0.07
-         5     1.924e-03     2.759e-03        3       0.08
-         6     3.907e-04     6.189e-04        3       0.10
-         7     5.891e-05     1.348e-04        3       0.12
-         8     1.165e-05     2.828e-05        3       0.13
-         9     1.376e-06     3.195e-06        3       0.15
-        10     2.211e-07     4.273e-07        3       0.17
-        11     4.698e-08     8.419e-08        3       0.18
-        12     8.273e-09     1.465e-08        3       0.20
-        13     8.323e-10     1.507e-09        3       0.21
-        14     8.343e-11     1.602e-10        1       0.23
-        15     1.496e-11     1.496e-11        0       0.24
+         5     1.924e-03     2.759e-03        3       0.09
+         6     3.907e-04     6.189e-04        3       0.11
+         7     5.891e-05     1.348e-04        3       0.13
+         8     1.165e-05     2.828e-05        3       0.15
+         9     1.376e-06     3.195e-06        3       0.16
+        10     2.211e-07     4.273e-07        3       0.18
+        11     4.698e-08     8.419e-08        3       0.20
+        12     8.273e-09     1.465e-08        3       0.22
+        13     8.323e-10     1.507e-09        3       0.24
+        14     8.343e-11     1.602e-10        1       0.25
+        15     1.496e-11     1.496e-11        0       0.27
       ----------------------------------------------------
       Z-vectors converged in 15 iterations.
 
@@ -3214,7 +3214,7 @@ gradient() will perform analytic gradient computation.
 
       Pair      Cassette    Gap [eV]    Gap error [eV]
       ------------------------------------------------
-      S0/S1            0       3.235         +7.85e-12
+      S0/S1            0       3.235         +7.83e-12
       ------------------------------------------------
       E error = E - E(stationary SA-REKS orbitals) = -Z.g to first order; Z: CP-REKS solution of the state,
       g: SA-REKS orbital gradient at the returned orbitals, |g|_F/nmo = 3.1e-12.
@@ -3224,18 +3224,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:45 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:58 2026
 Module time:
-	user time   =       4.12 seconds =       0.07 minutes
-	system time =       0.04 seconds =       0.00 minutes
+	user time   =       4.34 seconds =       0.07 minutes
+	system time =       0.05 seconds =       0.00 minutes
 	total time  =          4 seconds =       0.07 minutes
 Total time:
-	user time   =       4.33 seconds =       0.07 minutes
-	system time =       0.05 seconds =       0.00 minutes
-	total time  =          5 seconds =       0.08 minutes
+	user time   =       4.58 seconds =       0.08 minutes
+	system time =       0.06 seconds =       0.00 minutes
+	total time  =          4 seconds =       0.07 minutes
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:45 2026
+*** at Sun Dec 13 00:12:58 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -3256,7 +3256,7 @@ Total time:
     wK tasked:                  No
     OpenMP threads:              1
     Integrals threads:           1
-    Memory [MiB]:              356
+    Memory [MiB]:              353
     Schwarz Cutoff:          1E-12
     Fitting Condition:       1E-10
 
@@ -3282,14 +3282,14 @@ Total time:
       H3      -0.000332172379     0.001590533745     0.016683753956
       H4       0.000262647803     0.001605785666     0.016468085456
       H5       0.005814565006     0.001256747064    -0.019714228956
-      H6      -0.005741285764     0.001185615766    -0.019811670922
+      H6      -0.005741285765     0.001185615766    -0.019811670922
       -------------------------------------------------------------
       max |g| = 4.730e-02 Eh/a0   rms |g| = 1.720e-02 Eh/a0   |sum over atoms| = 2.1e-04 Eh/a0
       g = dE/dR of the state per atom (Eh/a0); force = -g.
 
   ==> Gradient of S1, cassette 0 <==
 
-      E = -78.192972098797 Eh
+      E = -78.192972098798 Eh
 
       Gradient dE/dR of S1 (cassette 0) [Eh/a0]
       Atom                  X                  Y                  Z
@@ -3299,7 +3299,7 @@ Total time:
       H3       0.000571101630    -0.002253852688    -0.002051565696
       H4      -0.000656431082    -0.002256002105    -0.002276114636
       H5       0.006635874829    -0.002525956171    -0.000764853661
-      H6      -0.006623186535    -0.002567376961    -0.000983514789
+      H6      -0.006623186535    -0.002567376961    -0.000983514790
       -------------------------------------------------------------
       max |g| = 6.636e-03 Eh/a0   rms |g| = 3.248e-03 Eh/a0   |sum over atoms| = 1.8e-04 Eh/a0
       g = dE/dR of the state per atom (Eh/a0); force = -g.
@@ -3311,12 +3311,12 @@ Total time:
       Nonadiabatic coupling d_01 = <S0|d/dR S1> [1/a0]
       Atom                  X                  Y                  Z
       -------------------------------------------------------------
-      C1       0.000017338104     0.025669759699    -0.007886981871
-      C2       0.000047264328    -0.024997437900    -0.009756153500
+      C1       0.000017338104     0.025669759700    -0.007886981872
+      C2       0.000047264328    -0.024997437902    -0.009756153499
       H3      -0.001467897907     0.046024890759     0.004412796272
-      H4       0.001465320026     0.046099536324     0.004424409334
+      H4       0.001465320026     0.046099536323     0.004424409334
       H5       0.001519663541    -0.046404394133     0.004665793252
-      H6      -0.001555998776    -0.046622480452     0.004637879395
+      H6      -0.001555998776    -0.046622480451     0.004637879395
       -------------------------------------------------------------
       |d_01| = 1.005e-01 1/a0   |E(S1) - E(S0)| |d_01| = 1.195e-02 Eh/a0
       sum over atoms of d_01       = ( 2.569e-05, -2.301e-04,  4.977e-04) 1/a0
@@ -3336,19 +3336,19 @@ Total time:
        3        0.000571101630    -0.002253852688    -0.002051565696
        4       -0.000656431082    -0.002256002105    -0.002276114636
        5        0.006635874829    -0.002525956171    -0.000764853661
-       6       -0.006623186535    -0.002567376961    -0.000983514789
+       6       -0.006623186535    -0.002567376961    -0.000983514790
 
       Returned gradient of S1 (cassette 0).
 
-*** tstop() called on constlike at Sat Dec 12 01:59:45 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:58 2026
 Module time:
 	user time   =       0.10 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       4.43 seconds =       0.07 minutes
-	system time =       0.06 seconds =       0.00 minutes
-	total time  =          5 seconds =       0.08 minutes
+	user time   =       4.68 seconds =       0.08 minutes
+	system time =       0.07 seconds =       0.00 minutes
+	total time  =          4 seconds =       0.07 minutes
 
   BHHLYP polarizer: max |g_b50| 1.37e-02
     BHHLYP: B50 term of the polarizer response is live....................................PASSED
@@ -3359,7 +3359,7 @@ Total time:
     BHHLYP C2H4: S1 gradient, QM atoms....................................................PASSED
     BHHLYP C2H4: S1 gradient, sites.......................................................PASSED
 
-    Psi4 stopped on: Saturday, 12 December 2026 01:59AM
-    Psi4 wall time for execution: 0:00:04.53
+    Psi4 stopped on: Sunday, 13 December 2026 12:12AM
+    Psi4 wall time for execution: 0:00:04.83
 
 *** Psi4 exiting successfully. Buy a developer a beer!

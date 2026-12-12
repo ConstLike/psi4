@@ -1,9 +1,9 @@
 
     -----------------------------------------------------------------------
           Psi4: An Open-Source Ab Initio Electronic Structure Package
-                               Psi4 1.12a1.dev724 
+                               Psi4 1.12a1.dev730 
 
-                         Git: Rev {kk/reks.v42} b9bba3d 
+                         Git: Rev {kk/reks.v42} ba5f806 
 
 
     D. G. A. Smith, L. A. Burns, A. C. Simmonett, R. M. Parrish,
@@ -32,9 +32,9 @@
     -----------------------------------------------------------------------
 
 
-    Psi4 started on: Saturday, 12 December 2026 01:59AM
+    Psi4 started on: Sunday, 13 December 2026 12:12AM
 
-    Process ID: 78116
+    Process ID: 75087
     Host:       constlike
     PSIDATADIR: /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4
     Memory:     500.0 MiB
@@ -510,7 +510,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:45 2026
+*** at Sun Dec 13 00:12:59 2026
 
    => Loading Basis Set <=
 
@@ -973,7 +973,7 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:45 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:59 2026
 Module time:
 	user time   =       0.05 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
@@ -984,7 +984,7 @@ Total time:
 	total time  =          0 seconds =       0.00 minutes
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:45 2026
+*** at Sun Dec 13 00:12:59 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -1041,7 +1041,7 @@ Total time:
 
       Returned gradient of S0 (cassette 0).
 
-*** tstop() called on constlike at Sat Dec 12 01:59:45 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:59 2026
 Module time:
 	user time   =       0.00 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
@@ -1062,7 +1062,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:45 2026
+*** at Sun Dec 13 00:12:59 2026
 
    => Loading Basis Set <=
 
@@ -1555,7 +1555,7 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:45 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:59 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
@@ -1566,7 +1566,7 @@ Total time:
 	total time  =          0 seconds =       0.00 minutes
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:45 2026
+*** at Sun Dec 13 00:12:59 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -1623,13 +1623,13 @@ Total time:
 
       Returned gradient of S0 (cassette 0).
 
-*** tstop() called on constlike at Sat Dec 12 01:59:45 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:59 2026
 Module time:
-	user time   =       0.00 seconds =       0.00 minutes
+	user time   =       0.01 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.12 seconds =       0.00 minutes
+	user time   =       0.13 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
     reks_ekt True: EKT arrays published iff ordered.......................................PASSED
@@ -1647,7 +1647,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:45 2026
+*** at Sun Dec 13 00:12:59 2026
 
    => Loading Basis Set <=
 
@@ -2139,9 +2139,9 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:45 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:59 2026
 Module time:
-	user time   =       0.05 seconds =       0.00 minutes
+	user time   =       0.04 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
@@ -2165,7 +2165,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:45 2026
+*** at Sun Dec 13 00:12:59 2026
 
    => Loading Basis Set <=
 
@@ -2333,10 +2333,10 @@ Scratch directory: /tmp/
                         Total Energy        Delta E     RMS |[F,P]|
 
    @RKS iter SAD:   -76.08136663453926   -7.60814e+01   0.00000e+00 
-   @RKS iter   1:   -76.14501538249571   -6.36487e-02   3.00791e-02 ADIIS/DIIS
-   @RKS iter   2:   -75.69902982123618    4.45986e-01   5.21333e-02 ADIIS/DIIS
-   @RKS iter   3:   -76.33025468971316   -6.31225e-01   5.68772e-03 ADIIS/DIIS
-   @RKS iter   4:   -76.33652448569249   -6.26980e-03   1.52603e-04 ADIIS/DIIS
+   @RKS iter   1:   -76.14501538249571   -6.36487e-02   3.00791e-02 DIIS/ADIIS
+   @RKS iter   2:   -75.69902982123618    4.45986e-01   5.21333e-02 DIIS/ADIIS
+   @RKS iter   3:   -76.33025468971316   -6.31225e-01   5.68772e-03 DIIS/ADIIS
+   @RKS iter   4:   -76.33652448569249   -6.26980e-03   1.52603e-04 DIIS/ADIIS
    @RKS iter   5:   -76.33652899316624   -4.50747e-06   3.35084e-05 DIIS
    @RKS iter   6:   -76.33652922142720   -2.28261e-07   2.27060e-06 DIIS
    @RKS iter   7:   -76.33652922266951   -1.24231e-09   2.31923e-07 DIIS
@@ -2408,14 +2408,14 @@ Properties computed using the SCF density matrix
 
  ------------------------------------------------------------------------------------
 
-*** tstop() called on constlike at Sat Dec 12 01:59:45 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:59 2026
 Module time:
-	user time   =       0.26 seconds =       0.00 minutes
-	system time =       0.05 seconds =       0.00 minutes
+	user time   =       0.27 seconds =       0.00 minutes
+	system time =       0.04 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.47 seconds =       0.01 minutes
-	system time =       0.06 seconds =       0.00 minutes
+	user time   =       0.49 seconds =       0.01 minutes
+	system time =       0.05 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 
 Scratch directory: /tmp/
@@ -2427,7 +2427,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:45 2026
+*** at Sun Dec 13 00:12:59 2026
 
    => Loading Basis Set <=
 
@@ -2749,14 +2749,14 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:45 2026
+*** tstop() called on constlike at Sun Dec 13 00:12:59 2026
 Module time:
 	user time   =       0.17 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.66 seconds =       0.01 minutes
-	system time =       0.07 seconds =       0.00 minutes
+	user time   =       0.68 seconds =       0.01 minutes
+	system time =       0.06 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
     blyp: REKS(2,2) at FON=2 is RKS.......................................................PASSED
     blyp: five poles (N/2 kept natural orbitals)..........................................PASSED
@@ -2788,7 +2788,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:45 2026
+*** at Sun Dec 13 00:12:59 2026
 
    => Loading Basis Set <=
 
@@ -2959,10 +2959,10 @@ Scratch directory: /tmp/
                         Total Energy        Delta E     RMS |[F,P]|
 
    @RKS iter SAD:   -76.05151823871952   -7.60515e+01   0.00000e+00 
-   @RKS iter   1:   -76.20763268555949   -1.56114e-01   2.65763e-02 ADIIS/DIIS
-   @RKS iter   2:   -76.05587835460663    1.51754e-01   3.73228e-02 ADIIS/DIIS
-   @RKS iter   3:   -76.35749441425153   -3.01616e-01   1.86258e-03 ADIIS/DIIS
-   @RKS iter   4:   -76.35815312334644   -6.58709e-04   1.06178e-04 ADIIS/DIIS
+   @RKS iter   1:   -76.20763268555949   -1.56114e-01   2.65763e-02 DIIS/ADIIS
+   @RKS iter   2:   -76.05587835460663    1.51754e-01   3.73228e-02 DIIS/ADIIS
+   @RKS iter   3:   -76.35749441425153   -3.01616e-01   1.86258e-03 DIIS/ADIIS
+   @RKS iter   4:   -76.35815312334644   -6.58709e-04   1.06178e-04 DIIS/ADIIS
    @RKS iter   5:   -76.35815524988315   -2.12654e-06   1.79379e-05 DIIS
    @RKS iter   6:   -76.35815531195686   -6.20737e-08   5.78470e-07 DIIS
    @RKS iter   7:   -76.35815531205940   -1.02531e-10   6.22852e-08 DIIS
@@ -3033,15 +3033,15 @@ Properties computed using the SCF density matrix
 
  ------------------------------------------------------------------------------------
 
-*** tstop() called on constlike at Sat Dec 12 01:59:45 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:00 2026
 Module time:
 	user time   =       0.09 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       0.77 seconds =       0.01 minutes
+	user time   =       0.80 seconds =       0.01 minutes
 	system time =       0.07 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
 
 Scratch directory: /tmp/
    => Libint2 <=
@@ -3052,7 +3052,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:45 2026
+*** at Sun Dec 13 00:13:00 2026
 
    => Loading Basis Set <=
 
@@ -3377,13 +3377,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:46 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:00 2026
 Module time:
-	user time   =       0.16 seconds =       0.00 minutes
+	user time   =       0.17 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.95 seconds =       0.02 minutes
+	user time   =       0.99 seconds =       0.02 minutes
 	system time =       0.08 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
     b3lyp: REKS(2,2) at FON=2 is RKS......................................................PASSED
@@ -3416,7 +3416,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:46 2026
+*** at Sun Dec 13 00:13:00 2026
 
    => Loading Basis Set <=
 
@@ -4210,13 +4210,13 @@ Computation Completed
       Primary references of the REKS/SSR methods used in this run and, under Analysis, of the analysis
       methods whose tables were printed (ACS style).
 
-*** tstop() called on constlike at Sat Dec 12 01:59:46 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:00 2026
 Module time:
 	user time   =       0.31 seconds =       0.01 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       1.28 seconds =       0.02 minutes
+	user time   =       1.32 seconds =       0.02 minutes
 	system time =       0.09 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
     planar S0: IPs finite.................................................................PASSED
@@ -4247,7 +4247,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:46 2026
+*** at Sun Dec 13 00:13:00 2026
 
    => Loading Basis Set <=
 
@@ -5045,13 +5045,13 @@ Computation Completed
       Primary references of the REKS/SSR methods used in this run and, under Analysis, of the analysis
       methods whose tables were printed (ACS style).
 
-*** tstop() called on constlike at Sat Dec 12 01:59:46 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:00 2026
 Module time:
 	user time   =       0.36 seconds =       0.01 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       1.66 seconds =       0.03 minutes
+	user time   =       1.71 seconds =       0.03 minutes
 	system time =       0.10 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
     twisted S0: IPs finite................................................................PASSED
@@ -5082,7 +5082,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:46 2026
+*** at Sun Dec 13 00:13:00 2026
 
    => Loading Basis Set <=
 
@@ -5567,7 +5567,7 @@ Scratch directory: /tmp/
          1     3.519e-02     3.954e-02        2       0.00
          2     1.131e-02     1.451e-02        2       0.00
          3     8.229e-04     1.038e-03        2       0.00
-         4     1.166e-04     1.470e-04        2       0.00
+         4     1.166e-04     1.470e-04        2       0.01
          5     8.461e-06     1.069e-05        2       0.01
          6     6.959e-07     8.883e-07        2       0.01
          7     3.275e-08     4.206e-08        2       0.01
@@ -5726,13 +5726,13 @@ Computation Completed
       Primary references of the REKS/SSR methods used in this run and, under Analysis, of the analysis
       methods whose tables were printed (ACS style).
 
-*** tstop() called on constlike at Sat Dec 12 01:59:47 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:01 2026
 Module time:
-	user time   =       0.12 seconds =       0.00 minutes
+	user time   =       0.13 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       1.80 seconds =       0.03 minutes
+	user time   =       1.86 seconds =       0.03 minutes
 	system time =       0.11 seconds =       0.00 minutes
 	total time  =          2 seconds =       0.03 minutes
     LiH: SI mixing exercised (|H_01| > 1e-3, |a_0 a_1| > 0.05)............................PASSED
@@ -5764,7 +5764,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:47 2026
+*** at Sun Dec 13 00:13:01 2026
 
    => Loading Basis Set <=
 
@@ -6469,13 +6469,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:47 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:01 2026
 Module time:
-	user time   =       0.25 seconds =       0.00 minutes
+	user time   =       0.27 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       2.07 seconds =       0.03 minutes
+	user time   =       2.15 seconds =       0.04 minutes
 	system time =       0.12 seconds =       0.00 minutes
 	total time  =          2 seconds =       0.03 minutes
 
@@ -6488,7 +6488,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:47 2026
+*** at Sun Dec 13 00:13:01 2026
 
    => Loading Basis Set <=
 
@@ -7035,13 +7035,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:47 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:01 2026
 Module time:
 	user time   =       0.26 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       2.35 seconds =       0.04 minutes
+	user time   =       2.43 seconds =       0.04 minutes
 	system time =       0.13 seconds =       0.00 minutes
 	total time  =          2 seconds =       0.03 minutes
     same number of poles..................................................................PASSED
@@ -7062,7 +7062,7 @@ Total time:
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <c2h4_reks44_grad_dfsg1_R2.320.npy> to </tmp/output.c2h4_r2p320.78116.180.npy> for internal processing
+ Copying restart file <c2h4_reks44_grad_dfsg1_R2.320.npy> to </tmp/output.c2h4_r2p320.75087.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -7071,7 +7071,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:47 2026
+*** at Sun Dec 13 00:13:01 2026
 
    => Loading Basis Set <=
 
@@ -7352,7 +7352,7 @@ Scratch directory: /tmp/
     atoms 1-2 entry C          line   111 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
     atoms 3-6 entry H          line    44 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
 
-  Reading orbitals from file /tmp/output.c2h4_r2p320.78116.180.npy, no projection.
+  Reading orbitals from file /tmp/output.c2h4_r2p320.75087.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -7499,7 +7499,7 @@ Scratch directory: /tmp/
            1  (b,d)       1.997827/0.002173   1.999708/0.000292
       ----------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -7795,7 +7795,7 @@ Scratch directory: /tmp/
          2     4.825e-03     5.305e-03        3       0.03
          3     6.072e-04     7.197e-04        3       0.05
          4     7.861e-05     1.539e-04        3       0.07
-         5     6.550e-06     1.100e-05        3       0.09
+         5     6.550e-06     1.100e-05        3       0.08
          6     8.475e-07     1.118e-06        3       0.10
          7     1.034e-07     1.527e-07        3       0.12
          8     8.594e-09     1.320e-08        3       0.14
@@ -7980,13 +7980,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:48 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:02 2026
 Module time:
-	user time   =       0.51 seconds =       0.01 minutes
+	user time   =       0.52 seconds =       0.01 minutes
 	system time =       0.02 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       2.89 seconds =       0.05 minutes
+	user time   =       2.97 seconds =       0.05 minutes
 	system time =       0.15 seconds =       0.00 minutes
 	total time  =          3 seconds =       0.05 minutes
     (4,4) cassette 0 S0: IPs finite.......................................................PASSED
@@ -8018,7 +8018,7 @@ Total time:
     (4,4) cassette 1 S4: first pole.......................................................PASSED
     S0 first IP agrees between the 5- and 18-config boards................................PASSED
 
-    Psi4 stopped on: Saturday, 12 December 2026 01:59AM
-    Psi4 wall time for execution: 0:00:03.09
+    Psi4 stopped on: Sunday, 13 December 2026 12:13AM
+    Psi4 wall time for execution: 0:00:03.17
 
 *** Psi4 exiting successfully. Buy a developer a beer!

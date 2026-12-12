@@ -1,9 +1,9 @@
 
     -----------------------------------------------------------------------
           Psi4: An Open-Source Ab Initio Electronic Structure Package
-                               Psi4 1.12a1.dev724 
+                               Psi4 1.12a1.dev730 
 
-                         Git: Rev {kk/reks.v42} b9bba3d 
+                         Git: Rev {kk/reks.v42} ba5f806 
 
 
     D. G. A. Smith, L. A. Burns, A. C. Simmonett, R. M. Parrish,
@@ -32,9 +32,9 @@
     -----------------------------------------------------------------------
 
 
-    Psi4 started on: Saturday, 12 December 2026 01:59AM
+    Psi4 started on: Sunday, 13 December 2026 12:12AM
 
-    Process ID: 78120
+    Process ID: 75091
     Host:       constlike
     PSIDATADIR: /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4
     Memory:     500.0 MiB
@@ -310,7 +310,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:45 2026
+*** at Sun Dec 13 00:13:00 2026
 
    => Loading Basis Set <=
 
@@ -491,19 +491,19 @@ Properties computed using the SCF density matrix
 
  ------------------------------------------------------------------------------------
 
-*** tstop() called on constlike at Sat Dec 12 01:59:46 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:00 2026
 Module time:
 	user time   =       0.25 seconds =       0.00 minutes
 	system time =       0.04 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
 Total time:
 	user time   =       0.25 seconds =       0.00 minutes
 	system time =       0.04 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h6_rhf.npy> to </tmp/output.h6.78120.180.npy> for internal processing
+ Copying restart file <h6_rhf.npy> to </tmp/output.h6.75091.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -512,7 +512,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:46 2026
+*** at Sun Dec 13 00:13:00 2026
 
    => Loading Basis Set <=
 
@@ -879,7 +879,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-6 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h6.78120.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h6.75091.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -1048,7 +1048,7 @@ Scratch directory: /tmp/
            3  (b,e)       -                            2.000000/0.000000            2.000000/0.000000
       --------------------------------------------------------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF; - = not in that set.
       A geminal read by several families has one row per family, k-th row = k-th family by root in each set (families by name at REKS_REPORT_LEVEL 3).
@@ -1531,15 +1531,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:46 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:00 2026
 Module time:
 	user time   =       0.14 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
 	user time   =       0.41 seconds =       0.01 minutes
-	system time =       0.05 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	system time =       0.04 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
     reks65_uh32: E_SA.....................................................................PASSED
     reks65_uh32: active occupations (2 * occupation_a)....................................PASSED
     reks65_uh32: hole geminal (b,c,e) holds 4 electrons...................................PASSED
@@ -1562,7 +1562,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:46 2026
+*** at Sun Dec 13 00:13:00 2026
 
    => Loading Basis Set <=
 
@@ -1937,7 +1937,7 @@ gradient() will perform analytic gradient computation.
     Keyword: BASIS
     atoms 1-6 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h6.78120.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h6.75091.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -2101,7 +2101,7 @@ gradient() will perform analytic gradient computation.
            3  (b,e)       -                            1.998632/0.001368            1.998632/0.001368
       --------------------------------------------------------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF; - = not in that set.
       A geminal read by several families has one row per family, k-th row = k-th family by root in each set (families by name at REKS_REPORT_LEVEL 3).
@@ -2628,18 +2628,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:46 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:00 2026
 Module time:
-	user time   =       0.15 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	user time   =       0.16 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.59 seconds =       0.01 minutes
+	user time   =       0.60 seconds =       0.01 minutes
 	system time =       0.05 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:46 2026
+*** at Sun Dec 13 00:13:00 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -2731,15 +2731,15 @@ Total time:
 
       Returned gradient of S0 (cassette 0).
 
-*** tstop() called on constlike at Sat Dec 12 01:59:46 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:00 2026
 Module time:
-	user time   =       0.01 seconds =       0.00 minutes
+	user time   =       0.02 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.61 seconds =       0.01 minutes
+	user time   =       0.63 seconds =       0.01 minutes
 	system time =       0.05 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
     reks65_uh32 sqrt limit: E_SA..........................................................PASSED
     reks65_uh32 sqrt limit: SI 2S=0 roots 0-3.............................................PASSED
     reks65_uh32 sqrt limit: SI 2S=2 roots 0-3.............................................PASSED
@@ -2759,7 +2759,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:46 2026
+*** at Sun Dec 13 00:13:00 2026
 
    => Loading Basis Set <=
 
@@ -2947,19 +2947,19 @@ Properties computed using the SCF density matrix
 
  ------------------------------------------------------------------------------------
 
-*** tstop() called on constlike at Sat Dec 12 01:59:46 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:00 2026
 Module time:
-	user time   =       0.06 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.05 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.70 seconds =       0.01 minutes
-	system time =       0.06 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	user time   =       0.71 seconds =       0.01 minutes
+	system time =       0.05 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h5_rohf.npy> to </tmp/output.h5.78120.180.npy> for internal processing
+ Copying restart file <h5_rohf.npy> to </tmp/output.h5.75091.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -2968,7 +2968,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:46 2026
+*** at Sun Dec 13 00:13:00 2026
 
    => Loading Basis Set <=
 
@@ -3198,7 +3198,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-5 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h5.78120.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h5.75091.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -3338,7 +3338,7 @@ Scratch directory: /tmp/
            2  (a,b,c)     2.000000/2.000000/0.000000
       -----------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -3599,15 +3599,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:46 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:00 2026
 Module time:
-	user time   =       0.05 seconds =       0.00 minutes
+	user time   =       0.04 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.77 seconds =       0.01 minutes
-	system time =       0.06 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	user time   =       0.78 seconds =       0.01 minutes
+	system time =       0.05 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
     reks54_uh3: E_SA......................................................................PASSED
     reks54_uh3: active occupations (2 * occupation_a).....................................PASSED
     reks54_uh3: SOMO (c) occupation 1.....................................................PASSED
@@ -3619,7 +3619,7 @@ Total time:
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h5_rohf.npy> to </tmp/output.h5.78120.180.npy> for internal processing
+ Copying restart file <h5_rohf.npy> to </tmp/output.h5.75091.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -3628,7 +3628,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:46 2026
+*** at Sun Dec 13 00:13:00 2026
 
    => Loading Basis Set <=
 
@@ -3858,7 +3858,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-5 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h5.78120.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h5.75091.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -3998,7 +3998,7 @@ Scratch directory: /tmp/
            2  (a,b,c)     1.999987/1.998802/0.001211
       -----------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -4257,14 +4257,14 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:46 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:01 2026
 Module time:
 	user time   =       0.05 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       0.84 seconds =       0.01 minutes
-	system time =       0.06 seconds =       0.00 minutes
+	user time   =       0.86 seconds =       0.01 minutes
+	system time =       0.05 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
     reks54_uh3 sqrt limit: SI 2S=1 roots..................................................PASSED
     reks54_uh3 sqrt limit: SI 2S=3 roots..................................................PASSED
@@ -4278,7 +4278,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:46 2026
+*** at Sun Dec 13 00:13:01 2026
 
    => Loading Basis Set <=
 
@@ -4463,19 +4463,19 @@ Properties computed using the SCF density matrix
 
  ------------------------------------------------------------------------------------
 
-*** tstop() called on constlike at Sat Dec 12 01:59:46 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:01 2026
 Module time:
-	user time   =       0.07 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	user time   =       0.08 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.93 seconds =       0.02 minutes
+	user time   =       0.96 seconds =       0.02 minutes
 	system time =       0.06 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h8_rhf.npy> to </tmp/output.h8.78120.180.npy> for internal processing
+ Copying restart file <h8_rhf.npy> to </tmp/output.h8.75091.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -4484,7 +4484,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:46 2026
+*** at Sun Dec 13 00:13:01 2026
 
    => Loading Basis Set <=
 
@@ -5045,7 +5045,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-8 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h8.78120.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h8.75091.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -5268,7 +5268,7 @@ Scratch directory: /tmp/
            3  (a,d,f)     -                            1.999997/1.999985/0.000018   1.999997/1.999985/0.000018
       --------------------------------------------------------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF; - = not in that set.
       A geminal read by several families has one row per family, k-th row = k-th family by root in each set (families by name at REKS_REPORT_LEVEL 3).
@@ -5708,15 +5708,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:48 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:02 2026
 Module time:
-	user time   =       1.47 seconds =       0.02 minutes
-	system time =       0.01 seconds =       0.00 minutes
-	total time  =          2 seconds =       0.03 minutes
+	user time   =       1.50 seconds =       0.02 minutes
+	system time =       0.00 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       2.42 seconds =       0.04 minutes
-	system time =       0.07 seconds =       0.00 minutes
-	total time  =          3 seconds =       0.05 minutes
+	user time   =       2.48 seconds =       0.04 minutes
+	system time =       0.06 seconds =       0.00 minutes
+	total time  =          2 seconds =       0.03 minutes
     reks86_uh3h3: E_SA....................................................................PASSED
     reks86_uh3h3: hole geminal (b,d,f) holds 4 electrons..................................PASSED
     reks86_uh3h3: hole geminal (a,c,e) holds 4 electrons..................................PASSED
@@ -5727,7 +5727,7 @@ Total time:
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h8_rhf.npy> to </tmp/output.h8.78120.180.npy> for internal processing
+ Copying restart file <h8_rhf.npy> to </tmp/output.h8.75091.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -5736,7 +5736,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:48 2026
+*** at Sun Dec 13 00:13:02 2026
 
    => Loading Basis Set <=
 
@@ -6297,7 +6297,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-8 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h8.78120.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h8.75091.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -6521,7 +6521,7 @@ Scratch directory: /tmp/
            3  (a,d,f)     -                            1.998293/1.992950/0.008757   1.998293/1.992950/0.008757
       --------------------------------------------------------------------------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF; - = not in that set.
       A geminal read by several families has one row per family, k-th row = k-th family by root in each set (families by name at REKS_REPORT_LEVEL 3).
@@ -6961,15 +6961,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:50 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:04 2026
 Module time:
-	user time   =       2.09 seconds =       0.03 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       2.14 seconds =       0.04 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          2 seconds =       0.03 minutes
 Total time:
-	user time   =       4.53 seconds =       0.08 minutes
-	system time =       0.08 seconds =       0.00 minutes
-	total time  =          5 seconds =       0.08 minutes
+	user time   =       4.64 seconds =       0.08 minutes
+	system time =       0.07 seconds =       0.00 minutes
+	total time  =          4 seconds =       0.07 minutes
     reks86_uh3h3 sqrt limit: E_SA.........................................................PASSED
     reks86_uh3h3 sqrt limit: hole geminal (b,d,f) holds 4 electrons.......................PASSED
     reks86_uh3h3 sqrt limit: hole geminal (a,c,e) holds 4 electrons.......................PASSED
@@ -6987,7 +6987,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:50 2026
+*** at Sun Dec 13 00:13:04 2026
 
    => Loading Basis Set <=
 
@@ -7170,19 +7170,19 @@ Properties computed using the SCF density matrix
 
  ------------------------------------------------------------------------------------
 
-*** tstop() called on constlike at Sat Dec 12 01:59:50 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:04 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       4.60 seconds =       0.08 minutes
+	user time   =       4.71 seconds =       0.08 minutes
 	system time =       0.08 seconds =       0.00 minutes
-	total time  =          5 seconds =       0.08 minutes
+	total time  =          4 seconds =       0.07 minutes
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h3_rohf.npy> to </tmp/output.h3.78120.180.npy> for internal processing
+ Copying restart file <h3_rohf.npy> to </tmp/output.h3.75091.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -7191,7 +7191,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:50 2026
+*** at Sun Dec 13 00:13:04 2026
 
    => Loading Basis Set <=
 
@@ -7400,7 +7400,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-3 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h3.78120.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h3.75091.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -7536,7 +7536,7 @@ Scratch directory: /tmp/
            1  (a,c)       1.999595/0.000405
       --------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
       A geminal read by several families has one row per family, k-th row = k-th family by root in each set (families by name at REKS_REPORT_LEVEL 3).
@@ -7778,21 +7778,21 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:50 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:04 2026
 Module time:
 	user time   =       0.03 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       4.65 seconds =       0.08 minutes
+	user time   =       4.76 seconds =       0.08 minutes
 	system time =       0.08 seconds =       0.00 minutes
-	total time  =          5 seconds =       0.08 minutes
+	total time  =          4 seconds =       0.07 minutes
     reks34_u2d2: E_SA.....................................................................PASSED
     reks34_u2d2: geminal FON..............................................................PASSED
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h5_rohf.npy> to </tmp/output.h5.78120.180.npy> for internal processing
+ Copying restart file <h5_rohf.npy> to </tmp/output.h5.75091.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -7801,7 +7801,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:50 2026
+*** at Sun Dec 13 00:13:05 2026
 
    => Loading Basis Set <=
 
@@ -8012,7 +8012,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-5 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h5.78120.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h5.75091.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -8150,7 +8150,7 @@ Scratch directory: /tmp/
            1  (a,d)       1.999939/0.000061
       --------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07; Last change = largest change in the last pass;
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
       A geminal read by several families has one row per family, k-th row = k-th family by root in each set (families by name at REKS_REPORT_LEVEL 3).
@@ -8388,20 +8388,20 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:50 2026
+*** tstop() called on constlike at Sun Dec 13 00:13:05 2026
 Module time:
-	user time   =       0.04 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.03 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       4.71 seconds =       0.08 minutes
-	system time =       0.09 seconds =       0.00 minutes
+	user time   =       4.82 seconds =       0.08 minutes
+	system time =       0.08 seconds =       0.00 minutes
 	total time  =          5 seconds =       0.08 minutes
     reks54_u2hd2: E_SA....................................................................PASSED
     reks54_u2hd2: geminal FON.............................................................PASSED
     reks54_u2hd2: SI 2S=3 roots...........................................................PASSED
 
-    Psi4 stopped on: Saturday, 12 December 2026 01:59AM
-    Psi4 wall time for execution: 0:00:04.84
+    Psi4 stopped on: Sunday, 13 December 2026 12:13AM
+    Psi4 wall time for execution: 0:00:04.96
 
 *** Psi4 exiting successfully. Buy a developer a beer!
