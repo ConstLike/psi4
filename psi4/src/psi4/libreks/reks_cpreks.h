@@ -960,9 +960,10 @@ class AEffEngine {
 /// ones, which propose no column (roots whose SI energies sum to the SA energy
 /// have antiparallel RHSs); the dependence threshold follows tol, since a
 /// direction orthogonalized down to eta of its norm carries the apply's
-/// roundoff into the recursive residual as eps/eta; A_eff need be neither definite
-/// (saddle-type SA solutions are reported, not special-cased) nor exactly
-/// symmetric.
+/// roundoff into the recursive residual as eps/eta. A_eff need be neither definite
+/// (saddle-type SA solutions) nor exactly symmetric: a target whose residual a
+/// round moves by no more than eta |R_t| (R_t . A M^{-1} R_t = 0) goes on with
+/// M^{-1} q_j of its own last image q_j.
 /// Converged solutions are applied once more, batched: Bs[t] receives B(Z_t),
 /// the Lagrangian-Fock Jacobian matrix of the solution, and resid_norms[t]
 /// the explicit |A Z_t + RHS_t| (a target whose recursive residual drifted

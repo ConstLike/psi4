@@ -4039,6 +4039,9 @@ std::vector<std::vector<double>> solve_gcr_block(
     std::vector<double> P, Q;
     std::vector<double> p_norm;  ///< |p_j| of the stored directions
     int m = 0;
+    // chain[t]: source of target t's next proposal, M = diag(dpre):
+    // -1 -> M^{-1} R_t, j >= 0 -> M^{-1} q_j, -2 -> none.
+    std::vector<int> chain(static_cast<size_t>(nT), -1);
     // Projects q onto the complement of span{Q} (twice: classical
     // reorthogonalization), moving d by the same coefficients on P so that
     // q = A d stays exact. Returns cp = sum_j |c_j| |p_j| over both passes: the
@@ -4060,6 +4063,7 @@ std::vector<std::vector<double>> solve_gcr_block(
         Q.clear();
         p_norm.clear();
         m = 0;
+        std::fill(chain.begin(), chain.end(), -1);
     };
 
     // Settings (header fields and the solver's own, one key column), then the
@@ -4143,18 +4147,19 @@ std::vector<std::vector<double>> solve_gcr_block(
             throw PSIEXCEPTION(msg.str());
         }
 
-        // One preconditioned, unit-normalized residual per open target,
-        // orthogonalized against the directions already proposed this round:
-        // a dependent target proposes no column and rides on the others'
-        // directions (Z_t, R_t still update along them; its own residual
-        // returns once they have converged). Roots whose SI energies sum to
-        // the SA energy have antiparallel RHSs, which is the usual source of
-        // such a dependent proposal.
+        // Per open target one unit-normalized proposal d = M^{-1} v / |M^{-1} v|, v = R_t or q_j
+        // per chain[t], orthogonalized against the proposals of this round; a dependent proposal
+        // (remainder <= eta_dep) is dropped and its target rides on the others' directions.
+        // A target the last round did not move (A_eff indefinite, R_t . A M^{-1} R_t = 0, so
+        // M^{-1} R_t lies in span{P}) proposes M^{-1} q_j of its last image (Arnoldi step),
+        // or nothing if it has none.
         std::vector<std::vector<double>> D;
         std::vector<int> proposer;
         for (int t : act) {
+            if (chain[t] == -2) continue;
+            const double* v = chain[t] < 0 ? R[t].data() : &Q[static_cast<size_t>(chain[t]) * n];
             std::vector<double> d(static_cast<size_t>(n));
-            for (int i = 0; i < n; ++i) d[i] = R[t][i] / dpre[i];
+            for (int i = 0; i < n; ++i) d[i] = v[i] / dpre[i];
             C_DSCAL(n, 1.0 / norm2(d), d.data(), 1);
             for (int pass = 0; pass < 2; ++pass)
                 for (const auto& dj : D)
@@ -4173,6 +4178,8 @@ std::vector<std::vector<double>> solve_gcr_block(
         applies += static_cast<int>(D.size());
 
         int accepted = 0;
+        std::fill(chain.begin(), chain.end(), -2);
+        std::vector<double> moved2(static_cast<size_t>(nT), 0.0);  // |dR_t|^2 of the round
         for (size_t k = 0; k < D.size(); ++k) {
             const int t = proposer[k];
             TargetTrace& s = tr[t];
@@ -4206,6 +4213,7 @@ std::vector<std::vector<double>> solve_gcr_block(
             P.insert(P.end(), d.begin(), d.end());
             Q.insert(Q.end(), q.begin(), q.end());
             p_norm.push_back(norm2(d));
+            chain[t] = m;
             ++m;
             ++accepted;
             // Least-squares update of every live target along the new direction.
@@ -4215,8 +4223,12 @@ std::vector<std::vector<double>> solve_gcr_block(
                 if (a == 0.0) continue;
                 C_DAXPY(n, a, d.data(), 1, Z[u].data(), 1);
                 C_DAXPY(n, -a, q.data(), 1, R[u].data(), 1);
+                moved2[u] += a * a;
             }
         }
+        // Target t proposes from R_t again iff |dR_t| > eta_dep |R_t|.
+        for (int t : act)
+            if (std::sqrt(moved2[t]) > eta_dep * norm2(R[t])) chain[t] = -1;
         // No direction accepted: over a nonempty search space the round restarts from the
         // explicit residuals; over an empty one there is nothing left to try.
         if (accepted == 0 && m > 0) {

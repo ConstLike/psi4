@@ -1,4 +1,4 @@
-#! REKS analytic gradients vs FD-confirmed references (the FD checks are kept commented): HF SA and SI S0/S1/S2, BHHLYP T1, BLYP/DF S0, HF S1 with point charges, H4 (4,4) S0/S2, STO-3G SI S0 with restart_file; NAC identities; TPSS (meta-GGA) T1 and C1 NH3 SI S0 gradients and relaxed SI dipoles.
+#! REKS analytic gradients vs FD-confirmed references (the FD checks are kept commented): HF SA and SI S0/S1/S2, BHHLYP T1, BLYP/DF S0, HF S1 with point charges, H4 (4,4) S0/S1/S2, STO-3G SI S0 with restart_file; NAC identities; TPSS (meta-GGA) T1 and C1 NH3 SI S0 gradients and relaxed SI dipoles.
 
 import numpy as np
 
@@ -341,6 +341,32 @@ ref_h4 = {0: np.array([[-0.005496624053, 0.019155413529, -0.036241772093],
 for m in (0, 2):
     compare_values(ref_h4[m], wfn.array_variable(f"SSR ROOT {m} (IN CASSETTE 0) TOTAL GRADIENT").np, 9,  #TEST
                    f"H4 (4,4) SI S{m} gradient")  #TEST
+
+# H4 (4,4), S1 gradient at a saddle-type SA solution (A indefinite): at R_s1 the CP-REKS residual R after round 1 has
+# R . A M^-1 R = 0, M the Jacobi preconditioner; REKS_CPREKS_MAXITER 18 bounds the rounds of the solve. M depends on the
+# virtual orbitals and so on both seed geometries.
+# FD of E(S1) from the orbitals at R_s1: |analytic - FD| = 5.6e-9, 1.0e-9 at h/2.
+R_s1 = np.array([[-0.272960970879, 1.414415765219, -3.709944390196],
+                 [-0.272960970879, 1.414415765219, -0.990262050504],
+                 [-0.272960970879, -0.172065599601, 1.757604278626],
+                 [0.818882912638, -2.656765930837, 2.942602162074]])
+h4_s1 = {"basis": "6-31g", "reference": "reks", "reks": [4, 4], "scf_type": "pk", "e_convergence": 1e-12, "d_convergence": 1e-11}
+setup(h4_s1)
+energy("hf", molecule=molecule_at("HHHH", R_s1 / 1.5991043493631178), return_wfn=True)[1].to_file("h4_seed")
+h4_s1["guess"] = "read"
+setup(h4_s1)
+energy("hf", molecule=molecule_at("HHHH", R_s1 * (1.6 / 1.5991043493631178)), return_wfn=True,
+       restart_file="h4_seed.npy")[1].to_file("h4_seed")
+g, wfn = analytic("HHHH", R_s1, {**h4_s1, "si_reks_grad": [[1]], "reks_cpreks_conv": 1e-12, "reks_cpreks_maxiter": 18},
+                  "hf", restart_file="h4_seed.npy")
+# wfn.to_file("h4_hot")
+# fd = directional_fd("HHHH", R_s1, v_h4, h4_s1, "hf", lambda w: ssr(w, 1), restart_file="h4_hot.npy")
+# compare_values(fd, along(g.np, v_h4), fd_tol, "H4 (4,4) SI S1 gradient, R . A M^-1 R = 0: analytic = FD")
+compare_values(np.array([[0.002756172181, -0.011630589563, 0.130831851084],
+                         [-0.002370340030, 0.003831608326, -0.109239857486],
+                         [-0.042466620602, 0.103001267072, -0.059426630850],
+                         [0.042080788451, -0.095202285835, 0.037834637251]]), g.np, 8,
+               "H4 (4,4) SI S1 gradient, R . A M^-1 R = 0 in the CP-REKS solve")  #TEST
 
 # SCREENING NONE and DENSITY: gradients and NAC equal the CSAM ones; four-center, DF with K and wK (wB97X), diffuse charges.
 for screening, scf_type in (("none", "pk"), ("density", "direct")):
