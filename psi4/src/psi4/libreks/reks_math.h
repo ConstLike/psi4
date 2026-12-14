@@ -44,6 +44,9 @@
 #include <climits>
 #include <utility>
 #include <limits>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 namespace psi {
 namespace reks {
@@ -218,55 +221,55 @@ inline void lapack_diagonalize_blocked(const BlockedMatrix& A,
     eigenvalues.assign(n, 0.0);
     eigenvectors.block_of.assign(n, 0);
     eigenvectors.local_col.assign(n, 0);
-    eigenvectors.off.assign(std::max(nb, 1) + 1, 0);
-    for (int c = 0; c < nb; ++c)
-        eigenvectors.off[c + 1] = eigenvectors.off[c] + comps[c].size() * comps[c].size();
-    eigenvectors.data.assign(eigenvectors.off[std::max(nb, 0)], 0.0);
+    eigenvectors.off = A.off;
+    eigenvectors.data.assign(A.data.size(), 0.0);
     if (n == 0) return;
 
-    // Components are independent eigenproblems writing disjoint slices; block sizes span
-    // orders of magnitude, hence dynamic scheduling. A LAPACK failure is recorded per block
-    // and thrown after the parallel region.
+    // Blocks are independent eigenproblems writing disjoint slices. A block with b^3 above
+    // one thread's share of sum_c b_c^3 is solved by threaded LAPACK, the others one per
+    // thread, dynamically scheduled. A LAPACK failure is recorded per block and thrown
+    // after the solves.
     std::vector<int> eval_off(nb + 1, 0);
     for (int c = 0; c < nb; ++c) eval_off[c + 1] = eval_off[c] + static_cast<int>(comps[c].size());
     std::vector<double> blk_evals(n, 0.0);
     std::vector<EigenStatus> blk_status(nb);
-#pragma omp parallel
-    {
-        std::vector<double> c_evals, c_evecs;
-#pragma omp for schedule(dynamic, 1)
-        for (int c = 0; c < nb; ++c) {
-            const int b = static_cast<int>(comps[c].size());
-            double* const dst = eigenvectors.data.data() + eigenvectors.off[c];
-            if (b == 1) {
-                // 1x1 block: the entry is the eigenvalue, the eigenvector is 1.
-                dst[0] = 1.0;
-                blk_evals[eval_off[c]] = A.tile(c)[0];
-                continue;
-            }
-            blk_status[c] = lapack_diagonalize_consume_status(
-                std::vector<double>(A.tile(c), A.tile(c) + static_cast<size_t>(b) * b), b, c_evals, c_evecs);
-            if (blk_status[c].info != 0) continue;
-            std::copy(c_evecs.begin(), c_evecs.end(), dst);
-            std::copy(c_evals.begin(), c_evals.end(), blk_evals.begin() + eval_off[c]);
+    auto solve = [&](int c) {
+        const int b = static_cast<int>(comps[c].size());
+        double* const dst = eigenvectors.data.data() + eigenvectors.off[c];
+        if (b == 1) {
+            // 1x1 block: the entry is the eigenvalue, the eigenvector is 1.
+            dst[0] = 1.0;
+            blk_evals[eval_off[c]] = A.tile(c)[0];
+            return;
         }
-    }
+        std::vector<double> c_evals, c_evecs;
+        blk_status[c] = lapack_diagonalize_consume_status(
+            std::vector<double>(A.tile(c), A.tile(c) + static_cast<size_t>(b) * b), b, c_evals, c_evecs);
+        if (blk_status[c].info != 0) return;
+        std::copy(c_evecs.begin(), c_evecs.end(), dst);
+        std::copy(c_evals.begin(), c_evals.end(), blk_evals.begin() + eval_off[c]);
+    };
+    auto cost = [&](int c) { return std::pow(static_cast<double>(comps[c].size()), 3); };
+    double share = 0.0;
+    for (int c = 0; c < nb; ++c) share += cost(c);
+#ifdef _OPENMP
+    share /= omp_get_max_threads();
+#endif
+    for (int c = 0; c < nb; ++c)
+        if (cost(c) > share) solve(c);
+#pragma omp parallel for schedule(dynamic, 1)
+    for (int c = 0; c < nb; ++c)
+        if (cost(c) <= share) solve(c);
     for (const EigenStatus& status : blk_status) throw_on_lapack_failure(status);
 
-    // Order all eigenpairs by eigenvalue as LAPACK would.
-    std::vector<std::pair<double, std::pair<int, int>>> order;  // (eigenvalue, (comp, local col))
-    order.reserve(n);
-    for (int c = 0; c < nb; ++c)
-        for (int q = 0; q < static_cast<int>(comps[c].size()); ++q)
-            order.emplace_back(blk_evals[eval_off[c] + q], std::make_pair(c, q));
-    // stable: ties keep deterministic (component, column) order.
-    std::stable_sort(order.begin(), order.end(),
-                     [](const auto& a, const auto& b) { return a.first < b.first; });
-
+    // Eigenpairs ascending, ties in (block, column) order; k = eval_off[c] + column in block c.
+    const std::vector<int> perm = descending_perm(blk_evals.data(), n, true);
     for (int col = 0; col < n; ++col) {
-        eigenvalues[col] = order[col].first;
-        eigenvectors.block_of[col]  = order[col].second.first;
-        eigenvectors.local_col[col] = order[col].second.second;
+        const int k = perm[col];
+        const int c = static_cast<int>(std::upper_bound(eval_off.begin(), eval_off.end(), k) - eval_off.begin()) - 1;
+        eigenvalues[col] = blk_evals[k];
+        eigenvectors.block_of[col]  = c;
+        eigenvectors.local_col[col] = k - eval_off[c];
     }
 }
 
