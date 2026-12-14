@@ -264,8 +264,8 @@ struct Cassette {
                                      int gen_j, int g_j, int c_j,
                                      const FONSnapshot& fons,
                                      std::vector<double>& d2C_mixed) const;
-    /// P(margin) = fixed + per_log |ln margin| of the WeightDepth over the weight terms of K_indices:
-    /// |fl(C_L(K)) - C_L(K)| <= P u |C_L(K)| for K in K_indices at occupations >= margin.
+    /// P(margin) = fixed + per_log |ln margin| of the WeightDepth over the weight terms of K_indices and
+    /// its rotation partners: |fl(C_L(K)) - C_L(K)| <= P u |C_L(K)| for such K at occupations >= margin.
     double weight_rounding_depth(double margin) const;
 
     /// Shared determinants of the cassette's sector, held by determinant (see SharedDets):
@@ -478,7 +478,7 @@ struct Cassette {
     std::shared_ptr<MissCache> miss_;
     /// Block-evaluator pools of every shelf file.
     std::vector<BlockPools> file_pools_;
-    /// WeightDepth over the weight terms of the records.
+    /// WeightDepth over the weight terms of K_indices and the rotation partners.
     WeightDepth weight_depth_;
     /// Parameter delta of the FON interpolant f(x) in every weight this cassette evaluates.
     double fon_delta_ = 0.0;

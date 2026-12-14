@@ -508,6 +508,8 @@ Cassette make_cassette(Catalog                 catalog,
             const Cassette::ConfigRecord r = Cassette::resolve_record_(catalog, K);
             const int* l_run = files[r.file].l_run_map();
             for (int L : r.dep.microstate_writes) ms_seen[l_run ? l_run[L] : L] = 1;
+            if (r.weight)
+                raise_weight_depth(c.file_pools_[r.file], r.weight->cell_off, r.weight->cell_n, c.weight_depth_);
         }
     }
     auto is_partner = [&partners](int K) { return std::binary_search(partners.begin(), partners.end(), K); };
