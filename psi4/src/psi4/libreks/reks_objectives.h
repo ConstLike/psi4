@@ -29,7 +29,6 @@
 #ifndef REKS_OBJECTIVES_H
 #define REKS_OBJECTIVES_H
 
-#include "reks_report_level.h"
 #include "reks_arch.h"
 #include "reks_cassette.h"
 #include "reks_fon_solver.h"
@@ -48,12 +47,10 @@ namespace reks {
 /// on its reference slot (pair occupation 2 - (w_g-1) eps).
 /// Diradical (all geminals weak), unresolved closed-shell GVB structure and a failed
 /// eigensolve return the equal occupancy 2 / w_g.
-/// narrate = false suppresses report output.
 std::vector<double> fon_init_from_ci(int s,
                                      const std::vector<int>&      cells,
                                      const studio::Cassette&      sa_cassette,
-                                     const std::vector<double>& E_L,
-                                     int iteration, bool narrate = true);
+                                     const std::vector<double>& E_L);
 
 /// Multi-dim FON objective for run sector s, generation gen (n=0, m=1, u=2, ...), over the
 /// FON cells `cells` (SA cells of generation gen; all of geminals_active(s, gen) or the

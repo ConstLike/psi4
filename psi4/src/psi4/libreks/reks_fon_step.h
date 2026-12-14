@@ -45,24 +45,18 @@ namespace psi {
 namespace reks {
 
 /// FON box of the FON cells `cells` of generation gen as projection blocks, one per cell over its
-/// width - 1 free occupations from `offset` on: x_i >= lo, sum_i x_i <= budget (so the dependent
+/// width - 1 free occupations, contiguous from 0 on: x_i >= lo, sum_i x_i <= budget (so the dependent
 /// occupation 2 - sum_i x_i >= 2 - budget).
 inline std::vector<FonBlockSpec> fon_block_specs(const studio::FonFamilies& fam, int gen,
-                                                 const std::vector<int>& cells, double lo, double budget,
-                                                 int offset = 0) {
+                                                 const std::vector<int>& cells, double lo, double budget) {
     std::vector<FonBlockSpec> specs;
+    int offset = 0;
     for (int c : cells) {
         const int wf = fam.width(gen, c) - 1;
         specs.push_back({offset, wf, budget, std::vector<double>(wf, lo)});
         offset += wf;
     }
     return specs;
-}
-
-/// fon_block_specs over the active FON cells of block (sector s, generation gen).
-inline std::vector<FonBlockSpec> fon_block_specs(const studio::Cassette& cass, int s, int gen, double lo,
-                                                 double budget, int offset = 0) {
-    return fon_block_specs(cass.fon_families(s), gen, cass.geminals_active(s, gen), lo, budget, offset);
 }
 
 /// Root signs s[0..kMaxGemOrb-1] of one geminal (GeminalFON::s).
@@ -112,8 +106,7 @@ inline void anchor_root_signs(RootSigns& s, int w, bool hole) {
     for (int p = 0; p < w; ++p) s[p] *= t;
 }
 
-/// Inputs of one FonStep::relax / FonStep::choose_root_signs call; the references are valid for that
-/// call only.
+/// Inputs of one FonStep::relax call; the references are valid for that call only.
 struct FonStepContext {
     int iteration;
     const std::vector<int>& active;                        ///< active MO indices (absolute, 0-based)
@@ -121,7 +114,8 @@ struct FonStepContext {
     studio::Reel& reel;                                    ///< E_L read; fon_state written
     const std::array<double, studio::kMaxGen>& fon_lower;  ///< REKS_<G>_FON per generation, < 0 = unset
     SharedMatrix Ca;                                       ///< MO coefficients; geminal columns permuted in place
-    bool swapped = false;                                  ///< OUT: any geminal column permutation
+    std::vector<int>& source;                              ///< one entry per MO, permuted with the columns of Ca
+    bool swapped = false;                                 ///< OUT: any geminal column permutation
     bool pattern_changed = false;                          ///< OUT: any root sign pattern changed
 };
 
@@ -156,17 +150,7 @@ class FonStep {
     /// energies are not computed yet (nothing changed).
     bool relax(FonStepContext& ctx);
 
-    /// Root sign choice of relax() without its FON step, for a solver that moves the FONs itself
-    /// (TRAH): the current pattern is solved for the comparison only, and (s, n) of a block is
-    /// written only when its pattern changes. Its first call is the seed (generation 0 only, key b
-    /// active). False when the microstate energies are not computed yet.
-    bool choose_root_signs(FonStepContext& ctx);
-
-    /// Marks the FON as seeded (relaxed outside relax(), e.g. a TRAH step): the next relax() skips the
-    /// multi-start and runs the joint NR from the current FON.
-    void mark_seeded() { initialized_ = true; }
-
-    /// True once the gen-0 seed has run (or mark_seeded was called).
+    /// True once the gen-0 seed has run.
     bool seeded() const { return initialized_; }
 
    private:
@@ -207,8 +191,6 @@ class FonStep {
                               const std::vector<std::vector<double>>& starts, BlockMinimum& win);
 
     bool initialized_ = false;
-    /// choose_root_signs has run its seed call.
-    bool choice_seeded_ = false;
     bool legend_printed_ = false;
 
     /// Settings shared by both relax() micro-solves; the block-local override is the

@@ -280,35 +280,28 @@ class RotationNewton {
     DenominatorPolicy denom_policy_;
 };
 
-/// Per-block Frobenius norms and max|g| of the orbital gradient, accumulated beside the
+/// Per-block Frobenius norms of the orbital gradient, accumulated beside the
 /// running total of orbital_gradient_norm().
 struct GradientBlocks {
     double aa = 0.0;
     double ca = 0.0;
     double cv = 0.0;
     double av = 0.0;
-    double max_abs = 0.0;
 };
 
 /// ||g_orb|| over the aa, ca, cv, av rotation blocks, g[p,q] = -2*(F_gen[p,q]-F_gen[q,p]).
 /// F_gen has zero virtual rows, so the virtual blocks collapse to g_cv = -2 F_gen[c,v] and
-/// g_av = -2 F_gen[a,v]. frozen[r] != 0 (r = i<j packing index of the aa pairs) drops that
-/// aa pair; pairs past its end are measured, so an empty frozen measures every rotation.
-/// A non-null blocks receives the per-block breakdown of the same pass.
+/// g_av = -2 F_gen[a,v]. A non-null blocks receives the per-block breakdown of the same pass.
 inline double orbital_gradient_norm(double* const* Fg, const std::vector<int>& active_mo_indices,
-                                    int Ncore, int nmo, const std::vector<char>& frozen,
-                                    GradientBlocks* blocks) {
+                                    int Ncore, int nmo, GradientBlocks* blocks) {
     const RotationBlocks rs(active_mo_indices, Ncore, nmo);
-    const int n_frozen = static_cast<int>(frozen.size());
-    double norm_sq = 0.0, g_max = 0.0;
+    double norm_sq = 0.0;
     auto block_sq = [&](Block b) {
         double sq = 0.0;
-        rs.for_each(b, [&](int idx, int p, int q) {
-            if (b == Block::AA && idx < n_frozen && frozen[idx]) return;
+        rs.for_each(b, [&](int, int p, int q) {
             const double g = 2.0 * rotation_force(b, Fg, p, q);
             norm_sq += g * g;
             sq += g * g;
-            g_max = std::max(g_max, std::abs(g));
         });
         return sq;
     };
@@ -321,7 +314,6 @@ inline double orbital_gradient_norm(double* const* Fg, const std::vector<int>& a
         blocks->ca = std::sqrt(ca_sq);
         blocks->cv = std::sqrt(cv_sq);
         blocks->av = std::sqrt(av_sq);
-        blocks->max_abs = g_max;
     }
     return std::sqrt(norm_sq);
 }

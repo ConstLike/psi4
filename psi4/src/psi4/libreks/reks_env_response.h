@@ -111,13 +111,12 @@ struct EnvFrame {
     SharedMatrix C_occ;  ///< the occupied window: the core columns of C, then the active ones
     int Ncore = 0;
     int n_active = 0;
-    /// SA trial window: occupations of the window orbitals, 2 for a core orbital, f_i for active i.
-    std::vector<double> f_occ;
     /// df_i/dn_v of the FON variables of the FON channel, row-major n_fon x n_active.
     std::vector<double> df;
     int n_fon = 0;
 
-    /// SA trial window: f_occ[u] C_occ[:, u], nso x n_p; D_SA = C_scaled C_occ^T.
+    /// SA trial window: f_u C_occ[:, u], f_u = 2 for a core orbital, f_i for active i; nso x n_p;
+    /// D_SA = C_scaled C_occ^T.
     SharedMatrix C_scaled;
     /// C_act A C_act^T of an active-block matrix A (row-major n_active x n_active).
     SharedMatrix active_density(const std::vector<double>& A) const;
@@ -125,9 +124,8 @@ struct EnvFrame {
 
 /// Response of the environment to a batch of AO density changes.
 struct EnvRows {
-    /// Per density X: rows = Pi (C_occ^T dV C)[:, col0 : col0 + ncol], dV = sum_terms (dV_t/dD) X,
-    /// n_p x ncol, Pi = blockdiag(2 I_core, G) of the polarizer: the change of the polarizer's
-    /// Lagrangian-Fock rows.
+    /// Per density X: rows = Pi (C_occ^T dV C), dV = sum_terms (dV_t/dD) X, n_p x nmo,
+    /// Pi = blockdiag(2 I_core, G) of the polarizer: the change of the polarizer's Lagrangian-Fock rows.
     std::vector<SharedMatrix> rows;
     /// Per density X: fon[v] = sum_i (df_i/dn_v) (C^T dV C)[i][i] = tr((dD/dn_v) dV), length n_fon.
     std::vector<std::vector<double>> fon;
@@ -139,13 +137,12 @@ struct EnvRows {
     std::vector<double> pol;
 };
 
-/// The response of the environment terms to the densities X_c = density(c), c in [0, n), in the MO
-/// columns [col0, col0 + ncol); with span / pol, also their span images (EnvRows::act) / polarizer dots
-/// (EnvRows::pol) from the same kernel call. Each term's kernel is called once per batch; a batch holds as many
-/// densities as fit the free memory (X and dV, two nso x nso matrices, and the terms'
-/// EnvironmentTerm::bytes_per_density per density), at least one.
-EnvRows env_response(const EnvFrame& frame, int n, const std::function<SharedMatrix(int)>& density, int col0,
-                     int ncol, bool span = false, bool pol = false);
+/// The response of the environment terms to the densities X_c = density(c), c in [0, n); with span / pol, also
+/// their span images (EnvRows::act) / polarizer dots (EnvRows::pol) from the same kernel call. Each term's
+/// kernel is called once per batch; a batch holds as many densities as fit the free memory (X and dV, two
+/// nso x nso matrices, and the terms' EnvironmentTerm::bytes_per_density per density), at least one.
+EnvRows env_response(const EnvFrame& frame, int n, const std::function<SharedMatrix(int)>& density,
+                     bool span = false, bool pol = false);
 
 /// Densities of the active span in coordinates: X_c = sum_b B[b, c] E_b, E_pp = c_p c_p^T,
 /// E_pq = c_p c_q^T + c_q c_p^T (p < q), b = p Na - p (p - 1) / 2 + q - p; B row-major n_b x n.
@@ -161,7 +158,7 @@ struct KernelBasis {
     void active_block(int c, std::vector<double>& A) const;
 };
 
-/// env_response over the densities of a kernel basis: X_c = frame.active_density(A_c), all MO columns.
+/// env_response over the densities of a kernel basis: X_c = frame.active_density(A_c).
 EnvRows kernel_images(const EnvFrame& frame, const KernelBasis& basis, bool span, bool pol = false);
 
 }  // namespace reks

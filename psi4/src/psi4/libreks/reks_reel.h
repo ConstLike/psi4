@@ -33,6 +33,7 @@
 
 #include "psi4/libmints/dimension.h"
 #include "psi4/libmints/matrix.h"
+#include "psi4/libmints/vector.h"
 
 #include <memory>
 #include <vector>
@@ -157,6 +158,11 @@ struct Reel {
     std::vector<SharedMatrix> J_act;
     std::vector<SharedMatrix> K_act;
     std::vector<SharedMatrix> wK_act;
+    /// M[(c_i c_j^T + c_j c_i^T) / 2], M = J, K, wK, of the active pairs (i, j) handed to scf::build_jk_cache;
+    /// K_pair and wK_pair are filled where K_act and wK_act are.
+    std::vector<SharedMatrix> J_pair;
+    std::vector<SharedMatrix> K_pair;
+    std::vector<SharedMatrix> wK_pair;
 
     /// Lagrangians of lagrangian_pairs(catalog), F_gen elements set once after the SCF
     std::vector<double> lagrangians;
@@ -165,10 +171,26 @@ struct Reel {
     SharedMatrix temp_buffer;
     SharedMatrix C_core_buffer;              ///< Ncore cols of Ca (nso x Ncore)
     std::vector<SharedMatrix> c_act_buffer;  ///< one MO column each (nso x 1)
+};
 
-    /// TRAH active-block rotation: run-constant shapes.
-    SharedMatrix trah_K;           ///< antisymmetric K then exp(K_act) in place (n_act x n_act)
-    SharedMatrix trah_Ca_act_rot;  ///< rotated active columns Ca_act * U (nso x n_act)
+/// Snapshot of one SCF point: orbitals, orbital energies, occupations and root signs of every sector.
+struct OrbitalPoint {
+    SharedMatrix Ca;   ///< null: no point held
+    SharedVector eps;
+    std::vector<FONSnapshot> fons;
+
+    void capture(const Matrix& C, const Vector& eps_C, const Reel& reel);
+    void restore(Matrix& C, Vector& eps_C, Reel& reel) const;
+    void clear() { *this = OrbitalPoint(); }
+};
+
+/// Condition Phi_f = 0 that fixes the rotations f = (i, j) between the active orbitals of one role (bonding or
+/// antibonding) in different pairs: Phi_ij = c_i . F_avg c_j, F_avg a Fock matrix that no active-active rotation
+/// changes.
+struct SameRoleFrame {
+    std::vector<std::pair<int, int>> pairs;  ///< MO pairs (i < j) of the rotations f; empty: no condition
+    /// Z[r], r = index in pairs: dK_f / dK_pq along Phi = 0, p active, q > p (n_active x nmo).
+    std::vector<SharedMatrix> Z;
 };
 
 /// MOs of the Fock frame: reel.Ca_fock_transform when set, else Ca.
@@ -188,7 +210,7 @@ void allocate_reel(Reel& reel,
                    int n_extra = 0);
 
 /// Drops the AO-sized Fock-build workspace: JK cache, XC accumulators, Fock
-/// accumulators and buffers, coupling Fock, core density, TRAH buffers.
+/// accumulators and buffers, coupling Fock, core density.
 /// Precondition: no further Fock build reads them.
 void release_fock_workspace(Reel& reel);
 

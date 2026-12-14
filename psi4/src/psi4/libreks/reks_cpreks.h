@@ -130,6 +130,9 @@ struct FonSystem {
     /// `sa` (H_nn[v,w] = sum_L d2C^SA_L/dn_v dn_w E_L + K_nn[v,w] of the environment terms).
     std::vector<double> H_nn;
 
+    /// g_n[v] = dE_SA/dn_v = sum_L dC^SA_L/dn_v E_L of the free SA variables, in the order of `sa`.
+    std::vector<double> g_n;
+
     /// Sum facets of SA slots (width >= 3) with the dependent occupation 2 - sum_comp n
     /// on its lower bound: each entry holds the positions in `sa` of the slot's free
     /// components (>= 2), whose sum the response keeps fixed.
@@ -154,8 +157,9 @@ struct FonSystem {
 };
 
 /// Build the FON block from the deck's v-range, each DOF classified against the
-/// box its optimizer converged it in: frozen when clamped on a box edge with
-/// the residual, above stat_tol, pushing through it, free otherwise. The SA box is the SCF's,
+/// box its optimizer converged it in: frozen when clamped on a box edge with the
+/// residual, above stat_tol, pushing through it, or when the box has zero width; free
+/// otherwise. The SA box is the SCF's,
 /// [fon_lower_bound(sa_fon_floor[gen], fon_margin), 2 - fon_margin] with
 /// sa_fon_floor = REKS_<G>_FON and fon_margin = REKS_FON_MIN,
 /// applied to every occupation of a slot including the dependent one, 2 - sum_comp n;
@@ -384,10 +388,22 @@ struct RotationSpace {
     int at(int p, int q, int nmo) const { return index[p * nmo + q]; }
 };
 
-/// Builds `pairs`/`index` above for MOs 0..nmo-1: core = [0, Ncore), active =
+/// Pairs (p < q) of different orbital classes: cls[p] != cls[q], one entry per MO.
+RotationSpace make_rotation_space(const std::vector<int>& cls);
+
+/// Builds `pairs`/`index` for MOs 0..nmo-1: core = [0, Ncore), active =
 /// active_mo_indices, virtual = the remainder.
 RotationSpace make_rotation_space(int nmo, int Ncore,
                                   const std::vector<int>& active_mo_indices);
+
+/// Rows [0, n_p) (n_p x nmo, n_p = number of core and active MOs) of the antisymmetric
+/// matrix M of a vector over rot: M_pq = v[t] = -M_qp for t = (p, q). Its
+/// virtual-virtual block is zero.
+SharedMatrix rotation_rows(const RotationSpace& rot, const std::vector<double>& v, int n_p, int nmo);
+
+/// out[t] += scale [Y, Gam]_pq for t = (p, q) of rot; Y, Gam antisymmetric, given by rotation_rows.
+void add_commutator(const RotationSpace& rot, double scale, const SharedMatrix& Y, const SharedMatrix& Gam,
+                    std::vector<double>& out);
 
 /// Potential-response carriers of one target (X_m's kernel channel, nuclear
 /// channels (E) and (F)), summed over its coupling terms. A term weight folds the
@@ -619,15 +635,16 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
                                 const DressE0* e0 = nullptr);
 
 /// Occupied-row producer of the response JK over the window Cocc = Ca[:, 0:n_p]
-/// (core block then the active orbitals). Every consumer reads n_p x nmo rows
+/// (core block then the active orbitals). Rows are n_p x nmo:
 ///   rows(J[B]) = Cocc^T J[B] Ca,
-///   rows(X[B]) = Cocc^T (k_scale (K[B] + K[B]^T) + wk_scale sym(wK[B + B^T])) Ca,
-///   sym(wK[D]) = (wK[D] + wK[D]^T) / 2 (the SCF's range-separated Fock of D),
+///   rows(X[B]) = Cocc^T sym(k_scale K[B + B^T] + wk_scale wK[B + B^T]) Ca,
+///   sym(A) = (A + A^T) / 2 (the SCF's exchange Fock of a symmetric density),
 /// of the one-sided class densities B = CY[:, cls] Cocc[:, cls]^T of a rotated
 /// column CY = Ca Yt (cls = the core block, then each active orbital) and of the
 /// canonical active pair densities E_pq = C_p C_q^T (p <= q; for them the
 /// response to E_pq + E_qp). With a kernel symmetric under bra/ket exchange,
-/// sym(wK[B + B^T]) = wK[B] + wK[B]^T; the fitted erf kernel is not. The exchange rows
+/// sym(K[B + B^T]) = K[B] + K[B]^T; the fitted erf kernel and the seminumerical
+/// exchange are not. The exchange rows
 /// carry the Fock's exchange policy (the exact and the range-separated term at
 /// the functional's fractions; wcombine folds both into wK at scale 1). Two
 /// integral backends behind one interface, chosen by the SCF JK type: rows of
@@ -635,7 +652,7 @@ std::vector<XResult> assemble_X(const studio::grad::GradDeck& deck,
 /// erf right factor beside it) of a MemDFJK, DiskDFJK (in core or on disk) or CDJK,
 /// streamed in blocks of the auxiliary index with the sums over it as BLAS-3;
 /// generic rows otherwise (jk.compute() on the densities plus row transforms:
-/// the 4-index backends PK / DIRECT; a DF backend that carries no wK tensor
+/// PK / DIRECT and the composite backends; a DF backend that carries no wK tensor
 /// when the policy asks for one has no wK and is refused).
 class RowJK {
    public:
@@ -650,7 +667,7 @@ class RowJK {
 
     /// Jrows[k], Xrows[k] (n_p x nmo) of the active pairs p <= q in the order
     /// p outer, q from p (k = p Na - p (p - 1) / 2 + q - p); Xrows stays empty
-    /// without exchange.
+    /// without exchange. Served by a backend made with the pair rows (make_row_jk).
     virtual void pair_rows(std::vector<SharedMatrix>& Jrows,
                            std::vector<SharedMatrix>& Xrows) = 0;
 };
@@ -659,12 +676,17 @@ class RowJK {
 /// fitted factors, on the half transform scf::half_transform_source gives for the
 /// SCF's DF backend; generic rows otherwise (4-index backends, and a DF backend
 /// holding no wK tensor when the policy applies wK). The exchange rows follow
-/// the policy's terms and scales.
+/// the policy's terms and scales. with_pairs: the backend serves pair_rows.
+/// release_source: a DF pass short of memory may move the JK object's in-core
+/// tensors to disk (HalfTransformSource::release) and reports it; otherwise it
+/// takes one auxiliary shell and prints nothing.
 std::unique_ptr<RowJK> make_row_jk(psi::JK& jk,
                                    const SharedMatrix& Ca,
                                    int Ncore,
                                    const std::vector<int>& active_mo_indices,
-                                   const scf::FockExchangePolicy& pol);
+                                   const scf::FockExchangePolicy& pol,
+                                   bool with_pairs,
+                                   bool release_source);
 
 /// What the SI-state polarizer P adds to the response, shared by every column.
 /// The environment change of a column is kappa = Delta_theta(Z) + E . beta' over the span E_b (b < n_b),
@@ -794,6 +816,7 @@ std::vector<std::vector<double>> env_source_coords(const FockPatternBook& book, 
 /// carry env->rows of their variables.
 class AEffEngine {
    public:
+    /// release_source: make_row_jk.
     AEffEngine(const RotationSpace& rot,
                const FonSystem& fsys,
                const studio::Cassette& sa_cassette,
@@ -806,7 +829,8 @@ class AEffEngine {
                const FockPatternBook& book,
                const FockCacheMO& cache,
                xc::MicrostateSet set,
-               const EnvKernel* env = nullptr);
+               const EnvKernel* env,
+               bool release_source);
 
     /// A_eff * Y per column of Ys, absolute: -2 x the crew-row antisym of
     /// lagrangian_fock_B_block, minus the Omega H_nn^{-1} Omega^T fold. One
@@ -870,9 +894,14 @@ class AEffEngine {
     /// Omega_v[t] = d2E_SA/dn_v dtheta_t, absolute.
     const std::vector<double>& omega_row(int v) const { return omega_[v]; }
 
-    /// Preconditioner diagonal: |exact 1e + Schur-fold diagonal of A_eff|
-    /// per rotation pair (the 2e channel is left out).
+    /// Exact 1e + Schur-fold diagonal of A_eff per rotation pair (the 2e channel is left out).
+    std::vector<double> signed_diagonal() const;
+    /// Preconditioner diagonal of solve_gcr_block: |signed_diagonal()|.
     std::vector<double> diagonal() const;
+
+    /// Orbital gradient dE_SA/dtheta_pq = -2 (G^(p)_pq - G^(q)_pq) at fixed FONs, absolute: G^(u) the
+    /// weighted SA Fock of the class of u (G_tot core, G_i active, zero virtual).
+    std::vector<double> gradient() const;
 
     /// f_xc functional-derivative slices at the base densities of the
     /// weighted SA microstates (the pattern sweep's memo; null or partial):
@@ -946,6 +975,54 @@ class AEffEngine {
     /// Omega_v rotation-space vectors, absolute, one per free SA variable.
     std::vector<SharedMatrix> omega_rows_;
     std::vector<std::vector<double>> omega_;
+};
+
+/// First and second derivatives of Et(C) = min_x E_SA(C, x), the SA-REKS energy with relaxed FONs, over the
+/// orbital rotations at the orbitals C and FONs x of the live reel:
+///   gt = g - Om^T H_nn^{-1} g_n,
+///   Et(C exp(Y)) = Et(C) + gt . Y + 1/2 Y . Ht Y + O(Y^3),
+///   Ht Y = At Y + 1/2 [Y, Gam],                            Ht symmetric,
+///   gt(C exp(t Y)) = gt(C) + t At Y + O(t^2),              At = A - Om^T H_nn^{-1} Om,
+/// g the orbital gradient and g_n the FON gradient of E_SA at (C, x), Gam the antisymmetric matrix of g,
+/// Om = d2E_SA/dn dtheta, H_nn the FON Hessian over the free FONs with the environment curvature (FonSystem);
+/// A = AEffEngine without the fold. No assumption is made on g.
+/// Reads the reel and releases nothing in it. Valid until the next Fock build of the reel; with XC content
+/// it holds the chi cache of xc, so one instance lives at a time. The JK object keeps its in-core integrals.
+class SaJacobian {
+   public:
+    /// H, E_L: the core Hamiltonian with the environment potential V[D_SA(C, x)], and the microstate energies in
+    /// it up to a constant common to every L. env: the environment terms that enter At (every one with a
+    /// kernel); without terms none does. fon_floor, fon_margin: the SA box (build_fon_system). jk, xc (null
+    /// without XC content): the engines of the SCF.
+    SaJacobian(const studio::Cassette& sa_cassette, const studio::Reel& reel, const SharedMatrix& H,
+               const std::vector<double>& E_L, EnvFrame env, const scf::FockExchangePolicy& pol, int Ncore,
+               const std::vector<int>& active_mo_indices, const std::array<double, studio::kMaxGen>& fon_floor,
+               double fon_margin, psi::JK& jk, xc::MicrostateXC* xc);
+    ~SaJacobian();
+    SaJacobian(const SaJacobian&) = delete;
+    SaJacobian& operator=(const SaJacobian&) = delete;
+
+    /// Rotations (p, q) of the gradient and of Ht. A pair with n^s_Lp = n^s_Lq (core 1, virtual 0) in every
+    /// microstate L that E_SA or a derivative dE_SA/dn_v of a free FON weights has g_pq = (Ht Y)_pq = 0 for
+    /// every Y and is left out.
+    const RotationSpace& space() const { return rot_; }
+    /// gt over space().
+    const std::vector<double>& gradient() const { return gt_; }
+    /// Gam: rotation_rows of g, the rows of core and active MOs.
+    const SharedMatrix& gradient_matrix() const { return Gam_; }
+    /// Ht Y.
+    std::vector<double> apply(const std::vector<double>& Y) const;
+    /// At and its diagonal.
+    const AEffEngine& engine() const { return *engine_; }
+
+   private:
+    xc::MicrostateXC* xc_;
+    std::unique_ptr<EnvKernel> env_;  ///< null without environment terms
+    FonSystem fsys_;                  ///< free SA FONs, no relax variables
+    RotationSpace rot_;
+    std::unique_ptr<AEffEngine> engine_;  ///< refers to env_, fsys_, rot_
+    std::vector<double> gt_;
+    SharedMatrix Gam_;
 };
 
 /// Shared-subspace minimum-residual solve (GCR with full orthogonalization,

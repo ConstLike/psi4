@@ -198,13 +198,10 @@ inline int fon_cell_width(const FONSnapshot& fons, const std::vector<int>& gemin
     return fon_cell_widths(fons, geminal_widths, gen)[c];
 }
 
-/// One contiguous FON block of the joint optimizer vector, ordered lexicographically
-/// by (s, gen).
+/// The FONs of one generation in one run sector.
 struct FonBlock {
-    int s;        ///< run sector ordinal
-    int gen;      ///< FON generation
-    int offset;   ///< block's start index in the joint vector
-    int count;    ///< number of FON DOF in this block (0 if none active)
+    int s;    ///< run sector ordinal
+    int gen;  ///< FON generation
 };
 
 /// A configuration's dependency closure: (byte_offset, count) windows into int32 runs

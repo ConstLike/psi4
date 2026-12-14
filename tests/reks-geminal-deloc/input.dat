@@ -1,4 +1,4 @@
-#! REKS_GEMINAL_DELOC on 90 deg twisted C2H4 SSR(2,2)+T1: from the localized frame (the delocalized solution's active pair rotated by 45 deg, n = 2) every orbital solver ends at the lower delocalized solution reached by the 0 -> 90 deg chain (BH&HLYP, n = 1), and keeps the lower localized solution where it is the variational one (HF).
+#! REKS_GEMINAL_DELOC on 90 deg twisted C2H4 SSR(2,2)+T1: from the localized frame (the delocalized solution's active pair rotated by 45 deg, n = 2; for TRAH the localized solution converged from it) every orbital solver ends at the lower delocalized solution reached by the 0 -> 90 deg chain (BH&HLYP, n = 1), and keeps the lower localized solution where it is the variational one (HF).
 
 import numpy as np
 
@@ -20,7 +20,7 @@ def c2h4(phi):
         no_reorient""")
 
 
-SOLVERS = {"ORBITAL": {}, "CFM": {"reks_use_trah": True, "reks_diis_formulation": "cfm"},
+SOLVERS = {"ORBITAL": {}, "CFM": {"reks_diis_formulation": "cfm"},
            "TRAH": {"reks_use_trah": True, "reks_gvb_diis": False}}
 
 
@@ -37,8 +37,7 @@ def reks(method, basis, mol, extra=None, restart=None):
 
 
 def localized_seed(wfn, name):
-    # 45 deg rotation of the active pair; saved FON n = 2, carried into the run by the GUESS READ FON transfer
-    # (without it CFM and TRAH end at the delocalized n = 1).
+    # 45 deg rotation of the active pair; saved FON n = 2, carried into the run by the GUESS READ FON transfer.
     C = wfn.Ca().np
     a, b = wfn.get_active_mo_indices()
     ca, cb = C[:, a].copy(), C[:, b].copy()
@@ -49,17 +48,21 @@ def localized_seed(wfn, name):
     return name + ".npy"
 
 
-# HF: the localized solution is the lower one; ORBITAL leaves the localized seed for the delocalized solution on
-# its own, TRAH and CFM stay localized and the rotated SCF must be rejected.
+# At the rotated orbitals themselves E_SA(n) has its minimum at n = 1: GVB-DIIS at BH&HLYP keeps n = 2 while the
+# orbitals polarize, TRAH relaxes n at every point. TRAH and the HF runs start from the converged localized orbitals
+# of BH&HLYP ORBITAL. HF: the localized solution is the lower one, the rotated SCF must be rejected.
 for method, basis, solvers in (("bhhlyp", "6-31g", ("ORBITAL", "CFM", "TRAH")), ("hf", "6-31g*", ("CFM", "TRAH"))):
     _, _, w0 = reks(method, basis, c2h4(0))
     w0.to_file("planar")
     e_deloc, n_deloc, w90 = reks(method, basis, c2h4(90), restart="planar.npy")
     compare_values(1.0, n_deloc, 4, f"{method}: 90 deg from the planar seed, n = 1")  #TEST
-    seed = localized_seed(w90, "localized")
+    rotated = localized_seed(w90, "rotated")
     for name in solvers:
         opts = SOLVERS[name]
-        e_off, n_off, _ = reks(method, basis, c2h4(90), opts, seed)
+        seed = rotated if method == "bhhlyp" and name != "TRAH" else "localized.npy"
+        e_off, n_off, w_off = reks(method, basis, c2h4(90), opts, seed)
+        if name == "ORBITAL":
+            w_off.to_file("localized")
         e_on, n_on, _ = reks(method, basis, c2h4(90), {**opts, "reks_geminal_deloc": True}, seed)
         compare_values(2.0, max(n_off, 2.0 - n_off), 4, f"{method} {name}: localized seed stays at n = 2")  #TEST
         if method == "bhhlyp":

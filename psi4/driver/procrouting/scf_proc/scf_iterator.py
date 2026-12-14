@@ -535,10 +535,10 @@ def scf_iterate(self, e_conv=None, d_conv=None):
                 level_shift = core.get_option("SCF", "LEVEL_SHIFT")
                 status.extend(self.iteration_labels())
                 if level_shift > 0 and Dnorm > core.get_option('SCF', 'LEVEL_SHIFT_CUTOFF'):
-                    # REKS::form_C applies no shift at iteration <= 0 nor on an ORB-GVB-DIIS
-                    # step (orbital rotation without Fock diagonalization).
+                    # REKS::form_C applies no shift at iteration <= 0 nor on an ORB-GVB-DIIS or
+                    # TRAH step (orbital rotation without Fock diagonalization).
                     if not (isinstance(self, core.REKS) and
-                            (self.iteration_ <= 0 or "ORB-GVB-DIIS" in status)):
+                            (self.iteration_ <= 0 or "ORB-GVB-DIIS" in status or "TRAH" in status)):
                         status.append("SHIFT")
                     self.form_C(level_shift)
                 else:
@@ -635,7 +635,7 @@ def scf_iterate(self, e_conv=None, d_conv=None):
             else:
                 break
 
-        if self.iteration_ >= core.get_option('SCF', 'MAXITER'):
+        if self.iteration_ >= core.get_option('SCF', 'MAXITER') or self.step_exhausted():
             raise SCFConvergenceError("""SCF iterations""", self.iteration_, self, Ediff, Dnorm)
 
 

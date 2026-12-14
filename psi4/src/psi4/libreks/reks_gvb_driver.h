@@ -40,7 +40,6 @@
 #include "psi4/libmints/matrix.h"
 #include "psi4/libmints/vector.h"
 
-#include <array>
 #include <functional>
 #include <map>
 #include <string>
@@ -58,21 +57,18 @@ struct GvbDriverConfig {
     int maxiter = 0;                    ///< MAXITER
     int gate_streak = 2;                ///< REKS_GVB_GATE_STREAK
     bool orbital_formulation = true;    ///< REKS_DIIS_FORMULATION == ORBITAL
-    double cfm_activation_gorb = 1e-3;  ///< REKS_DIIS_CFM_ACTIVATION_GORB
-    bool activation_gradient = false;   ///< REKS_DIIS_ACTIVATION == GRADIENT (ORBITAL gate on gorb)
 };
 
 /// Inputs of one GvbDiisDriver::on_fock call; the references are valid for that call only.
 struct GvbFockContext {
     int iteration;
-    bool use_trah;                                    ///< TRAH warmup precedes activation
     const std::vector<int>& active;                   ///< active MO indices (absolute, 0-based)
     int Ncore;
     int nmo;
     const studio::Cassette& sa_cassette;
     /// E_L, C_L, curv_diag, slot_diag/pair_k, F_reks(_MO) read; fon_state written by the MAXITER landing.
     studio::Reel& reel;
-    const std::vector<studio::FonBlock>& fon_blocks;  ///< blocks of the best-iterate FON memento
+    const std::vector<studio::FonBlock>& fon_blocks;  ///< blocks of the FON displacement from the best iterate
     SharedMatrix Ca;                                  ///< MO coefficients, overwritten by the landing
     SharedMatrix Cb;
     SharedVector eps;                                 ///< orbital energies of Ca, overwritten by the landing
@@ -81,7 +77,6 @@ struct GvbFockContext {
     SharedMatrix SC;                                  ///< AO<-MO map S*Ca
     double x_alpha;                                   ///< exact-exchange coefficient of the gamma vectors
     std::function<SharedMatrix()> build_F_gen;        ///< generalized Fock at the current MOs
-    std::function<std::vector<char>()> aa_frozen;     ///< aa pairs out of the CFM gate gradient (i<j packing)
 };
 
 /// GVB-DIIS (Muller, R. P. et al. J. Chem. Phys. 1994, 100, 1226), ORBITAL engine by default (Ionova, I. V.;
@@ -113,8 +108,8 @@ class GvbDiisDriver {
         gvb_gate_d_conv_ = d_convergence;
     }
 
-    /// Activation gate + the active step on this iteration's Fock; false when the driver
-    /// is not active after the gate (Fa/Fb untouched).
+    /// Activation at REKS_GVB_DIIS_START + the active step on this iteration's Fock; false when the
+    /// driver is not active (Fa/Fb untouched).
     bool on_fock(GvbFockContext& ctx);
 
     /// Ca_out = Ca_ref * exp(K(cum_kappa)) over the non-redundant rotation pairs.
@@ -170,15 +165,8 @@ class GvbDiisDriver {
     double gvb_diis_gorb_norm_ = 0.0;           ///< Orbital gradient Frobenius norm ||g_orb||_F (not rms)
     bool gvb_diis_had_swaps_ = false;           ///< Orbital swaps since the last active on_fock
     int gvb_diis_start_ = 5;                    ///< First iteration to use F^g (burn-in with F_reks)
-    double cfm_activation_gorb_ = 1e-3;         ///< CFM activation threshold on ||g_orb||_F
-    bool activation_gradient_ = false;          ///< ORBITAL activation also gated on ||g_orb||_F
 
-    /// Best iterate: the lowest-gorb iterate seen this SCF. Orbitals, orbital energies, FONs and
-    /// root signs form one snapshot, captured and restored together.
-    SharedMatrix gvb_best_Ca_;
-    SharedVector gvb_best_eps_;
-    std::vector<std::vector<double>> gvb_best_fons_;  ///< [block][i] as reks::capture_fons()
-    std::vector<std::vector<std::array<double, studio::kMaxGemOrb>>> gvb_best_signs_;  ///< as reks::capture_root_signs()
+    studio::OrbitalPoint gvb_best_;             ///< Best iterate: the lowest-gorb iterate seen this SCF
     double gvb_best_gorb_ = -1.0;               ///< -1 = no best captured yet
     int gvb_landed_iter_ = -1;                  ///< iteration of the last executed landing; -1 = none
     bool gvb_fock_redefined_ = false;           ///< Fock definition changed since the last active on_fock

@@ -71,8 +71,11 @@ namespace psi {
 namespace reks {
 struct FONObjective;
 class GvbDiisDriver;
+class TrahSolver;
 class FonStep;
-class TrahDriver;
+namespace cpreks {
+class SaJacobian;
+}
 }
 namespace scf {
 
@@ -132,10 +135,7 @@ class REKS : public HF {
     /// Built once at init from the SA cassette and si_cassettes_ (see CallSheet).
     reks::studio::CallSheet call_sheet_;
 
-    /// Joint-optimizer FON block table: one entry per (run sector s, generation gen)
-    /// with gen in [0, sa_cassette_.n_generations()). The offset field is unset here
-    /// (0); each optimizer pass lays out offsets after the orbital-rotation block.
-    /// Rebuilt once per init from the SA cassette.
+    /// fon_blocks_of(sa_cassette_): one entry per (run sector s, generation gen) with free FONs.
     std::vector<reks::studio::FonBlock> fon_blocks_;
 
     /// Catalog (shelf) sector -> run sector ordinal, -1 when a catalog sector is not
@@ -205,6 +205,11 @@ class REKS : public HF {
     /// H_env_ = H_ + sum_t V_t[D], E_env_const_ = sum_t U_t[D] - tr(D sum_t V_t[D]).
     void build_environment(const SharedMatrix& D);
 
+    /// Environment terms of the SA polarizer moved to the density of the current C_L at fixed orbitals: H_env_,
+    /// E_env_const_, the one-electron traces, the active Fock rows and the microstate energies follow without a
+    /// J/K or XC build.
+    void shift_environment();
+
     /// E_nuc + E_-D + E_env_const_: the part of a microstate energy common to all microstates.
     double microstate_energy_constant();
 
@@ -216,8 +221,10 @@ class REKS : public HF {
     double env_tr_DV_ = 0.0;
     std::vector<std::pair<std::string, double>> env_energies_;
 
-    /// Build the SA per-L Focks (AO + MO) for the SA cassette's active microstate set.
-    /// SI-only L's outside that set are left unfilled until post-SCF.
+    /// J, K, wK of the core and of every active orbital of Ca_, with a same-role frame also those of its pairs.
+    void build_sa_jk();
+    /// SA per-L Focks (AO + MO) of the SA cassette's active microstate set from the J/K cache of Ca_.
+    /// SI-only L outside that set stay unfilled.
     void build_sa_focks();
 
     /// Alpha/beta base-density bitmask for microstate L: sum_i occ[i] << i over
@@ -318,10 +325,6 @@ class REKS : public HF {
     void publish_env_state();
     /// Scalars "REKS ENV STATE INPUT ROOT" and "REKS ENV STATE ROOT" (energy index of the followed state).
     void publish_env_state_roots();
-
-    /// Inner E threshold of the running SCF pass: E_CONVERGENCE, or that of an SI-state pass after
-    /// the first.
-    [[nodiscard]] double inner_e_convergence() const;
 
     /// si_pools_[s]: the SI pool of run sector s, its one SI cassette or the union of its cassettes.
     void build_si_pools();
@@ -442,8 +445,7 @@ class REKS : public HF {
     [[nodiscard]] std::map<std::string, SharedMatrix> response_densities() const;
 
     /// Input check of the environment terms against the ordered REKS paths (no frame evaluated);
-    /// each refusal names the terms: an ordered first derivative with a term without gradient;
-    /// REKS_USE_TRAH (environment block of the TRAH Hessian, SA polarizer only) or a CP-REKS
+    /// each refusal names the terms: an ordered first derivative with a term without gradient; a CP-REKS
     /// response (SI_REKS_PROPERTY_FOR, or an ordered first derivative with SI_REKS_GRAD or
     /// SI_REKS_NAC targets, or with an SI polarizer) with a term without kernel. With an SI
     /// polarizer also: no environment term, REKS_GEMINAL_DELOC, and an ordered first derivative
@@ -480,6 +482,12 @@ class REKS : public HF {
     /// the SI-state polarizer), the occupied window of the Fock-snapshot orbitals and the SA trial
     /// window (occupations f_u, scaled window) (EnvFrame::df left empty).
     [[nodiscard]] reks::EnvFrame environment_frame() const;
+
+    /// The orbital gradient of E_SA with relaxed FONs and its Jacobian at the evaluated point: the orbitals
+    /// of the last Fock build and the live FONs. SA polarizer: the environment potential is the one of the density
+    /// of these FONs (form_G), and the terms enter the Jacobian with their kernels. SI-state polarizer: the frozen
+    /// potential, no environment response. The SCF state is read only.
+    [[nodiscard]] std::unique_ptr<reks::cpreks::SaJacobian> sa_jacobian() const;
 
     /// True once compute_si() has built a deck with gradient or NAC targets.
     [[nodiscard]] bool has_si_gradient_deck() const {
@@ -641,9 +649,7 @@ class REKS : public HF {
     SharedMatrix C_occ_cache_;
 
     /// Stepped state of the last form_C step (Ca, eps, FONs).
-    SharedMatrix stage_Ca_;
-    SharedVector stage_eps_;
-    std::vector<reks::studio::FONSnapshot> stage_fons_;
+    reks::studio::OrbitalPoint stage_;
     /// True between a form_C step and the head of the next form_G.
     bool staged_ = false;
     /// True once finalize() has released the SCF iteration state; the SCF hooks then refuse.
@@ -723,26 +729,19 @@ class REKS : public HF {
     /// each defaulting to -1.
     std::array<double, reks::studio::kMaxGen> reks_fon_lower_{};
     /// FON box margin = REKS_FON_MIN: SCF box [floor_g or margin, 2 - margin] of the FON
-    /// micro-solver, the TRAH step and the READ-FON restore; SI relaxation box [margin, 2 - margin]
+    /// micro-solver and the READ-FON restore; SI relaxation box [margin, 2 - margin]
     /// of fon_relax; both boxes in the CP-REKS at-bound classification.
     double fon_bound_margin_ = 1e-8;
-
 
     reks::ConvergenceTrace trace_;
 
     /// Adaptive level-shift + MOM-style reorder applied around the F_MO diagonalization.
     reks::OrbitalGuard orbital_guard_;
 
-    /// TRAH combined solver (joint orbital+FON) toggle.
-    bool use_trah_ = false;
-    /// True only while GVB-DIIS has not activated; use_trah_ itself never resets after a
-    /// TRAH warmup hands off.
-    bool trah_live() const;
-    /// TRAH joint kappa+FON step driver; exists from init whenever use_trah_.
-    std::unique_ptr<reks::TrahDriver> trah_;
-
-    double trah_gorb_norm_ = 0.0;              ///< ||g_orb||_F at the current Fock
-    double trah_gfon_norm_ = 0.0;              ///< reks::kkt_fon_gradient_norm at the current Fock
+    /// Orbital solver of the SCF: plain F_reks diagonalization, GVB-DIIS, or the second-order solver.
+    /// REKS_USE_TRAH true selects Trah whatever REKS_GVB_DIIS says.
+    enum class OrbitalSolver { Plain, GvbDiis, Trah };
+    OrbitalSolver orbital_solver_ = OrbitalSolver::GvbDiis;
 
     /// Fixed base-sector ordinal of the SA cassette; the default sector for calls
     /// that take no explicit run-sector argument.
@@ -751,19 +750,28 @@ class REKS : public HF {
     const reks::studio::FONSnapshot& sa_fons() const { return reel_.fon_state[sa_sector()]; }
     reks::studio::FONSnapshot&       sa_fons()       { return reel_.fon_state[sa_sector()]; }
 
-    /// GVB-DIIS (Muller, R. P. et al. J. Chem. Phys. 1994, 100, 1226).
-    bool use_gvb_diis_ = false;                ///< Use GVB-DIIS convergence accelerator
-    /// GVB-DIIS driver; exists from init whenever use_gvb_diis_.
+    /// GVB-DIIS driver (Muller, R. P. et al. J. Chem. Phys. 1994, 100, 1226); exists from init under
+    /// OrbitalSolver::GvbDiis, null otherwise.
     std::unique_ptr<reks::GvbDiisDriver> gvb_;
-    bool use_plain_ = false;                   ///< No accelerator: plain F_reks diag + FON Newton
-    SharedMatrix F_gen_;                       ///< Cached generalized Fock for reuse within the iter
-    /// FON Newton relaxation of the SCF iterations outside TRAH; exists from init.
+    /// Second-order orbital solver; exists from init under OrbitalSolver::Trah, null otherwise. Takes the points
+    /// from iteration 1 on.
+    std::unique_ptr<reks::TrahSolver> trah_;
+    /// Relabelling of the live point by the FON relaxation of form_G: column p holds the column point_source_[p]
+    /// of the stepped orbitals; a root sign pattern changed.
+    std::vector<int> point_source_;
+    bool point_pattern_changed_ = false;
+    /// Free FONs of every run sector and generation, one after the other.
+    std::vector<double> live_fons() const;
+    /// Offers the evaluated point to trah_. A rejected point with no step to follow (MAXITER, step exhausted) is
+    /// replaced by the accepted one, evaluated again.
+    void take_trah_point();
+    /// FON Newton relaxation of the SCF iterations; exists from init.
     std::unique_ptr<reks::FonStep> fon_step_;
 
     /// FON micro-solver settings (REKS_FON_MICRO_*), shared by fon_step_ and the response.
     reks::MicroSolverConfig fon_micro_cfg_;
 
-    /// Fresh fon_step_, trah_ (use_trah_) and gvb_ (use_gvb_diis_, settings REKS_GVB_* / REKS_DIIS_*).
+    /// Fresh fon_step_ and the solver of orbital_solver_: gvb_ (settings REKS_GVB_* / REKS_DIIS_*) or trah_.
     void build_orbital_solvers();
     /// State of a fresh start from the orbitals C alone: new orbital solvers, no staged step, no SAD
     /// iteration, no READ FON guess, Ca_ = C, iteration_ = -1. The FON is relaxed from these orbitals.
@@ -781,35 +789,34 @@ class REKS : public HF {
     /// Frobenius orbital gradient -> rms per matrix element (D_CONVERGENCE units).
     double gorb_rms(double gorb_fro) const { return gorb_fro / nmopi_[0]; }
 
-    /// Analysis methods with a printed table (references_block cites them).
+    /// Analysis methods whose table has been printed.
     mutable std::array<bool, reks::properties::kPrintedAnalysisCount> printed_analysis_{};
     void mark_printed(reks::properties::PrintedAnalysis a) const { printed_analysis_[a] = true; }
 
     /// Per-run convergence quality: the [QUALITY] trace line.
     void report_convergence_quality();
 
-    /// Orbital-gradient norm over the rotation pairs (aa, ca, cv, av); frozen flags aa pairs
-    /// to drop over the i<j packing, empty measures every rotation. A non-null blocks
-    /// receives the per-block breakdown of the same pass.
-    double compute_full_gradient_norm(SharedMatrix F_gen, const std::vector<char>& frozen = {},
-                                      reks::GradientBlocks* blocks = nullptr) const;
-
-    /// Role of every active slot: role_key[k] = (width, r) of the SCF pair (Cassette::scf_pairs)
-    /// holding slot k, r = rank of its SA occupation inside that geminal (0 = highest occupancy); -1 for
-    /// a slot outside every SCF pair. Two slots share a role when their keys are equal.
-    /// unit, if non-null, receives the SCF-pair index of every slot (-1 outside).
-    std::vector<int> active_role_keys(std::vector<int>* unit = nullptr) const;
-
-    /// Same-role inter-geminal rotations over the active i<j packing: 1 for a pair of slots
-    /// with equal role keys in two different geminals. Length n_act*(n_act-1)/2, all zero
-    /// below two SCF pairs.
-    std::vector<char> same_role_aa_frozen() const;
+    /// Orbital-gradient norm over the rotation pairs (aa, ca, cv, av).
+    double compute_full_gradient_norm(SharedMatrix F_gen) const;
 
     /// AO Fock of the active occupations occ_k over the active slots k:
-    ///   F = h + J[2 D_core + sum_k occ_k D_k] - x K[D_core + sum_k (occ_k/2) D_k]
-    /// from the reel J/K cache (no JK build). Null when that cache is absent. occ_k = N_act / n_act
-    /// gives the Fock of the uniform active density, invariant under every active-active rotation.
-    SharedMatrix build_active_fock(const std::vector<double>& occ) const;
+    ///   F = H + J[2 D_core + sum_k occ_k D_k] - x K[D_core + sum_k (occ_k/2) D_k]
+    /// from the reel J/K cache (no JK build) and the one-electron matrix H. Null when that cache is absent.
+    /// occ_k = N_act / n_act gives the Fock of the uniform active density, invariant under every active-active
+    /// rotation when H is.
+    SharedMatrix build_active_fock(const std::vector<double>& occ, const SharedMatrix& H) const;
+
+    /// MO pairs (i < j) of the same-role frame of TRAH: the bonding slots (a) of two SCF pairs, or their antibonding
+    /// slots (b). Empty unless the m FONs are pinned (REKS_M_FON at 2 - REKS_FON_MIN), there is no core orbital and
+    /// the active space is made of two-orbital electron pairs.
+    std::vector<std::pair<int, int>> same_role_pairs() const;
+    /// Same-role frame at the J/K cache of Ca_, F_avg = build_active_fock(N_act / n_act, H_):
+    ///   Phi_ij = c_i . F_avg c_j = 0 for every pair (i, j) of frame_,
+    /// by an active-active rotation V of Ca_, its eps and that cache; frame_.Z at the turned orbitals.
+    void turn_same_role_frame();
+    reks::studio::SameRoleFrame frame_;
+    /// V of the live point differs from 1 by more than the threshold of |gt|.
+    bool point_turned_ = false;
 
     /// Inside every degenerate set of virtual-class MOs (diagonal of the KS Fock F_g of the guess
     /// determinant, MOs [0, nelectron/2) doubly occupied) that holds an active slot x with partners,
@@ -823,25 +830,12 @@ class REKS : public HF {
     enum class PartnerAlign { Off, Read, Cold };
     PartnerAlign partner_align_ = PartnerAlign::Off;
 
-    /// Active-space rotation V: identity outside the role blocks; inside every role block the
-    /// eigenvectors of the active block of build_active_fock(q = N_act / n_act) (a degenerate
-    /// eigenspace in its basis closest to the current orbitals), each placed in the slot of
-    /// largest overlap, positive diagonal. Null below two open geminals or without the reel J/K
-    /// cache. eigs / offdiag_norm, when non-null, receive the role-block eigenvalues and the
-    /// Frobenius norm of the role blocks' off-diagonal part.
-    SharedMatrix same_role_canonicalizer(std::vector<double>* eigs = nullptr,
-                                         double* offdiag_norm = nullptr) const;
-
-    /// Ca_(active) <- Ca_(active) V of same_role_canonicalizer(); active eps <- Fock diagonal
-    /// c_a^T Fa c_a. No-op when the canonicalizer is null.
-    void canonicalize_same_role_frame();
-
     /// Whether the SCF Fock build also forms the GVB-DIIS curvature inputs: the pair
     /// ERIs of the gamma correction (reel_.slot_diag / pair_k) and the T / R_k
     /// diagonals of the Newton denominators over all nmo MOs (reel_.curv_diag).
-    bool want_curvature_diagonals() const { return use_gvb_diis_; }
+    bool want_curvature_diagonals() const { return orbital_solver_ == OrbitalSolver::GvbDiis; }
 
-    /// Const snapshot of the SCF state for reks::report.
+    /// Const snapshot of the SCF state.
     reks::report::ReportFrame report_frame() const;
 
     /// READ-guess FON channel bypassing the reks_common_init reset of reel_.fon_state
@@ -863,18 +857,20 @@ class REKS : public HF {
     /// sets the report level from REKS_REPORT_LEVEL, then dispatches to subclass_init().
     void reks_common_init();
 
-    /// Copies the live Ca_, epsilon_a_ and reel_.fon_state into the stage buffers.
-    void stage_in();
-    /// Swaps live state and stage buffers in place and sets staged_.
+    /// Swaps live state and stage_ in place and sets staged_.
     void stage_out();
-    /// Orbital step of form_C for iteration > 0: ORB-DIIS rotation, or TRAH step and F_MO diag.
+    /// Orbital step of form_C for iteration > 0: ORB-DIIS rotation, or F_MO diag.
     void form_C_step(double shift);
 
-    /// Core/base densities and Da_ of the live Ca_.
+    /// C_occ_cache_ of the live Ca_: C_occ C_occ^T = (D^a + D^b) / 2 of the aufbau determinant.
+    void form_C_occ();
+    /// C_occ_cache_, core/base densities and Da_ of the live Ca_.
     void form_frame_densities();
     /// C_L, the environment terms, form_frame_densities, then the SA microstate Focks and E_L
-    /// of the live state.
+    /// of the live state, whose Ca_ is turned to the same-role frame first.
     void evaluate_frame();
+    /// reel_.F_reks = Fa_ = Fb_ = SC F_reks_MO SC^T, SC = S C of the live orbitals.
+    void store_F_reks(const SharedMatrix& SC);
 
     /// report::print_memory_footprint over the reel, the wavefunction / HF matrices and jk_.
     void print_memory_footprint(const std::string& tag) const;
@@ -966,16 +962,6 @@ class REKS : public HF {
         const std::vector<int>& active_mo_indices,
         const std::vector<std::pair<int,int>>& rank1_pairs,
         reks::StageBucket* stage_bucket);
-
-    /// XC-kernel block of the act-act orbital Hessian, n_rot x n_rot row-major over the
-    /// canonical rotation pairs (i<j), grid-direct through the SA microstate response
-    /// sweep (reks::xc::MicrostateXC::compute_response): the trial density of rotation
-    /// (p,q) in microstate L, spin s is C_L (n^s_q - n^s_p)(phi_p phi_q + phi_q phi_p), the
-    /// kernel response rows of every rotation are antisymmetrized over (i,j) and
-    ///   H_xc[(ij),(pq)] = -2 (R^{(pq)}_ij - R^{(pq)}_ji),  R = sum_{L,s} n^s_{L,i} (C^T f_xc[rho_L] rho_trial C)_ij,
-    /// the same second-derivative structure as the Coulomb part of A2e. Empty when the
-    /// functional carries no XC. stage_bucket records the sweep under "xc_hessian_aa".
-    [[nodiscard]] std::vector<double> compute_active_xc_hessian(reks::StageBucket* stage_bucket);
 
     /// Build reel_.F_acc_MO = transform of Sum_L C_L (Fa_AO_L + Fb_AO_L), the
     /// C_L-weighted accumulated MO Fock.
@@ -1231,10 +1217,13 @@ class REKS : public HF {
 
     /// True while the GVB-DIIS joint (dE, rms) gate still needs further consecutive iterations
     /// to reach REKS_GVB_GATE_STREAK, and on an iteration that executed a GVB-DIIS landing;
-    /// false otherwise, and whenever the controller is inactive.
+    /// false otherwise, and whenever the controller is inactive. True on an iteration whose point TRAH rejected.
     [[nodiscard]] bool convergence_held() const override;
 
-    /// Marks the GVB-DIIS state for re-arming at the next form_F.
+    /// True when TRAH rejected a step that cannot be shortened further.
+    [[nodiscard]] bool step_exhausted() const override;
+
+    /// Marks the GVB-DIIS state for re-arming at the next form_F; TRAH takes the next point as its first one.
     void fock_definition_changed() override;
 };
 

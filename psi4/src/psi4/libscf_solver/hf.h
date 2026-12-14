@@ -337,6 +337,9 @@ class HF : public Wavefunction {
     /// True while convergence is held back although the energy and density criteria are met
     virtual bool convergence_held() const { return false; }
 
+    /// True when the orbital solver has no further step to take although convergence is not reached
+    virtual bool step_exhausted() const { return false; }
+
     /// The Fock build changed definition (e.g. the COSX grid switch); iteration history built on
     /// the previous definition is no longer comparable
     virtual void fock_definition_changed() {}

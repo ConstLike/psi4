@@ -1496,6 +1496,14 @@ PSI Variables by Alpha
 
    The number of spin sectors of the REKS run.
 
+.. psivar:: REKS TRAH POINTS
+   REKS TRAH REJECTED POINTS
+   REKS TRAH PRODUCTS
+
+   The number of points the second-order REKS orbital solver evaluated, the
+   number of them it rejected, and the number of products with the orbital
+   Hessian.
+
 .. psivar:: REMP2 TOTAL ENERGY
    REMP2 CORRELATION ENERGY
 

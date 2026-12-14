@@ -425,6 +425,8 @@ void export_wavefunction(py::module& m) {
              "Labels appended to the status column of the current SCF iteration")
         .def("convergence_held", &scf::HF::convergence_held,
              "True while convergence is held back although the energy and density criteria are met")
+        .def("step_exhausted", &scf::HF::step_exhausted,
+             "True when the orbital solver has no further step to take although convergence is not reached")
         .def("fock_definition_changed", &scf::HF::fock_definition_changed,
              "The Fock build changed definition; history built on the previous one is dropped");
 

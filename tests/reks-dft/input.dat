@@ -68,7 +68,7 @@ compare_values(heh[False][2], heh[True][2], 8, "HeH+ ghost SSR")  #TEST
 
 # H2 6-31G(d), R = 0.80, 0.85 A, BLYP and M06-L, TRAH from SAD.
 sad_opts = {"basis": "6-31g(d)", "scf_type": "pk", "reference": "reks", "df_scf_guess": False, "maxiter": 150,
-            "e_convergence": 8, "d_convergence": 6, "dft_grid_name": "SG1", "scf_initial_accelerator": "NONE",
+            "e_convergence": 8, "d_convergence": 8, "dft_grid_name": "SG1", "scf_initial_accelerator": "NONE",
             "scf_initial_start_diis_transition": 0.1, "scf_initial_finish_diis_transition": 0.0001,
             "diis": False, "diis_start": 1, "diis_max_vecs": 10, "diis_rms_error": True, "soscf": False,
             "soscf_start_convergence": 0.01, "damping_percentage": 0.0, "level_shift_cutoff": 0.0,
@@ -77,11 +77,11 @@ sad_opts = {"basis": "6-31g(d)", "scf_type": "pk", "reference": "reks", "df_scf_
             "reks_sa_weights": [0.5, 0.5]}
 sad_ref = {                                                                                             #TEST
     ("blyp", 0.80): (-0.9289120399660292, 14, 1.9999996637335204,                                        #TEST
-                     [-1.1616413648496158, -0.6961827150824427, -0.16674097855535264]),                   #TEST
+                     [-1.161641339143, -0.696182740790, -0.166740518562]),                                #TEST
     ("blyp", 0.85): (-0.935554851829315, 14, 1.9999990629579552,                                         #TEST
-                     [-1.1581844503394971, -0.7129252533191328, -0.22761712034677767]),                   #TEST
+                     [-1.158184422629, -0.712925281030, -0.227616611962]),                                #TEST
     ("m06-l", 0.80): (-0.9120063921783194, 15, 1.999979433708319,                                        #TEST
-                      [-1.1662788320474304, -0.6577339523092084, -0.18644063643340333]),                  #TEST
+                      [-1.166278817220, -0.657733967140, -0.186441181450]),                               #TEST
     ("m06-l", 0.85): (-0.919304606528996, 14, 1.9999646153409447,                                        #TEST
                       [-1.1626819033463356, -0.6759273097116567, -0.24091879037548827]),                  #TEST
 }                                                                                                       #TEST

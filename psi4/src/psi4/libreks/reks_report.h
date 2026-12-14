@@ -52,9 +52,6 @@ struct HeffResult;
 }
 namespace report {
 
-/// Largest TRAH Hessian block (joint, and the raw XC act-act block) printed at level 4.
-inline constexpr int kTrahHessianReportDim = 25;
-
 /// Largest active space whose run-report lists print in full. Above it the SI pool lists a few
 /// configs per type, the pairing schemes list the first kSchemesListed, "..." and the last, and
 /// the post-SCF FON occupation table moves to level 3.

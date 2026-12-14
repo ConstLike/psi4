@@ -167,6 +167,8 @@ std::optional<HalfTransformSource> half_transform_source(psi::JK& jk, bool need_
 /// into reel.pair_k, or, on a backend without a three-index tensor, pays one extra
 /// J-off pass over the n_active columns that fills reel.K_act.
 ///
+/// `active_pairs` (i, j) of active slots fill reel.J_pair/.K_pair/.wK_pair from one more density each in the batch.
+///
 /// Pre:
 ///   C_occ_cache: SO-basis occupied orbital block.
 /// Post:
@@ -190,7 +192,13 @@ void build_jk_cache(
     SharedMatrix&                 K_at_c_occ,
     SharedMatrix&                 wK_at_c_occ,
     SharedMatrix                  G_out,
-    bool                          pair_k_demand);
+    bool                          pair_k_demand,
+    const std::vector<std::pair<int, int>>& active_pairs);
+
+/// J, K and wK of reel.*_act and reel.*_pair taken from the active orbitals c_i to c'_j = sum_i c_i V_ij.
+/// active_pairs: the pairs of the last build_jk_cache; V (n_active x n_active) is zero between two slots that are
+/// no pair of that list.
+void turn_jk_cache(studio::Reel& reel, const std::vector<std::pair<int, int>>& active_pairs, const Matrix& V);
 
 /// G = 2 J - alpha K - beta wK: the K term for an x-hybrid functional when K is given, the wK term
 /// when wK is given. Under wcombine wK holds alpha K + beta wK: K is skipped and wK enters at -1.
@@ -372,7 +380,7 @@ void assemble_F_reks_MO(studio::Reel&                        reel,
                         SharedMatrix                       F_reks_MO);
 
 /// Two-electron Hessian diagonals gamma_aa (n_act*(n_act-1)/2, i<j packing) and gamma_ca
-/// (Ncore*n_act, c-major), 2 sum_L C_L A2e(L,pq) over the pair ERIs (pp|kk) and (pk|pk):
+/// (Ncore*n_act, c-major), SA-averaged with the weights C_L, over the pair ERIs (pp|kk) and (pk|pk):
 /// the MO diagonals of the J_act/K_act Fock slots on reel.slot_diag, or (pk|pk) off the DF
 /// tensor (reel.pair_k) when no K slot exists; a wcombine JK leaves no plain K to read and
 /// throws. iteration labels the reports(5) print.

@@ -31,7 +31,6 @@
 #include "reks_gradient_engine.h"
 #include "reks_math.h"
 #include "reks_simplex.h"
-#include "psi4/libpsi4util/PsiOutStream.h"
 #include "psi4/libqt/qt.h"
 
 #include <algorithm>
@@ -162,8 +161,7 @@ build_geminal_objective(int s,
 std::vector<double> fon_init_from_ci(int s,
                                      const std::vector<int>&      cells,
                                      const studio::Cassette&      sa_cassette,
-                                     const std::vector<double>& E_L,
-                                     int iteration, bool narrate) {
+                                     const std::vector<double>& E_L) {
     // GVB-PP CI Hamiltonian H (N x N): CS microstate energies on the diagonal,
     // OS energy differences as off-diagonal couplings between CS states that
     // differ in one geminal. FON is read from the ground-state eigenvector.
@@ -290,12 +288,7 @@ std::vector<double> fon_init_from_ci(int s,
         cs_cfg.push_back(std::move(cfg));
     }
 
-    if (static_cast<int>(cs_indices.size()) != N) {
-        if (narrate && report::reports(4))
-            outfile->Printf("  [CI-INIT] iter=%d Expected %d CS microstates (U=%d), found %zu; returning FON=2/w\n",
-                            iteration, N, U, cs_indices.size());
-        return equal_occupancy();
-    }
+    if (static_cast<int>(cs_indices.size()) != N) return equal_occupancy();
 
     // Per-pair coupling = E[Sz=0] - E[Sz=1] over OS microstates that single-occupy
     // orbitals (j1, j2) of geminal gi while spectator geminals stay in their reference
@@ -338,9 +331,6 @@ std::vector<double> fon_init_from_ci(int s,
                     double c = E_L[Sz0_L] - E_L[Sz1_L];
                     coupling_mat[gi][j1 * w + j2] = c;
                     coupling_mat[gi][j2 * w + j1] = c;
-                } else if (narrate && report::reports(4)) {
-                    outfile->Printf("  [CI-INIT] iter=%d Missing coupling for geminal[%d] pair (%d,%d)\n",
-                                    iteration, gi, j1, j2);
                 }
             }
         }
@@ -359,12 +349,7 @@ std::vector<double> fon_init_from_ci(int s,
         fix_unit[gi] = (max_coupling <= coupling_threshold);
         if (!fix_unit[gi]) all_weak = false;
     }
-    if (all_weak) {
-        if (narrate && report::reports(4))
-            outfile->Printf("  [CI-INIT] iter=%d All couplings below threshold; defaulting to FON=2/w (diradical)\n",
-                            iteration);
-        return equal_occupancy();
-    }
+    if (all_weak) return equal_occupancy();
 
     // H stored column-major for C_DSYEV; both triangles filled explicitly.
     std::vector<double> H(N * N, 0.0);
@@ -417,15 +402,7 @@ std::vector<double> fon_init_from_ci(int s,
         simplex::simplex_project(free_g, lb, 2.0 - constants::FON_BOUNDARY_EPS);
         free_of[gi] = std::move(free_g);
     }
-    const std::vector<double> fon = per_cell(free_of);
-
-    if (narrate && report::reports(4)) {
-        outfile->Printf("  [CI-INIT] iter=%d result: FON =", iteration);
-        for (double v : fon) outfile->Printf(" %.10f", v);
-        outfile->Printf("\n");
-    }
-
-    return fon;
+    return per_cell(free_of);
 }
 
 }  // namespace reks

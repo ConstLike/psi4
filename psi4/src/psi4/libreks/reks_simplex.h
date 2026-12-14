@@ -128,12 +128,6 @@ inline std::vector<std::vector<double>> simplex_vertex_product(const std::vector
     return seeds;
 }
 
-/// Centroid of the 2-electron simplex in FULL occupation space (length `width`, not the
-/// d free vars): n_i = 2/width, so sum n = 2.
-inline std::vector<double> simplex_centroid(int width) {
-    return std::vector<double>(width, 2.0 / static_cast<double>(width));
-}
-
 }  // namespace simplex
 }  // namespace reks
 }  // namespace psi

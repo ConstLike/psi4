@@ -110,7 +110,7 @@ def seed(name):
 STATE = {'si_reks_env_state': [["S1"]], 'guess': 'read', 'e_convergence': 1e-10, 'd_convergence': 1e-8}
 RUNS = [("state_mode_energy", {}, FULL, (-1.891465053464, -1.770523322054, -0.005580748152)),
         ("trah_no_kernel", {'reks_use_trah': True, 'reks_gvb_diis': False}, NO_KERNEL,
-         (-1.912889906486, -1.770827831280, -0.005622188171))]
+         (-1.891465053464, -1.770523322054, -0.005580748152))]
 for label, opts, env, (ref_P, ref_SA, ref_U) in RUNS:
     psi4.core.clean()
     psi4.core.clean_options()

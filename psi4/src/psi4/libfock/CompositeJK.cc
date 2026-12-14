@@ -264,10 +264,17 @@ void CompositeJK::compute_JK() {
     if (do_wK_) throw PSIEXCEPTION("CompositeJK algorithms do not support wK integrals yet!");
 
     // set compute()-specific parameters
-    j_algo_->set_lr_symmetric(lr_symmetric_);
-    
+    // The algorithms read the densities and not their factors: D = C_left C_right^T may be symmetric, to the roundoff
+    // of the product, with C_left != C_right.
+    const bool symmetric = lr_symmetric_ || std::all_of(D_ao_.begin(), D_ao_.end(), [](const SharedMatrix& D) {
+        auto A = D->transpose();
+        A->subtract(D);
+        return A->absmax() <= 1.0e-12 * D->absmax();
+    });
+    j_algo_->set_lr_symmetric(symmetric);
+
     if (do_K_) {
-        k_algo_->set_lr_symmetric(lr_symmetric_);
+        k_algo_->set_lr_symmetric(symmetric);
     }
 
     // explicit setup of Incfock for this SCF iteration

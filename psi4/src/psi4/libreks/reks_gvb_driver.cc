@@ -61,8 +61,6 @@ void GvbDiisDriver::configure(const GvbDriverConfig& cfg) {
     gvb_gate_e_conv_ = cfg.e_convergence;
     gvb_scf_maxiter_ = cfg.maxiter;
     gvb_gate_streak_req_ = cfg.gate_streak;
-    cfm_activation_gorb_ = cfg.cfm_activation_gorb;
-    activation_gradient_ = cfg.activation_gradient;
     // Energy band = max(e_convergence, model energy decrease of the Newton step at the best iterate).
     outcome_guard_.configure(dcfg, cfg.e_convergence);
 
@@ -85,10 +83,7 @@ void GvbDiisDriver::configure(const GvbDriverConfig& cfg) {
 
 void GvbDiisDriver::clear_best() {
     gvb_best_gorb_ = -1.0;
-    gvb_best_Ca_.reset();
-    gvb_best_eps_.reset();
-    gvb_best_fons_.clear();
-    gvb_best_signs_.clear();
+    gvb_best_.clear();
     diis_controller_.arm();
 }
 
@@ -118,48 +113,24 @@ void GvbDiisDriver::activate(GvbFockContext& ctx) {
 }
 
 bool GvbDiisDriver::on_fock(GvbFockContext& ctx) {
-    // Activation gate: ORBITAL activates immediately, or after a TRAH warmup with
-    // activation_gradient_ once gorb < gorb_thresh; CFM waits for gorb < gorb_thresh unless
-    // TRAH is off.
-    // f_gen_current: the gate already built this iteration's generalized Fock into F_gen.
-    SharedMatrix F_gen;
-    bool f_gen_current = false;
-    if (!active_ && ctx.iteration >= gvb_diis_start_) {
-        bool gate_passes = false;
-        double gorb_check = 0.0;
-        if (diis_formulation_ == DIISFormulation::ORBITAL && !(activation_gradient_ && ctx.use_trah)) {
-            gate_passes = true;
-        } else {
-            F_gen = ctx.build_F_gen();
-            f_gen_current = true;
-            gorb_check = orbital_gradient_norm(F_gen->pointer(0), ctx.active, ctx.Ncore, ctx.nmo,
-                                               ctx.aa_frozen(), nullptr);
-            const double gorb_thresh = cfm_activation_gorb_;
-            gate_passes = (gorb_check < gorb_thresh || !ctx.use_trah);
-            if (!gate_passes && reports(4)) {
-                outfile->Printf("  [GVB-DIIS] iter=%d WAITING: gorb=%.3e > thresh=%.3e\n",
-                                ctx.iteration, gorb_check, gorb_thresh);
-            }
-        }
-
-        if (gate_passes) {
-            activate(ctx);
-            if (diis_formulation_ == DIISFormulation::ORBITAL) {
-                if (reports(4)) {
-                    outfile->Printf("  [GVB-DIIS] iter=%d SWITCH: %s -> ORBITAL-DIIS (n_kappa=%d)\n",
-                                    ctx.iteration, ctx.use_trah ? "TRAH" : "burn-in",
-                                    static_cast<int>(orbital_diis_cum_kappa_.size()));
-                }
-            } else if (reports(4)) {
-                outfile->Printf("  [GVB-DIIS] iter=%d SWITCH: %s -> GVB-DIIS (gorb=%.3e)\n",
-                                ctx.iteration, ctx.use_trah ? "TRAH" : "burn-in", gorb_check);
-            }
-        }
-    }
-
+    const bool activated = !active_ && ctx.iteration >= gvb_diis_start_;
+    if (activated) activate(ctx);
     if (!active_) return false;
 
     timer_on("REKS: gvb_diis_step");
+    const SharedMatrix F_gen = ctx.build_F_gen();
+
+    gvb_diis_gorb_norm_ = orbital_gradient_norm(F_gen->pointer(0), ctx.active, ctx.Ncore, ctx.nmo, nullptr);
+    gvb_report_gorb_ = gvb_diis_gorb_norm_;
+    if (activated && reports(4)) {
+        if (diis_formulation_ == DIISFormulation::ORBITAL)
+            outfile->Printf("  [GVB-DIIS] iter=%d SWITCH: burn-in -> ORBITAL-DIIS (n_kappa=%d)\n", ctx.iteration,
+                            static_cast<int>(orbital_diis_cum_kappa_.size()));
+        else
+            outfile->Printf("  [GVB-DIIS] iter=%d SWITCH: burn-in -> GVB-DIIS (gorb=%.3e)\n", ctx.iteration,
+                            gvb_diis_gorb_norm_);
+    }
+
     // Orbital swaps change MO ordering, invalidating the stored error vectors and the
     // cumulative kappa.
     const bool swap_detected = gvb_diis_had_swaps_;
@@ -167,14 +138,7 @@ bool GvbDiisDriver::on_fock(GvbFockContext& ctx) {
     if (swap_detected && reports(4))
         outfile->Printf("  [GVB-DIIS] iter=%d RESET: orbital swap detected\n", ctx.iteration);
 
-    if (!f_gen_current) F_gen = ctx.build_F_gen();
-
-    // Orbital gradient at the current point (= the result of the previous step).
-    gvb_diis_gorb_norm_ =
-        orbital_gradient_norm(F_gen->pointer(0), ctx.active, ctx.Ncore, ctx.nmo, {}, nullptr);
-    gvb_report_gorb_ = gvb_diis_gorb_norm_;
-
-    // Frame handles for restart(); the build inputs are filled before the solve.
+    // Frame handles read by restart().
     StepContext step_ctx;
     step_ctx.Ca = &ctx.Ca;
     step_ctx.Ca_ref = &Ca_ref_;
@@ -195,15 +159,17 @@ bool GvbDiisDriver::on_fock(GvbFockContext& ctx) {
     }
 
     // e_sa_cur = SA energy of the current frame;
-    // fon_disp = max_{b,i} |fon_cur[b][i] - fon_best[b][i]|, 0 until a best exists.
+    // fon_disp = max_{b,i} |fon_cur[b][i] - fon_best[b][i]| over the free FONs of the blocks, 0 until a best exists.
     const double e_sa_cur = scf::compute_E_SA(ctx.sa_cassette, ctx.reel.E_L, ctx.reel.C_L);
     double fon_disp = 0.0;
-    if (gvb_best_gorb_ >= 0.0) {
-        const auto fons_cur = capture_fons(ctx.reel, ctx.sa_cassette, ctx.fon_blocks);
-        for (size_t b = 0; b < fons_cur.size() && b < gvb_best_fons_.size(); ++b)
-            for (size_t i = 0; i < fons_cur[b].size() && i < gvb_best_fons_[b].size(); ++i)
-                fon_disp = std::max(fon_disp, std::abs(fons_cur[b][i] - gvb_best_fons_[b][i]));
-    }
+    if (gvb_best_gorb_ >= 0.0)
+        for (const studio::FonBlock& b : ctx.fon_blocks) {
+            const std::vector<double> cur = fon_vector(ctx.reel, ctx.sa_cassette, b.s, b.gen);
+            const std::vector<double> best =
+                read_free_fons(gvb_best_.fons[b.s].layers[b.gen], ctx.sa_cassette.fon_families(b.s), b.gen,
+                               ctx.sa_cassette.geminals_active(b.s, b.gen));
+            for (size_t i = 0; i < cur.size(); ++i) fon_disp = std::max(fon_disp, std::abs(cur[i] - best[i]));
+        }
     outcome_guard_.observe(e_sa_cur, fon_disp);
 
     // Basin transition: the FON branch moved off the tracked one -- invalidate best (capture
@@ -244,17 +210,13 @@ bool GvbDiisDriver::on_fock(GvbFockContext& ctx) {
     // Terminal MAXITER landing: an SCF that exhausts MAXITER unconverged ends on the best
     // iterate; the SCF stops on this iteration, so no step is taken.
     if (ctx.iteration >= gvb_scf_maxiter_ && gvb_diis_gorb_norm_ / ctx.nmo >= gvb_d_conv_ &&
-        gvb_best_Ca_ && gvb_best_gorb_ < gvb_diis_gorb_norm_) {
-        const double gorb_last = gvb_diis_gorb_norm_;
-        ctx.Ca->copy(gvb_best_Ca_);
-        ctx.Cb->copy(gvb_best_Ca_);
-        ctx.eps->copy(*gvb_best_eps_);
-        restore_fons(ctx.reel, ctx.sa_cassette, ctx.fon_blocks, gvb_best_fons_);
-        restore_root_signs(ctx.reel, ctx.sa_cassette, ctx.fon_blocks, gvb_best_signs_);
+        gvb_best_.Ca && gvb_best_gorb_ < gvb_diis_gorb_norm_) {
+        gvb_best_.restore(*ctx.Ca, *ctx.eps, ctx.reel);
+        ctx.Cb->copy(ctx.Ca);
         gvb_landed_iter_ = ctx.iteration;
         if (reports(4))
             outfile->Printf("  [DIIS-CTRL] iter=%d MAXITER: landing on best (gorb %.3e -> %.3e)\n",
-                            ctx.iteration, gorb_last, gvb_best_gorb_);
+                            ctx.iteration, gvb_diis_gorb_norm_, gvb_best_gorb_);
         timer_off("REKS: gvb_diis_step");
         return true;
     }
@@ -264,16 +226,7 @@ bool GvbDiisDriver::on_fock(GvbFockContext& ctx) {
                           (gvb_best_gorb_ < 0.0 || gvb_diis_gorb_norm_ < gvb_best_gorb_);
     if (captured) {
         gvb_best_gorb_ = gvb_diis_gorb_norm_;
-        if (!gvb_best_Ca_)
-            gvb_best_Ca_ = ctx.Ca->clone();
-        else
-            gvb_best_Ca_->copy(ctx.Ca);
-        if (!gvb_best_eps_)
-            gvb_best_eps_ = std::make_shared<Vector>(*ctx.eps);
-        else
-            gvb_best_eps_->copy(*ctx.eps);
-        gvb_best_fons_ = capture_fons(ctx.reel, ctx.sa_cassette, ctx.fon_blocks);
-        gvb_best_signs_ = capture_root_signs(ctx.reel, ctx.sa_cassette, ctx.fon_blocks);
+        gvb_best_.capture(*ctx.Ca, *ctx.eps, ctx.reel);
     }
 
     // Solve through the active adapter: build payload + error, store, extrapolate (else base
@@ -358,8 +311,7 @@ GvbDiisDriver::Quality GvbDiisDriver::quality(int nmo) const {
 void GvbDiisDriver::release() {
     gvb_diis_.reset();
     orbital_diis_.reset();
-    gvb_best_Ca_.reset();
-    gvb_best_eps_.reset();
+    gvb_best_.clear();
     Ca_ref_.reset();
 }
 

@@ -280,6 +280,17 @@ std::vector<double> hnn_solve(const FonSystem& fsys, const std::vector<double>& 
     return x;
 }
 
+// Rotation gradient of a crew-row matrix: g[t] = -2 (X(p, q) - X(q, p)) over the pairs t = (p, q) of rot.
+template <class Rows>
+std::vector<double> rotation_gradient(const RotationSpace& rot, const Rows& X) {
+    std::vector<double> g(rot.pairs.size());
+    for (size_t t = 0; t < g.size(); ++t) {
+        const auto& [p, q] = rot.pairs[t];
+        g[t] = -2.0 * (X(p, q) - X(q, p));
+    }
+    return g;
+}
+
 }  // namespace
 
 void relax_weight_derivs_add(const std::vector<studio::Cassette>& relax_pools, int K,
@@ -365,29 +376,26 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                            const EnvKernel* env,
                            double stat_tol) {
     const double fon_ceiling = 2.0 - fon_margin;
-    // Variable classification: the KKT active set of the box [lo, hi] the
-    // DOF's optimizer converged it in, read within that optimizer's own clamp
-    // window w (relax DOFs: the micro solver's facet window kFacetWindow; SA
-    // DOFs: kTrahWindow = 1e-8, a fixed window around the SCF box edges, onto
-    // which the SCF micro solver and TRAH project a FON pushed past them).
+    // Variable classification: KKT active set of the box [lo, hi] the DOF was
+    // optimized in, read within the optimizer's clamp window w (relax DOFs:
+    // kFacetWindow; SA DOFs: kScfWindow, around the SCF box edges).
     //   active constraint: p within w of an edge, dE/dn pushing outward
     //     (dE/dn < 0 at hi, > 0 at lo), |dE/dn| > stat_tol, and the free
     //     stationary point of the local quadratic model, p - G/H, beyond the
-    //     edge (or no such point along the outward direction, H <= 0) ->
-    //     FROZEN constant, no response and no multiplier row. The projection
-    //     is what separates the wall from an interior minimum inside the
-    //     window: the weight interpolant's curvature diverges at n -> 2 (H ~
-    //     delta^-3/2, 2.5e6 at delta = 1e-8), so a minimum a few 1e-10
-    //     inside the edge carries |G| ~ 1e-5 with G/H ~ 1e-12 -- the sign of
-    //     G there is which side of the minimum the optimizer stopped on, not
-    //     a multiplier, and the DOF is free.
-    //   otherwise -> free response variable. A DOF on an edge with |G| <= stat_tol
-    //     is the degenerate case; it stays on the free branch without reading the
-    //     sign of a round-off residual.
+    //     edge (or none along the outward direction, H <= 0) -> FROZEN
+    //     constant, no response and no multiplier row. The projection
+    //     separates the wall from an interior minimum inside the window:
+    //     the weight interpolant's curvature diverges at n -> 2, so such a
+    //     minimum carries |G| ~ 1e-5 with G/H ~ 1e-12 and the sign of G is
+    //     not a multiplier.
+    //   box of zero width, lo = hi -> frozen whatever G.
+    //   otherwise -> free response variable (also an edge DOF with
+    //     |G| <= stat_tol: the sign of a round-off residual is not read).
     constexpr double kMicroWindow = kFacetWindow;
-    constexpr double kTrahWindow = 1e-8;
+    constexpr double kScfWindow = 1e-8;
     enum class Kind { Pinned, Free };
     auto classify = [&](double p, double lo, double hi, double w, double G, double H) {
+        if (hi <= lo) return Kind::Pinned;
         const double p_free = (H > 0.0) ? p - G / H : p;
         const bool clamped =
             (p >= hi - w && G < 0.0 && (H <= 0.0 || p_free >= hi)) ||
@@ -523,7 +531,7 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
 
             const SlotKinds sk = slot_kinds(p, G, H, studio::fon_cell_width(fons, sa_cassette.geminal_widths, gen, g),
                                             lo, fon_ceiling,
-                                            kTrahWindow, [&](int a, int c) {
+                                            kScfWindow, [&](int a, int c) {
                                                 return a == c ? H[a]
                                                               : sa_hessian(vars[a], deck_pos + a, vars[c],
                                                                            deck_pos + c);
@@ -557,6 +565,7 @@ FonSystem build_fon_system(const studio::grad::GradDeck& deck,
                         if (facet) facet_positions.push_back(fsys.n_sa());
                         fsys.sa.push_back(vars[k]);
                         fsys.sa_deck.push_back(deck_pos + k);
+                        fsys.g_n.push_back(G[k]);
                         sa_diag.push_back(H[k]);
                         break;
                 }
@@ -1697,21 +1706,59 @@ std::vector<double> residual_fon_weight(const ResidualFonTable& table,
     return w;
 }
 
-RotationSpace make_rotation_space(int nmo, int Ncore,
-                                  const std::vector<int>& active_mo_indices) {
-    std::vector<int> cls(static_cast<size_t>(nmo), 2);  // 0 core, 1 active, 2 virt
-    for (int c = 0; c < Ncore; ++c) cls[c] = 0;
-    for (int a : active_mo_indices) cls[a] = 1;
+RotationSpace make_rotation_space(const std::vector<int>& cls) {
+    const int nmo = static_cast<int>(cls.size());
     RotationSpace rs;
     rs.index.assign(static_cast<size_t>(nmo) * nmo, -1);
     for (int p = 0; p < nmo; ++p) {
         for (int q = p + 1; q < nmo; ++q) {
-            if (cls[p] == cls[q] && cls[p] != 1) continue;  // core-core / virt-virt
+            if (cls[p] == cls[q]) continue;
             rs.index[p * nmo + q] = static_cast<int>(rs.pairs.size());
             rs.pairs.push_back({p, q});
         }
     }
     return rs;
+}
+
+RotationSpace make_rotation_space(int nmo, int Ncore,
+                                  const std::vector<int>& active_mo_indices) {
+    std::vector<int> cls(static_cast<size_t>(nmo), 1);  // 0 core, 1 virt, 2 + i active i
+    for (int c = 0; c < Ncore; ++c) cls[c] = 0;
+    for (size_t i = 0; i < active_mo_indices.size(); ++i) cls[active_mo_indices[i]] = 2 + static_cast<int>(i);
+    return make_rotation_space(cls);
+}
+
+SharedMatrix rotation_rows(const RotationSpace& rot, const std::vector<double>& v, int n_p, int nmo) {
+    auto M = std::make_shared<Matrix>("M", n_p, nmo);
+    double** Mp = M->pointer(0);
+    for (int t = 0; t < rot.n(); ++t) {
+        const auto& [p, q] = rot.pairs[t];
+        Mp[p][q] = v[t];
+        if (q < n_p) Mp[q][p] = -v[t];
+    }
+    return M;
+}
+
+void add_commutator(const RotationSpace& rot, double scale, const SharedMatrix& Y, const SharedMatrix& Gam,
+                    std::vector<double>& out) {
+    // Over the window O = [0, n_p) and the virtuals, Y = [[A, B], [-B^T, 0]] and Gam = [[G, H], [-H^T, 0]]:
+    //   [Y, Gam]_OO = P^T - P,   P = A G^T + B H^T = Y_O Gam_O^T,
+    //   [Y, Gam]_OV = R = A H - G B.
+    const int n_p = Y->rowdim();
+    const int nmo = Y->coldim();
+    const int nv = nmo - n_p;
+    double** Yp = Y->pointer(0);
+    double** Gp = Gam->pointer(0);
+    std::vector<double> P(static_cast<size_t>(n_p) * n_p);
+    std::vector<double> R(static_cast<size_t>(n_p) * nv);
+    C_DGEMM('N', 'T', n_p, n_p, nmo, 1.0, Yp[0], nmo, Gp[0], nmo, 0.0, P.data(), n_p);
+    C_DGEMM('N', 'N', n_p, nv, n_p, 1.0, Yp[0], nmo, Gp[0] + n_p, nmo, 0.0, R.data(), nv);
+    C_DGEMM('N', 'N', n_p, nv, n_p, -1.0, Gp[0], nmo, Yp[0] + n_p, nmo, 1.0, R.data(), nv);
+    for (int t = 0; t < rot.n(); ++t) {
+        const auto& [p, q] = rot.pairs[t];
+        out[t] += scale * (q < n_p ? P[static_cast<size_t>(q) * n_p + p] - P[static_cast<size_t>(p) * n_p + q]
+                                   : R[static_cast<size_t>(p) * nv + q - n_p]);
+    }
 }
 
 namespace {
@@ -2414,14 +2461,14 @@ SharedMatrix full_fock(const FockCacheMO& cache,
 
 namespace {
 
-/// RowJK on jk.compute(): the class and pair densities go through the SCF's
-/// JK object as C_left / C_right factor pairs (C_left != C_right, no
-/// symmetry), and the rows follow as Cocc^T J Ca and Cocc^T X Ca with
-/// X = k_scale (K + K^T) + wk_scale (wK + wK^T) (the JK object computes wK at
-/// the functional's omega, as it did for the SCF).
-/// The two-term wK is exact here: this class serves wK only on the 4-index
-/// backends, whose erf kernel is symmetric under bra/ket exchange (a DF backend
-/// with a wK tensor goes to DfRowJK; one without it has no wK and is refused).
+/// RowJK on jk.compute(): a class or pair density B = l r^T goes through the
+/// SCF's JK object as the symmetric
+///   R = B + B^T = [l r] [r l]^T,
+/// and the rows follow as Cocc^T J[R] Ca / 2 and Cocc^T X Ca with
+/// X = sym(k_scale K[R] + wk_scale wK[R]), the response of the SCF's own exchange
+/// build (the JK object computes wK at the functional's omega). The backends
+/// served here read the density and not its factors; seminumerical exchange
+/// (COSX) is not symmetric under bra/ket exchange, so sym(K[R]) is not K[B] + K[B]^T there.
 class GenericRowJK final : public RowJK {
    public:
     GenericRowJK(psi::JK& jk, const SharedMatrix& Ca, int Ncore,
@@ -2453,77 +2500,57 @@ class GenericRowJK final : public RowJK {
                      std::vector<std::vector<SharedMatrix>>& rows_X) override {
         const int nY = static_cast<int>(CYs.size());
         const int n_cls = (Ncore_ > 0 ? 1 : 0) + n_active_;
-        auto& C_left = jk_.C_left();
-        auto& C_right = jk_.C_right();
-        C_left.clear();
-        C_right.clear();
+        std::vector<std::pair<SharedMatrix, SharedMatrix>> lr;
         for (int c = 0; c < nY; ++c) {
-            if (Ncore_ > 0) {
-                C_left.push_back(pop::column_block(*CYs[c], 0, Ncore_));
-                C_right.push_back(cr_core_);
-            }
-            for (int i = 0; i < n_active_; ++i) {
-                C_left.push_back(pop::column_block(*CYs[c], Ncore_ + i, 1));
-                C_right.push_back(cr_act_[i]);
-            }
+            if (Ncore_ > 0) lr.emplace_back(pop::column_block(*CYs[c], 0, Ncore_), cr_core_);
+            for (int i = 0; i < n_active_; ++i)
+                lr.emplace_back(pop::column_block(*CYs[c], Ncore_ + i, 1), cr_act_[i]);
         }
-        jk_.compute();
-        rows_of(nY, n_cls, rows_J, rows_X);
-        C_left.clear();
-        C_right.clear();
+        rows_of(lr, nY, n_cls, rows_J, rows_X);
     }
 
     void pair_rows(std::vector<SharedMatrix>& Jrows, std::vector<SharedMatrix>& Xrows) override {
-        const int P = n_active_ * (n_active_ + 1) / 2;
+        std::vector<std::pair<SharedMatrix, SharedMatrix>> lr;
+        for (int p = 0; p < n_active_; ++p)
+            for (int q = p; q < n_active_; ++q) lr.emplace_back(cr_act_[p], cr_act_[q]);
+        std::vector<std::vector<SharedMatrix>> J1, X1;
+        rows_of(lr, 1, static_cast<int>(lr.size()), J1, X1);
+        Jrows = std::move(J1[0]);
+        Xrows = X1.empty() ? std::vector<SharedMatrix>{} : std::move(X1[0]);
+    }
+
+   private:
+    // rows[c][k] of the density l r^T, (l, r) = lr[c * n_k + k].
+    void rows_of(const std::vector<std::pair<SharedMatrix, SharedMatrix>>& lr, int n_c, int n_k,
+                 std::vector<std::vector<SharedMatrix>>& rows_J,
+                 std::vector<std::vector<SharedMatrix>>& rows_X) const {
         auto& C_left = jk_.C_left();
         auto& C_right = jk_.C_right();
         C_left.clear();
         C_right.clear();
-        for (int p = 0; p < n_active_; ++p) {
-            for (int q = p; q < n_active_; ++q) {
-                C_left.push_back(cr_act_[p]);
-                C_right.push_back(cr_act_[q]);
-            }
+        for (const auto& [l, r] : lr) {
+            C_left.push_back(linalg::horzcat({l, r}));
+            C_right.push_back(linalg::horzcat({r, l}));
         }
         jk_.compute();
-        std::vector<std::vector<SharedMatrix>> J1, X1;
-        rows_of(1, P, J1, X1);
-        Jrows = std::move(J1[0]);
-        Xrows = X1.empty() ? std::vector<SharedMatrix>{} : std::move(X1[0]);
         C_left.clear();
         C_right.clear();
-    }
-
-   private:
-    // Rows of the densities laid out column-major over (c, k): rows[c][k] from
-    // slot c * n_k + k of the JK result lists; the exchange rows from the
-    // symmetrized K and wK of the slot at the policy's scales.
-    void rows_of(int n_c, int n_k,
-                 std::vector<std::vector<SharedMatrix>>& rows_J,
-                 std::vector<std::vector<SharedMatrix>>& rows_X) const {
         const bool use_x = do_K_ || do_wK_;
         const std::vector<SharedMatrix>& Js = jk_.J();
         rows_J.assign(static_cast<size_t>(n_c), std::vector<SharedMatrix>(static_cast<size_t>(n_k)));
         rows_X.assign(static_cast<size_t>(use_x ? n_c : 0),
                       std::vector<SharedMatrix>(static_cast<size_t>(n_k)));
         auto X = std::make_shared<Matrix>("X", nso_, nso_);
-        auto sym = std::make_shared<Matrix>("sym", nso_, nso_);
         for (int c = 0; c < n_c; ++c) {
             for (int k = 0; k < n_k; ++k) {
                 const size_t slot = static_cast<size_t>(c) * n_k + k;
                 rows_J[c][k] = linalg::triplet(Cocc_, Js[slot], Ca_, true, false, false);
+                rows_J[c][k]->scale(0.5);
                 if (!use_x) continue;
                 X->zero();
-                if (do_K_) {
-                    sym->copy(jk_.K()[slot]);
-                    sym->hermitivitize();
-                    X->axpy(2.0 * k_scale_, sym);
-                }
-                if (do_wK_) {
-                    sym->copy(jk_.wK()[slot]);
-                    sym->hermitivitize();
-                    X->axpy(2.0 * wk_scale_, sym);
-                }
+                if (do_K_) X->axpy(k_scale_, jk_.K()[slot]);
+                if (do_wK_) X->axpy(wk_scale_, jk_.wK()[slot]);
+                X->hermitivitize();
                 rows_X[c][k] = linalg::triplet(Cocc_, X, Ca_, true, false, false);
             }
         }
@@ -2585,8 +2612,8 @@ using scf::PassTensor;
 /// Tw_V, Xw_V. Every sum over Q runs block by block inside one streaming pass that half
 /// transforms the pieces of every tensor it needs in lockstep, so no tensor of size
 /// n_p x naux x (nso | nmo) exists unconditionally: the constructor's pass over [Cocc]
-/// takes the pair rows and, when the windows it must keep fit half of the available memory
-/// (the DF gradient's share, DFJKGrad's stripes_->allocate(memory_ / 2)), keeps them as the
+/// takes the pair rows (with_pairs) and, when the windows it must keep fit half of the
+/// available memory, keeps them as the
 /// cache (W_ as [o][n][Q], Tw_ as [o][Q][o'] under exchange: the column o of either is one
 /// contiguous matrix, and W_x_ = W_V / Tw_x_ = Tw_V with it) the rounds address by
 /// pointer. A round then transforms [CY_0 | ... | CY_{nY-1}] on the plain tensor and,
@@ -2600,8 +2627,9 @@ using scf::PassTensor;
 class DfRowJK final : public RowJK {
    public:
     DfRowJK(HalfTransformSource src, const SharedMatrix& Ca, int Ncore, const std::vector<int>& active_mo,
-            const scf::FockExchangePolicy& pol)
-        : src_(std::move(src)), Ca_(Ca), Ncore_(Ncore), do_K_(pol.apply_K), do_wK_(pol.apply_wK),
+            const scf::FockExchangePolicy& pol, bool with_pairs, bool release_source)
+        : src_(std::move(src)), release_source_(release_source), Ca_(Ca), Ncore_(Ncore), do_K_(pol.apply_K),
+          do_wK_(pol.apply_wK),
           any_X_(pol.apply_K || pol.apply_wK), k_scale_(pol.apply_K ? pol.k_scale : 0.0),
           wk_scale_(pol.apply_wK ? pol.wk_scale : 0.0) {
         fold_scale_ = do_wK_ ? 1.0 : k_scale_;
@@ -2618,9 +2646,10 @@ class DfRowJK final : public RowJK {
         }
         p_act0_ = Ncore_ > 0 ? 1 : 0;
         n_cls_ = p_act0_ + n_active_;
-        P_ = n_active_ * (n_active_ + 1) / 2;
-        for (int p = 0; p < n_active_; ++p)
-            for (int q = p; q < n_active_; ++q) pairs_.push_back({p, q});
+        if (with_pairs)
+            for (int p = 0; p < n_active_; ++p)
+                for (int q = p; q < n_active_; ++q) pairs_.push_back({p, q});
+        P_ = static_cast<int>(pairs_.size());
 #ifdef _OPENMP
         nth_ = omp_get_max_threads();
 #endif
@@ -2628,12 +2657,13 @@ class DfRowJK final : public RowJK {
         debug_ = Process::environment.options.get_int("DEBUG");
         hold_windows();
 
-        // The pass over [Cocc] on every tensor: the pair rows, the cache's blocks. Its pieces
-        // follow the budget, which may have moved the source's tensors to disk and taken the
-        // cache after all.
+        // The pass over [Cocc] on every tensor: the pair rows, the cache's blocks; none when
+        // neither is formed. Its pieces follow the budget, which may have moved the source's
+        // tensors to disk and taken the cache after all.
         nY_ = 0;
         M_ = 0;
         reserve_pass(0, P_);
+        if (P_ == 0 && !hold_W_) return;
         const std::vector<Chunk> chunks = pass_chunks();
         size_t nblocks = 0;
         timer_on("DfRowJK: half transform");
@@ -2690,7 +2720,7 @@ class DfRowJK final : public RowJK {
                 W_x = W_P;
                 Tw_x = Tw_P;
             }
-            block_pairs(nQ, W_P, Tw_P, W_x, Tw_x);
+            if (P_ > 0) block_pairs(nQ, W_P, Tw_P, W_x, Tw_x);
             timer_off("DfRowJK: block rows");
         });
         timer_off("DfRowJK: half transform");
@@ -3024,9 +3054,10 @@ class DfRowJK final : public RowJK {
     // least one auxiliary shell and half of nQ_new; else it is freed first and allocated
     // anew, zeroed so that its pages are resident and counted. When not even one
     // shell fits, the source moves its in-core tensors to its files and frees them (once:
-    // after that it frees nothing), the constructor's pass decides the cache again and drops
-    // it if the pass still does not fit, and the buffer is sized anew by what is free then,
-    // the source's rows from the files counted; with nothing left to yield it takes one shell.
+    // after that it frees nothing; never without release_source_), the constructor's pass
+    // decides the cache again and drops it if the pass still does not fit, and the buffer is
+    // sized anew by what is free then, the source's rows from the files counted; with nothing
+    // left to yield it takes one shell.
     // DEBUG >= 2 cuts the block to one shell. The accumulators are zeroed for the pass.
     void reserve_pass(size_t stack_cols, size_t n_rows_out) {
         const int64_t min_rows = static_cast<int64_t>(src_.min_rows);
@@ -3056,7 +3087,7 @@ class DfRowJK final : public RowJK {
                     b = static_cast<int64_t>(segments(1).total()) - a;
                     nQ_new = fresh_rows();
                 };
-                const size_t freed = src_.release();
+                const size_t freed = release_source_ ? src_.release() : 0;
                 if (freed > 0) {
                     if (nY_ == 0 && !hold_W_) hold_windows();
                     size_pass();
@@ -3073,7 +3104,7 @@ class DfRowJK final : public RowJK {
                     size_pass();
                     yielded = true;
                 }
-                if (freed > 0 || yielded) {
+                if (release_source_ && (freed > 0 || yielded)) {
                     const double d = static_cast<double>(sizeof(double));
                     outfile->Printf(
                         "       CP-REKS DF rows: rss %.3f GiB, %.3f GiB free under SCF_MEM_SAFETY_FACTOR against "
@@ -3086,7 +3117,7 @@ class DfRowJK final : public RowJK {
                 // Nothing is left to yield: the pass runs on one auxiliary shell, the
                 // smallest footprint it has, rather than stopping the calculation.
                 if (nQ_new < min_rows) {
-                    if (!one_shell_told_) {
+                    if (release_source_ && !one_shell_told_) {
                         const double d = static_cast<double>(sizeof(double));
                         outfile->Printf(
                             "       CP-REKS DF rows: %.3f GiB free under SCF_MEM_SAFETY_FACTOR against %.3f GiB for "
@@ -3229,6 +3260,7 @@ class DfRowJK final : public RowJK {
     }
 
     HalfTransformSource src_;
+    bool release_source_;  ///< src_.release() is allowed, the memory lines are printed
     SharedMatrix Ca_;
     SharedMatrix Cocc_;
     int Ncore_;
@@ -3245,7 +3277,7 @@ class DfRowJK final : public RowJK {
     int naux_ = 0;
     int p_act0_ = 0;  ///< 1 when the core block is a class
     int n_cls_ = 0;   ///< classes of a column: the core block and each active orbital
-    int P_ = 0;       ///< active pairs p <= q
+    int P_ = 0;       ///< active pairs p <= q, 0 without the pair rows
     int nth_ = 1;
     int debug_ = 0;
     bool one_shell_told_ = false;  ///< the one-shell fallback of reserve_pass was reported
@@ -3277,13 +3309,16 @@ std::unique_ptr<RowJK> make_row_jk(psi::JK& jk,
                                    const SharedMatrix& Ca,
                                    int Ncore,
                                    const std::vector<int>& active_mo_indices,
-                                   const scf::FockExchangePolicy& pol) {
+                                   const scf::FockExchangePolicy& pol,
+                                   bool with_pairs,
+                                   bool release_source) {
     // The fitted tensors go through the backend's half transform, the plain one and, under
     // range-separated exchange, the right factor wK is built from beside it, so a DF backend serves
     // only when it carries what the policy asks for. Precondition: the JK object outlives the
     // returned rows.
     if (auto src = scf::half_transform_source(jk, pol.apply_wK))
-        return std::make_unique<DfRowJK>(std::move(*src), Ca, Ncore, active_mo_indices, pol);
+        return std::make_unique<DfRowJK>(std::move(*src), Ca, Ncore, active_mo_indices, pol, with_pairs,
+                                         release_source);
     return std::make_unique<GenericRowJK>(jk, Ca, Ncore, active_mo_indices, pol);
 }
 
@@ -3299,10 +3334,12 @@ AEffEngine::AEffEngine(const RotationSpace& rot,
                        const FockPatternBook& book,
                        const FockCacheMO& cache,
                        xc::MicrostateSet set,
-                       const EnvKernel* env)
+                       const EnvKernel* env,
+                       bool release_source)
     : rot_(rot), fsys_(fsys), sa_cassette_(sa_cassette), reel_(reel),
       pol_(pol), Ncore_(Ncore), active_mo_(active_mo_indices),
-      row_jk_(make_row_jk(jk, reel.Ca_fock_transform, Ncore, active_mo_indices, pol)),
+      row_jk_(make_row_jk(jk, reel.Ca_fock_transform, Ncore, active_mo_indices, pol,
+                          !book.targets.empty() || !book.fold.empty(), release_source)),
       use_x_(pol.apply_K || pol.apply_wK), xc_(xc),
       kernel_xc_(!book.rows.empty()), env_(env), set_(std::move(set)) {
     if (env_) env_window_ = env_->frame.C_scaled;
@@ -3383,17 +3420,11 @@ AEffEngine::AEffEngine(const RotationSpace& rot,
         // carries no FON kernel rows here; its FON coupling is the PolarizerFold).
         if (env_ && !env_->rows.empty()) omega_rows_[v]->add(env_->rows[fsys_.sa_deck[v]]);
         double** R = omega_rows_[v]->pointer(0);
-        auto A_at = [&](int u, int w) -> double {
+        omega_[v] = rotation_gradient(rot_, [&](int u, int w) -> double {
             if (cls_[u] == 0) return R[u][w];
             if (cls_[u] == 1) return R[Ncore_ + act_order_[u]][w];
             return 0.0;
-        };
-        omega_[v].assign(static_cast<size_t>(rot_.n()), 0.0);
-        for (int t = 0; t < rot_.n(); ++t) {
-            const auto& pq = rot_.pairs[t];
-            omega_[v][t] =
-                -2.0 * (A_at(pq.first, pq.second) - A_at(pq.second, pq.first));
-        }
+        });
     }
 }
 
@@ -3410,43 +3441,52 @@ SharedMatrix AEffEngine::sa_fold_fock(const std::vector<double>& y) const {
 }
 
 std::vector<double> AEffEngine::omega_dot(const std::vector<double>& Y) const {
-    std::vector<double> out(omega_.size(), 0.0);
-    for (size_t v = 0; v < omega_.size(); ++v) {
-        double s = 0.0;
-        for (int t = 0; t < rot_.n(); ++t) s += omega_[v][t] * Y[t];
-        out[v] = s;
-    }
+    std::vector<double> out(omega_.size());
+    for (size_t v = 0; v < omega_.size(); ++v) out[v] = C_DDOT(rot_.n(), omega_[v].data(), 1, Y.data(), 1);
     return out;
 }
 
-std::vector<double> AEffEngine::diagonal() const {
+std::vector<double> AEffEngine::signed_diagonal() const {
     // Exact diagonal of the 1e channel and of the Schur fold, per pair t = (p, q):
     //   A_1e(t)    = 2 [(G_p - G_q)_qq - (G_p - G_q)_pp]
-    //   A_schur(t) = -sum_v Omega_v[t] (H_nn^{-1} w_t)_v,   w_t[v] = Omega_v[t]
+    //   A_schur(t) = -sum_w x_w[t] Omega_w[t],   x_w = sum_v (H_nn^{-1} e_w)_v Omega_v
     // with G_u the row-class matrix of u (G_tot core, G_i active, zero virtual).
-    // The 2e (J/K, f_xc) diagonal is not included. d_t = |A_1e(t) + A_schur(t)|.
+    // The 2e (J/K, f_xc) diagonal is not included. d_t = A_1e(t) + A_schur(t).
     std::vector<double> d(static_cast<size_t>(rot_.n()));
     auto class_diag = [&](int u, int w) -> double {
         if (cls_[u] == 0) return G_tot_->pointer(0)[w][w];
         if (cls_[u] == 1) return G_act_[act_order_[u]]->pointer(0)[w][w];
         return 0.0;
     };
-    const int n_sa = static_cast<int>(omega_.size());
-    std::vector<double> w_t(static_cast<size_t>(n_sa), 0.0);
     for (int t = 0; t < rot_.n(); ++t) {
-        const int p = rot_.pairs[t].first;
-        const int q = rot_.pairs[t].second;
-        const double a_1e = 2.0 * ((class_diag(p, q) - class_diag(q, q)) -
-                                   (class_diag(p, p) - class_diag(q, p)));
-        double a_schur = 0.0;
-        if (n_sa > 0) {
-            for (int v = 0; v < n_sa; ++v) w_t[v] = omega_[v][t];
-            const std::vector<double> h_t = hnn_solve(fsys_, w_t);
-            for (int v = 0; v < n_sa; ++v) a_schur -= omega_[v][t] * h_t[v];
-        }
-        d[t] = std::abs(a_1e + a_schur);
+        const auto& [p, q] = rot_.pairs[t];
+        d[t] = 2.0 * ((class_diag(p, q) - class_diag(q, q)) - (class_diag(p, p) - class_diag(q, p)));
+    }
+    const int n_sa = static_cast<int>(omega_.size());
+    std::vector<double> x(d.size());
+    for (int w = 0; w < n_sa; ++w) {
+        std::vector<double> e_w(static_cast<size_t>(n_sa), 0.0);
+        e_w[w] = 1.0;
+        const std::vector<double> h = hnn_solve(fsys_, e_w);
+        std::fill(x.begin(), x.end(), 0.0);
+        for (int v = 0; v < n_sa; ++v) C_DAXPY(rot_.n(), h[v], omega_[v].data(), 1, x.data(), 1);
+        for (int t = 0; t < rot_.n(); ++t) d[t] -= x[t] * omega_[w][t];
     }
     return d;
+}
+
+std::vector<double> AEffEngine::diagonal() const {
+    std::vector<double> d = signed_diagonal();
+    for (double& v : d) v = std::abs(v);
+    return d;
+}
+
+std::vector<double> AEffEngine::gradient() const {
+    return rotation_gradient(rot_, [&](int u, int w) -> double {
+        if (cls_[u] == 0) return G_tot_->pointer(0)[u][w];
+        if (cls_[u] == 1) return G_act_[act_order_[u]]->pointer(0)[u][w];
+        return 0.0;
+    });
 }
 
 std::vector<std::vector<double>> AEffEngine::apply_block(
@@ -3461,12 +3501,8 @@ std::vector<std::vector<double>> AEffEngine::apply_block(
     std::vector<std::vector<double>> out(Ys.size());
     for (size_t c = 0; c < Ys.size(); ++c) {
         double** Bp = Bs[c]->pointer(0);
-        std::vector<double> AY(static_cast<size_t>(rot_.n()), 0.0);
-        // A Y = (dg/dtheta) Y, absolute = -2 x the crew-row antisym.
-        for (int t = 0; t < rot_.n(); ++t) {
-            const auto& pq = rot_.pairs[t];
-            AY[t] = -2.0 * (Bp[pq.first][pq.second] - Bp[pq.second][pq.first]);
-        }
+        // A Y = (dg/dtheta) Y
+        std::vector<double> AY = rotation_gradient(rot_, [&](int u, int w) { return Bp[u][w]; });
         // Polarizer fold: + Ueff_th^T w.
         if (fold_ && fold_->n_b > 0)
             C_DGEMV('T', fold_->n_b, rot_.n(), 1.0, const_cast<double*>(fold_->Ueff_th.data()), rot_.n(),
@@ -3643,7 +3679,7 @@ std::vector<SharedMatrix> AEffEngine::lagrangian_fock_B_block(
                     }
                     return X;
                 },
-                0, nmo, span != nullptr);
+                span != nullptr);
             ++env_calls_;
             env_densities_ += nY;
             rows_env = std::move(er.rows);
@@ -3738,6 +3774,94 @@ SharedMatrix AEffEngine::lagrangian_fock_W_delta(
     D->gemm(false, false, 1.0, Zt, B0, 0.0);
     D->gemm(false, false, -1.0, B0, Zt, 1.0);
     return D;
+}
+
+namespace {
+
+// Orbital classes by the occupations over the microstates L that a pattern of the book weights: p and q are
+// in one class when n^s_Lp = n^s_Lq for every such L and both spins s (core n = 1, virtual n = 0).
+std::vector<int> occupation_classes(const FockPatternBook& book, const studio::Cassette& sa_cassette, int nmo,
+                                    int Ncore, const std::vector<int>& active_mo_indices) {
+    const int n_active = static_cast<int>(active_mo_indices.size());
+    std::vector<std::vector<int>> occ(static_cast<size_t>(n_active));  // occ[i] = (n^a_Li, n^b_Li) over L
+    for (int L = 0; L < sa_cassette.n_total_microstates(); ++L) {
+        if (std::all_of(book.W.begin(), book.W.end(), [L](const std::vector<double>& W) { return W[L] == 0.0; }))
+            continue;
+        const auto& m = sa_cassette.microstate(L);
+        for (int i = 0; i < n_active; ++i) {
+            occ[i].push_back(m.alpha[i]);
+            occ[i].push_back(m.beta[i]);
+        }
+    }
+    std::vector<int> cls(static_cast<size_t>(nmo), 1);  // 0 core, 1 virtual, 2 + i the string of active i
+    for (int c = 0; c < Ncore; ++c) cls[c] = 0;
+    for (int i = 0; i < n_active; ++i) {
+        auto all = [&](int n) { return std::all_of(occ[i].begin(), occ[i].end(), [n](int o) { return o == n; }); };
+        const int first = static_cast<int>(std::find(occ.begin(), occ.end(), occ[i]) - occ.begin());
+        cls[active_mo_indices[i]] = all(1) ? 0 : all(0) ? 1 : 2 + first;
+    }
+    return cls;
+}
+
+}  // namespace
+
+SaJacobian::SaJacobian(const studio::Cassette& sa_cassette, const studio::Reel& reel, const SharedMatrix& H,
+                       const std::vector<double>& E_L, EnvFrame env, const scf::FockExchangePolicy& pol, int Ncore,
+                       const std::vector<int>& active_mo_indices,
+                       const std::array<double, studio::kMaxGen>& fon_floor, double fon_margin, psi::JK& jk,
+                       xc::MicrostateXC* xc)
+    : xc_(xc) {
+    const SharedMatrix& Ca = reel.Ca_fock_transform;
+    const int n_active = sa_cassette.n_active_orbitals();
+
+    studio::grad::GradDeck deck{};
+    deck.sa_vars = studio::grad::sa_fon_vars(sa_cassette);
+    if (!env.terms.empty())
+        env_ = std::make_unique<EnvKernel>(build_env_kernel(std::move(env), deck, sa_cassette, reel.fon_state));
+    fsys_ = build_fon_system(deck, sa_cassette, {}, reel.fon_state, E_L, fon_floor, fon_margin, env_.get());
+    FockPatternBook book = build_fock_patterns(fsys_, sa_cassette, {}, reel, {}, {});
+    rot_ = make_rotation_space(occupation_classes(book, sa_cassette, Ca->colspi()[0], Ncore, active_mo_indices));
+    const FockCacheMO cache = build_fock_cache_mo(reel, H, pol, Ncore);
+
+    // XC part: the AO class matrices of the SA pattern, the class rows of the Omega patterns and the f_xc memo
+    // of the SA-weighted microstates from one sweep.
+    xc::MicrostateSet set;
+    std::shared_ptr<xc::MicrostateKernelMemo> memo;
+    if (xc_) {
+        set = xc::cassette_microstate_set(sa_cassette, Ca, Ncore, n_active);
+        xc_->reserve_chi_cache(set, xc::sweep_budget().memo_doubles);
+        std::vector<xc::FockPattern> patterns(book.W.size());
+        for (size_t p = 0; p < book.W.size(); ++p) patterns[p].W = book.W[p];
+        patterns[book.sa_full].output = xc::FockPattern::Output::Ao;
+        const std::vector<double>& C_sa = book.W[book.sa_full];
+        std::vector<char> memo_key(C_sa.size(), 0);
+        for (size_t L = 0; L < C_sa.size(); ++L) memo_key[L] = C_sa[L] != 0.0;
+        const xc::SweepBudget budget = xc::sweep_budget();
+        xc::PatternResult pr = xc_->compute_patterns(set, patterns, memo_key, budget.memo_doubles, budget.key_doubles);
+        book.ao_xc = std::move(pr.ao[book.sa_full]);
+        book.rows = std::move(pr.rows);
+        memo = std::move(pr.memo);
+    }
+    engine_ = std::make_unique<AEffEngine>(rot_, fsys_, sa_cassette, reel, pol, Ncore, active_mo_indices, jk, xc_,
+                                           book, cache, std::move(set), env_.get(), /*release_source=*/false);
+    engine_->set_memo(std::move(memo));
+
+    // gt = g - Om^T H_nn^{-1} g_n.
+    gt_ = engine_->gradient();
+    Gam_ = rotation_rows(rot_, gt_, Ncore + n_active, Ca->colspi()[0]);
+    const std::vector<double> x = engine_->fon_solve(fsys_.g_n);
+    for (int v = 0; v < fsys_.n_sa(); ++v) C_DAXPY(rot_.n(), -x[v], engine_->omega_row(v).data(), 1, gt_.data(), 1);
+}
+
+SaJacobian::~SaJacobian() {
+    if (xc_) xc_->release_chi_cache();
+}
+
+std::vector<double> SaJacobian::apply(const std::vector<double>& Y) const {
+    std::vector<SharedMatrix> B;
+    std::vector<double> out = std::move(engine_->apply_block({Y}, B).front());
+    add_commutator(rot_, 0.5, rotation_rows(rot_, Y, Gam_->rowdim(), Gam_->coldim()), Gam_, out);
+    return out;
 }
 
 void AEffEngine::add_carrier_kernel_block(std::vector<XResult>& xrs,
@@ -4939,9 +5063,8 @@ std::vector<TargetSolution> solve_targets(
             with_density.push_back(t);
             Gs.push_back(std::move(G));
         }
-        const EnvRows resp = env_response(
-            frame, static_cast<int>(with_density.size()), [&](int k) { return frame.active_density(Gs[k]); }, 0,
-            nmo);
+        const EnvRows resp = env_response(frame, static_cast<int>(with_density.size()),
+                                          [&](int k) { return frame.active_density(Gs[k]); });
         for (size_t k = 0; k < with_density.size(); ++k) {
             const int t = with_density[k];
             fold_rows(xrs[t], resp.rows[k]);

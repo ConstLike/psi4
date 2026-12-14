@@ -104,13 +104,6 @@ struct ResponseColumn {
     std::vector<Carrier> carriers;
 };
 
-/// Half-open range of occupied-MO indices [lo, lo + n); n < 0 selects every index
-/// from lo through n_p - 1 ({0, -1} is the full range).
-struct OccupiedWindow {
-    int lo;
-    int n;
-};
-
 /// Per-point functional values at the base densities of distinct occupation-string pairs,
 /// width doubles per point, one block-major record per canonical key: key (occ_a, occ_b)
 /// over the n_p occupied columns with occ_a <= occ_b lexicographically. Value f of a
@@ -379,14 +372,11 @@ class MicrostateXC {
     /// with V^{c,s}_L = f_xc[rho_L] applied to the column's trial density (ResponseColumn),
     ///   rows[c][u][:]       = (Ca^T sum_L (V^{c,a}_L + V^{c,b}_L) Ca)[u][:]              u < Ncore
     ///   rows[c][Ncore+i][:] = (Ca^T sum_L (N^a_{L,i} V^{c,a}_L + N^b_{L,i} V^{c,b}_L) Ca)[Ncore+i][:]
-    /// over the occupied window [window.lo, window.lo + window.n): rows[c] is allocated
-    /// window.n x nmo, its row r the occupied MO window.lo + r, and only the CY_occ columns
-    /// of the window enter the trial densities (the caller keeps the others zero). Kernel
-    /// slices come from memo (may be null or partial); the rest are evaluated per block.
-    /// LDA/GGA/MGGA. Adds its phases to response_split().
+    /// over the occupied MOs u < n_p: rows[c] is allocated n_p x nmo. Kernel slices come from
+    /// memo (may be null or partial); the rest are evaluated per block. LDA/GGA/MGGA. Adds its
+    /// phases to response_split().
     void compute_response(const MicrostateSet& set, const std::vector<ResponseColumn>& cols,
-                          const MicrostateKernelMemo* memo, std::vector<SharedMatrix>& rows,
-                          OccupiedWindow window = {0, -1});
+                          const MicrostateKernelMemo* memo, std::vector<SharedMatrix>& rows);
 
     /// Reserves the chi cache of set's MO basis over the leading grid blocks whose slices
     /// fit budget_doubles (none when the first does not); a reserved cache of another
@@ -485,8 +475,6 @@ class MicrostateXC {
             int n_ao = -1;       ///< pattern sweep: patterns with full AO matrices (sizes the projection work)
             int n_slots = -1;    ///< response sweep: carrier slots of one microstate range
             int n_rows = -1;     ///< pattern sweep: MO rows of one row pattern (n_p); 0 when none asks for rows
-            int win_lo = -1;     ///< response sweep: first occupied MO of the window (OccupiedWindow)
-            int win_n = -1;      ///< response sweep: occupied MOs in the window
             int n_grad = -1;     ///< pattern sweep: energy_gradient patterns (sizes the gradient work)
             int natom = -1;
             int max_points = -1;
@@ -498,7 +486,7 @@ class MicrostateXC {
                        n_micro == o.n_micro && n_strings == o.n_strings && ncols == o.ncols &&
                        n_eval == o.n_eval && chunk == o.chunk && n_memo == o.n_memo &&
                        chunk_memo == o.chunk_memo && n_keys == o.n_keys && n_ao == o.n_ao && n_slots == o.n_slots &&
-                       n_rows == o.n_rows && win_lo == o.win_lo && win_n == o.win_n && n_grad == o.n_grad &&
+                       n_rows == o.n_rows && n_grad == o.n_grad &&
                        natom == o.natom && max_points == o.max_points && max_functions == o.max_functions &&
                        ansatz == o.ansatz && num_threads == o.num_threads;
             }
@@ -512,9 +500,8 @@ class MicrostateXC {
             Doubles chi4;
             std::vector<double*> chi_rows;
             /// Response sweep: lam = phi CY_occ of every column over the occupied window
-            /// (win_n columns) with its gradient, the columns side by side: ClocY
-            /// max_functions x (ncols win_n), lam4 [nb][max_points][ncols win_n] with its
-            /// row pointers.
+            /// with its gradient, the columns side by side: ClocY max_functions x (ncols n_p),
+            /// lam4 [nb][max_points][ncols n_p] with its row pointers.
             SharedMatrix ClocY;
             Doubles lam4;
             std::vector<double*> lam_rows;
@@ -524,7 +511,7 @@ class MicrostateXC {
             /// a call in one batch) and only the active rows through the point tables Q4
             /// (nb max_points) x (ncols x active rows) of the response sweep, x n_rows of
             /// one pattern in the pattern sweep; a narrow core sends every row through
-            /// Q4. wa collects the rows over the local AO index, ncols win_n (response
+            /// Q4. wa collects the rows over the local AO index, ncols n_p (response
             /// sweep) or n_rows (pattern sweep) of them. Pattern sweep: phi4 (nb
             /// max_points) x max_functions, the block's basis values stacked along the
             /// points (vmicro::stack_basis_values) for one product per row projection.

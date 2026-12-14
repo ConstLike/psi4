@@ -83,7 +83,7 @@ void permute_geminal_fons(FonStepContext& ctx, int g0, const std::vector<int>& p
 }
 
 // Relabel the orbitals of geminal g0 (any width w) by perm: new orbital k = old orbital perm[k]
-// of its span, for the Ca columns and the (n, s) of every generation's geminal on that span.
+// of its span, for the Ca columns, their source entries and the (n, s) of every generation's geminal on that span.
 // The energy is invariant.
 void relabel_geminal(FonStepContext& ctx, int g0, const std::vector<int>& perm) {
     const auto& span = ctx.sa_cassette.geminal_orbital_span(g0);
@@ -97,6 +97,9 @@ void relabel_geminal(FonStepContext& ctx, int g0, const std::vector<int>& perm) 
         for (int k = 0; k < w; ++k) tmp[k] = C[row][mo[perm[k]]];
         for (int k = 0; k < w; ++k) C[row][mo[k]] = tmp[k];
     }
+    std::vector<int> moved(w);
+    for (int k = 0; k < w; ++k) moved[k] = ctx.source[mo[perm[k]]];
+    for (int k = 0; k < w; ++k) ctx.source[mo[k]] = moved[k];
     permute_geminal_fons(ctx, g0, perm);
 }
 
@@ -253,40 +256,6 @@ bool FonStep::relax(FonStepContext& ctx) {
     return true;
 }
 
-bool FonStep::choose_root_signs(FonStepContext& ctx) {
-    const auto& cass = ctx.sa_cassette;
-    auto& reel = ctx.reel;
-
-    const auto& sa_micro = cass.microstates();
-    if (sa_micro.empty() || std::abs(reel.E_L[sa_micro.front()]) < constants::ENERGY_THRESHOLD) return false;
-
-    const bool seed = !choice_seeded_;
-    choice_seeded_ = true;
-    const int n_gen = seed ? 1 : cass.n_generations();
-    for (int sec = 0; sec < cass.n_sectors(); ++sec) {
-        const studio::FonFamilies& fam = cass.fon_families(sec);
-        for (int gen = 0; gen < n_gen; ++gen)
-            for (const std::vector<int>& cells : fam.by_family(gen, cass.geminals_active(sec, gen))) {
-                if (!any_wide(fam, gen, cells)) continue;
-
-                const std::vector<double> x0 = fon_vector(reel, cass, sec, gen, cells);
-                auto snap = std::make_shared<studio::FONSnapshot>(reel.fon_state[sec]);
-                auto obj  = build_geminal_objective(sec, gen, cells, cass, snap, reel.E_L, cfg_.lower_bound);
-                const MicroSolverConfig cfg = block_config(ctx, sec, gen, cells, seed);
-                auto starts = seed_starts(ctx, sec, gen, cells);
-
-                BlockMinimum win = seed ? minimize_block(ctx, obj, starts, cfg, true, x0, false, false)
-                                        : minimize_block(ctx, obj, {x0}, cfg, false, x0, false, false);
-                starts.insert(starts.begin(), x0);
-                if (choose_block_pattern(ctx, sec, gen, cells, seed, x0, cfg, starts, win)) {
-                    write_free_fons(reel.fon_state[sec].layers[gen], fam, gen, cells, win.fon);
-                    ctx.pattern_changed = true;
-                }
-            }
-    }
-    return true;
-}
-
 MicroSolverConfig FonStep::block_config(const FonStepContext& ctx, int sec, int gen, const std::vector<int>& cells,
                                         bool seed) const {
     MicroSolverConfig cfg = cfg_;
@@ -303,8 +272,7 @@ std::vector<std::vector<double>> FonStep::seed_starts(const FonStepContext& ctx,
     const int n_dof = n_free_fon_dofs(fam, gen, cells);
     // Starts: all-ones, the CI-derived FON (gen 0 only, when it differs), then simplex vertices.
     const std::vector<double> fon_ci =
-        gen == 0 ? fon_init_from_ci(sec, cells, cass, ctx.reel.E_L, ctx.iteration, /*narrate=*/false)
-                 : std::vector<double>{};
+        gen == 0 ? fon_init_from_ci(sec, cells, cass, ctx.reel.E_L) : std::vector<double>{};
     std::vector<std::vector<double>> starts;
     starts.push_back(std::vector<double>(n_dof, 1.0));
     if (static_cast<int>(fon_ci.size()) == n_dof) {

@@ -211,11 +211,23 @@ class OrbitalDIISEngine : public PayloadDiis<std::vector<double>> {
         return false;
     }
 
-    /// Write Ca_out = Ca_ref * exp(K_cum) using Pade-4 with scaling/squaring; Ca_out must not alias Ca_ref.
+    /// Ca_out = Ca_ref * exp(K_cum), K_cum = unpack_kappa_to_K(kappa).
+    void apply_rotation(const SharedMatrix& Ca_ref, const SharedMatrix& Ca_out,
+                        const std::vector<double>& kappa,
+                        const std::vector<int>& active_mo_indices,
+                        int Ncore, int nmo) const {
+        const RotationBlocks rs(active_mo_indices, Ncore, nmo);
+        auto K = std::make_shared<Matrix>("K_cum (orbital DIIS)", rs.first_virt, nmo);
+        unpack_kappa_to_K(kappa, K, rs);
+        rotate(Ca_ref, Ca_out, K);
+    }
+
+    /// Ca_out = Ca_ref * exp(K) using Pade-4 with scaling/squaring; Ca_out must not alias Ca_ref.
+    /// K_rows: the rows [0, first_virt) of K (first_virt x nmo).
     ///
     /// K is skew with an identically zero (virt,virt) block, K = [[A, B], [-B^T, 0]] over
     /// O = [0, first_virt) and V. Its range lies in span(e_O) + range(B), of dimension at
-    /// most r = 2*no with no = |O| = Ncore + n_act. On that invariant subspace
+    /// most r = 2*no with no = |O| = first_virt. On that invariant subspace
     ///
     ///   exp(K) = I + U (exp(T) - I) U^T,   T = U^T K U   (r x r, skew)
     ///
@@ -224,17 +236,11 @@ class OrbitalDIISEngine : public PayloadDiis<std::vector<double>> {
     /// Ca_ref exp(K) = Ca_ref + (Ca_ref U)(exp(T) - I) U^T, the nmo^3 product becomes
     /// nso*r*nmo. r = no + m never exceeds nmo; at r = nmo (Ncore = 0, 2*n_act = nmo)
     /// U is square orthogonal and the expression remains exact.
-    void apply_rotation(const SharedMatrix& Ca_ref, const SharedMatrix& Ca_out,
-                        const std::vector<double>& kappa,
-                        const std::vector<int>& active_mo_indices,
-                        int Ncore, int nmo) const {
-        const RotationBlocks rs(active_mo_indices, Ncore, nmo);
-        const int no = rs.first_virt;
-        const int nv = rs.n_virt;
-
-        auto K = std::make_shared<Matrix>("K_cum (orbital DIIS)", no, nmo);
-        unpack_kappa_to_K(kappa, K, rs);
-        double** Kp = K->pointer(0);
+    static void rotate(const SharedMatrix& Ca_ref, const SharedMatrix& Ca_out, const SharedMatrix& K_rows) {
+        const int no = K_rows->rowdim();
+        const int nmo = K_rows->coldim();
+        const int nv = nmo - no;
+        double** Kp = K_rows->pointer(0);
 
         // Qb = orthonormal basis of range(B^T), B = K[0:no, no:nmo]; Q is column-major,
         // nv x no, ld = nv, basis in the leading m columns.

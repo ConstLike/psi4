@@ -2210,8 +2210,13 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             2 - REKS_FON_MIN with a warning; negative disables. For a hole
             geminal the bounds apply to the hole occupation h = 2 - n. Default -1.0. -*/
         options.add_double("REKS_N_FON", -1.0);
-        /*- Generation-1 (m-geminal) FON lower bound; semantics as REKS_N_FON.
-            Default -1.0 (disabled). -*/
+        /*- Generation-1 (m-geminal) FON lower bound; semantics as REKS_N_FON. At the ceiling
+            2 - REKS_FON_MIN, where it pins the FONs, REKS_USE_TRAH works in the same-role frame when
+            the molecule has no core orbitals and every unit is a two-orbital electron geminal
+            (hydrogen chains): the bonding orbitals of the pairs, and the antibonding ones, diagonalize
+            the Fock matrix of the uniformly occupied active space among themselves, and the energy is
+            stationary in all other rotations. This keeps the active orbitals delocalized along the
+            chain. Default -1.0 (disabled). -*/
         options.add_double("REKS_M_FON", -1.0);
         /*- Generation-2 (u-geminal) FON lower bound; semantics as REKS_N_FON.
             Default -1.0 (disabled). -*/
@@ -2247,10 +2252,9 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
         /*- Smallest distance of a FON from its bounds: every FON is held in
             [REKS_FON_MIN, 2 - REKS_FON_MIN] (a wide geminal: each occupation >= REKS_FON_MIN, their
             sum <= 2 - REKS_FON_MIN), a generation floor (REKS_N_FON and siblings) overriding the
-            lower end in the SCF. The box is shared by the FON micro-solver (GVB-DIIS path), the
-            TRAH step, the READ FON restore, the SI FON relaxation and the at-bound classification
-            of CP-REKS. A FON pushed against a bound sits there at this distance, which counts as
-            converged. Must lie in (0, 1). Default 1.0e-8. !expert -*/
+            lower end in the SCF. The box is shared by the FON micro-solver, the READ FON restore,
+            the SI FON relaxation and the at-bound classification of CP-REKS. A FON pushed against
+            a bound sits there at this distance, which counts as converged. Must lie in (0, 1). Default 1.0e-8. !expert -*/
         options.add_double("REKS_FON_MIN", 1.0e-8);
         /*- Boundary skin of the generation-0 FON multi-start scan: a converged seed whose FONs
             come within this distance of 0 or 2 counts as boundary-trapped and loses to an
@@ -2270,13 +2274,11 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             5 = matrices over the config,
             microstate and orbital axes. Default 2. -*/
         options.add_int("REKS_REPORT_LEVEL", 2);
-        /*- Enable the TRAH solver, a trust-region Newton step on the joint active-active
-            rotation and FON space with the analytic orbital Hessian (1e + 2e + XC kernel):
-            each geminal's own rotation and occupations are minimized, the inter-pair
-            rotations are driven to their stationary point (the symmetry-adapted ensemble is
-            a saddle along them). Alone (REKS_GVB_DIIS off) it runs the whole SCF; with
-            REKS_GVB_DIIS also on (its default), TRAH is the warmup and the SCF switches to
-            GVB-DIIS once REKS_GVB_DIIS_START and the formulation's activation gate are met.
+        /*- Select the second-order orbital solver (TRAH) in place of GVB-DIIS, whatever
+            REKS_GVB_DIIS says: a trust-region Newton step over all orbital rotations with the
+            analytic orbital Hessian (1e + 2e + XC kernel + environment), the FONs relaxed at
+            every point. It converges to the stationary point next to the starting orbitals, so
+            the guess has to hold the bonding and the antibonding orbital of every pair.
             Default false. -*/
         options.add_bool("REKS_USE_TRAH", false);
         /*- Delocalization trial of the generation-0 geminals after the SCF converges: every
@@ -2298,18 +2300,9 @@ int read_options(const std::string &name, Options &options, bool suppress_printi
             user LEVEL_SHIFT when scrambling is detected. When false, the staircase is held
             fixed at the user LEVEL_SHIFT for every SCF iteration. -*/
         options.add_bool("LEVEL_SHIFT_ADAPT", true);
-        /*- SCF iteration at which GVB-DIIS starts; earlier iterations run TRAH when
-            REKS_USE_TRAH is on, otherwise the plain F_reks burn-in. Default 3. -*/
+        /*- SCF iteration at which GVB-DIIS starts; earlier iterations run the plain F_reks
+            burn-in. Default 3. -*/
         options.add_int("REKS_GVB_DIIS_START", 3);
-        /*- Threshold on ||g_orb||_F for activating GVB-DIIS after the TRAH warmup, once
-            REKS_GVB_DIIS_START is reached. Always applied with CFM; with ORBITAL only under
-            REKS_DIIS_ACTIVATION GRADIENT. Inert without REKS_USE_TRAH. Default 1e-3. !expert -*/
-        options.add_double("REKS_DIIS_CFM_ACTIVATION_GORB", 1e-3);
-        /*- When ORBITAL GVB-DIIS takes over from the TRAH warmup: ITERATION at
-            REKS_GVB_DIIS_START; GRADIENT also requires ||g_orb||_F below
-            REKS_DIIS_CFM_ACTIVATION_GORB. Inert without REKS_USE_TRAH. Default ITERATION.
-            !expert -*/
-        options.add_str("REKS_DIIS_ACTIVATION", "ITERATION", "ITERATION GRADIENT");
         /*- DIIS formulation used by REKS_GVB_DIIS: CFM extrapolates the composite multishell
             Fock matrix, ORBITAL extrapolates skew-symmetric kappa generators in the MO basis and
             bypasses Fock diagonalization. Default ORBITAL. -*/

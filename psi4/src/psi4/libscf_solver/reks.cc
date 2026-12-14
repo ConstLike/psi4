@@ -150,12 +150,10 @@ void print_orbital_list(const std::string& header,
     outfile->Printf(buf);
 }
 
-// SI-state polarizer macro-iteration: a role-block rotation with max|V - I| above kLabelRotationTol
-// relabels the SI configurations; the SCF passes after the first run at kInnerFactor x the thresholds, so
+// SI-state polarizer macro-iteration: the SCF passes after the first run at kInnerFactor x the thresholds, so
 // that their orbital error stays below the outer stop max|rho_P - D_pol| < D_CONVERGENCE; after a
-// relabelling the polarizer is chosen by density among the kLabelCandidates roots nearest in energy to the
-// last E_P.
-constexpr double kLabelRotationTol = 1.0e-10;
+// relabelling of the SI configurations the polarizer is chosen by density among the kLabelCandidates roots
+// nearest in energy to the last E_P.
 constexpr double kInnerFactor = 0.1;
 // Outer DIIS of the polarizer: rho_P depends on D_pol through the SI vector of P as well, so an
 // extrapolation far outside the stored densities (|c|^2 above kPolarizerCoeffNormMax) can change the
@@ -537,49 +535,14 @@ void rotate_column_subset(double** X, int nrow, const std::vector<int>& cols, co
     }
 }
 
-// Index sets of v linked by sorted consecutive gaps <= tol with span <= tol; size >= 2, ascending indices.
-std::vector<std::vector<int>> equal_clusters(const std::vector<double>& v, double tol) {
-    std::vector<int> order(v.size());
-    std::iota(order.begin(), order.end(), 0);
-    std::sort(order.begin(), order.end(), [&](int a, int b) { return v[a] < v[b]; });
-    std::vector<std::vector<int>> out;
-    size_t i = 0;
-    while (i < order.size()) {
-        size_t j = i + 1;
-        while (j < order.size() && v[order[j]] - v[order[j - 1]] <= tol) ++j;
-        if (j - i >= 2 && v[order[j - 1]] - v[order[i]] <= tol) {
-            std::vector<int> c(order.begin() + i, order.begin() + j);
-            std::sort(c.begin(), c.end());
-            out.push_back(std::move(c));
-        }
-        i = j;
-    }
-    return out;
-}
-
-// Bv[:, J] <- Bv[:, J] Q, Q = VT^T U^T from W = Bv[R, J] = U S VT, so that Bv[R, J] Q = U S U^T;
-// R = the k rows of largest norm over the columns J; skipped when sigma_min(W)^2 < 1/2.
-void align_eigenspace(double** Bvp, int m, const std::vector<int>& J) {
-    const int k = static_cast<int>(J.size());
-    std::vector<double> norm(m, 0.0);
-    for (int i = 0; i < m; ++i)
-        for (int c : J) norm[i] += Bvp[i][c] * Bvp[i][c];
-    std::vector<int> R(m);
-    std::iota(R.begin(), R.end(), 0);
-    std::partial_sort(R.begin(), R.begin() + k, R.end(), [&](int a, int b) { return norm[a] > norm[b]; });
-    R.resize(k);
-    std::sort(R.begin(), R.end());
-    auto W = std::make_shared<Matrix>("eigenspace overlap", k, k);
-    double** Wp = W->pointer(0);
-    for (int a = 0; a < k; ++a)
-        for (int b = 0; b < k; ++b) Wp[a][b] = Bvp[R[a]][J[b]];
-    auto [U, S, VT] = W->svd_temps();
-    W->svd(U, S, VT);
-    const double s_min = S->get(k - 1);
-    if (s_min * s_min < 0.5) return;
-    auto Q = std::make_shared<Matrix>("eigenspace polar", k, k);
-    Q->gemm(true, true, 1.0, VT, U, 0.0);
-    rotate_column_subset(Bvp, m, J, Q->pointer(0)[0]);
+// eps_i = (U^T F U)_ii, F n x n and U n x m, from Y = F U and one column dot per i.
+void rotated_diagonal(const SharedMatrix& F, const SharedMatrix& U, Vector& eps) {
+    const int n = F->rowdim();
+    const int m = U->coldim();
+    double** Up = U->pointer(0);
+    std::vector<double> Y(static_cast<size_t>(n) * m);
+    C_DGEMM('N', 'N', n, m, n, 1.0, F->pointer(0)[0], n, Up[0], m, 0.0, Y.data(), m);
+    for (int i = 0; i < m; ++i) eps.set(0, i, C_DDOT(n, &Up[0][i], m, Y.data() + i, m));
 }
 
 }  // anonymous namespace
@@ -1005,6 +968,14 @@ void REKS::finalize() {
                         pr_min, static_cast<int>(active_mo_indices_.size()));
 
     if (gvb_ && reports(4)) report_convergence_quality();
+    if (trah_) {
+        set_scalar_variable("REKS TRAH POINTS", static_cast<double>(trah_->n_points()));
+        set_scalar_variable("REKS TRAH REJECTED POINTS", static_cast<double>(trah_->n_rejected()));
+        set_scalar_variable("REKS TRAH PRODUCTS", static_cast<double>(trah_->n_products()));
+        if (reports(2))
+            outfile->Printf("\n  TRAH: %d points evaluated, %d of them rejected, %d products of the orbital Hessian.\n",
+                            trah_->n_points(), trah_->n_rejected(), trah_->n_products());
+    }
 
     // Lagrangian of pair (from, to): lambda = sum_L C_L sum_s n^s_L[from] F^s_L[from, to]
     // = F_gen[a_from, a_to] at the state of record.
@@ -1365,9 +1336,8 @@ void REKS::finalize() {
     K_.reset();
     wK_.reset();
     if (gvb_) gvb_->release();
-    stage_Ca_.reset();
-    stage_eps_.reset();
-    stage_fons_.clear();
+    trah_.reset();
+    stage_.clear();
     staged_ = false;
 
     // CP-REKS response carries no derivative integrals, so it runs here in the
@@ -1411,7 +1381,6 @@ void REKS::finalize() {
     reks::studio::release_workspace(reel_);
     active_eri_pool_ = reks::ActiveEriTiles();
     C_occ_cache_.reset();
-    F_gen_.reset();
     F_gen_workspace_.reset();
     // If the SI gradient sweep follows, ms_xc_ only drops its sweep scratch: the
     // grid, point workers and f_xc memo stay for the gradient's own XC sweep and
@@ -1567,60 +1536,11 @@ void REKS::build_F_acc_MO() {
     timer_off("REKS: build_F_acc_MO");
 }
 
-double REKS::compute_full_gradient_norm(SharedMatrix F_gen, const std::vector<char>& frozen,
-                                        reks::GradientBlocks* blocks) const {
-    return reks::orbital_gradient_norm(F_gen->pointer(0), active_mo_indices_, Ncore_, nmopi_[0],
-                                       frozen, blocks);
+double REKS::compute_full_gradient_norm(SharedMatrix F_gen) const {
+    return reks::orbital_gradient_norm(F_gen->pointer(0), active_mo_indices_, Ncore_, nmopi_[0], nullptr);
 }
 
-std::vector<int> REKS::active_role_keys(std::vector<int>* unit) const {
-    const int n_act = static_cast<int>(active_mo_indices_.size());
-    std::vector<int> key(n_act, -1);
-    if (unit) unit->assign(n_act, -1);
-    const auto& gems = sa_cassette_.scf_pairs();
-    const auto& layer = sa_fons().layers[0];
-    // key = (w * kPatternStride + pattern) * kRankStride + rank; pattern < 2^(kMaxGemOrb - 1).
-    constexpr int kRankStride = 64;
-    constexpr int kPatternStride = 1 << (reks::studio::kMaxGemOrb - 1);
-    for (int u = 0; u < static_cast<int>(gems.size()); ++u) {
-        const auto span = sa_cassette_.geminal_orbital_span(gems[u]);
-        const int w = static_cast<int>(span.size());
-        const auto& n = layer[gems[u]].n;
-        const auto& s = layer[gems[u]].s;
-        // rank[i] = number of orbitals of the geminal with a larger occupation (ties: lower i).
-        std::vector<int> rank(w, 0), by_rank(w);
-        for (int i = 0; i < w; ++i) {
-            for (int j = 0; j < w; ++j)
-                if (n[j] > n[i] || (n[j] == n[i] && j < i)) ++rank[i];
-            by_rank[rank[i]] = i;
-        }
-        // Canonical pattern id: the signs in rank order times the sign of the rank-0 slot, bit r - 1
-        // set for a - at rank r >= 1.
-        int pattern = 0;
-        for (int r = 1; r < w; ++r)
-            if (s[by_rank[r]] * s[by_rank[0]] < 0.0) pattern |= 1 << (r - 1);
-        for (int i = 0; i < w; ++i) {
-            key[span[i]] = (w * kPatternStride + pattern) * kRankStride + rank[i];
-            if (unit) (*unit)[span[i]] = u;
-        }
-    }
-    return key;
-}
-
-std::vector<char> REKS::same_role_aa_frozen() const {
-    const int n_act = static_cast<int>(active_mo_indices_.size());
-    std::vector<char> frozen(static_cast<size_t>(n_act) * (n_act - 1) / 2, 0);
-    if (frozen.empty() || sa_cassette_.scf_pairs().size() < 2) return frozen;
-    std::vector<int> unit;
-    const auto key = active_role_keys(&unit);
-    int r = 0;
-    for (int i = 0; i < n_act; ++i)
-        for (int j = i + 1; j < n_act; ++j, ++r)
-            if (key[i] >= 0 && key[i] == key[j] && unit[i] != unit[j]) frozen[r] = 1;
-    return frozen;
-}
-
-SharedMatrix REKS::build_active_fock(const std::vector<double>& occ) const {
+SharedMatrix REKS::build_active_fock(const std::vector<double>& occ, const SharedMatrix& H) const {
     const int n_act = static_cast<int>(active_mo_indices_.size());
     if (n_act == 0 || static_cast<int>(reel_.J_act.size()) != n_act) return nullptr;
 
@@ -1630,116 +1550,135 @@ SharedMatrix REKS::build_active_fock(const std::vector<double>& occ) const {
     const auto pol = reks::scf::fock_exchange_policy(reel_, *functional_, *jk_);
 
     auto F = std::make_shared<Matrix>("F active AO", nsopi_, nsopi_);
-    F->copy(h_eff());
+    F->copy(H);
     reks::scf::add_coulomb_pattern(F, reel_, Ncore_, n_act, 2.0, occ.data());
     reks::scf::add_exchange_pattern(F, reel_, Ncore_, n_act, pol, 1.0, w_a.data());
     return F;
 }
 
-SharedMatrix REKS::same_role_canonicalizer(std::vector<double>* eigs, double* offdiag_norm) const {
-    if (eigs) eigs->clear();
-    if (offdiag_norm) *offdiag_norm = 0.0;
-    const int n_act = static_cast<int>(active_mo_indices_.size());
-    if (n_act < 2 || sa_cassette_.scf_pairs().size() < 2) return nullptr;
-    // Uniform active occupation q = N_act / n_act.
-    const double q = static_cast<double>(nelectron_ - 2 * Ncore_) / static_cast<double>(n_act);
-    auto F_avg = build_active_fock(std::vector<double>(n_act, q));
-    if (!F_avg) return nullptr;
-
-    // Role blocks: slots sharing a role key, ascending slot order, in ascending key order.
-    const auto key = active_role_keys();
-    std::map<int, std::vector<int>> block;
-    for (int k = 0; k < n_act; ++k)
-        if (key[k] >= 0) block[key[k]].push_back(k);
-
-    // F_act = C_act^T F_avg C_act.
-    const auto C_act = reks::pop::column_block(*Ca_, Ncore_, n_act);
-    auto F_act = linalg::triplet(C_act, F_avg, C_act, true, false, false);
-    double** Fap = F_act->pointer(0);
-
-    auto V = std::make_shared<Matrix>("role canonicalizer", n_act, n_act);
-    V->identity();
-    double** Vp = V->pointer(0);
-    double offdiag_sq = 0.0;
-    for (const auto& [k, sl] : block) {
-        const int m = static_cast<int>(sl.size());
-        if (m < 2) continue;
-        auto B = std::make_shared<Matrix>("F_avg role block", m, m);
-        double** Bp = B->pointer(0);
-        for (int i = 0; i < m; ++i)
-            for (int j = 0; j < m; ++j) {
-                Bp[i][j] = 0.5 * (Fap[sl[i]][sl[j]] + Fap[sl[j]][sl[i]]);
-                if (offdiag_norm && i != j) offdiag_sq += Bp[i][j] * Bp[i][j];
-            }
-        auto Bv = std::make_shared<Matrix>("role evecs", m, m);
-        auto Be = std::make_shared<Vector>("role evals", m);
-        B->diagonalize(Bv, Be, ascending);
-        double** Bvp = Bv->pointer(0);
-        // Degenerate eigenspace: basis of maximal overlap with the current orbitals carrying it.
-        {
-            std::vector<double> ev(m);
-            for (int c = 0; c < m; ++c) ev[c] = Be->get(c);
-            for (const auto& J : equal_clusters(ev, kDegenerateTol)) align_eigenspace(Bvp, m, J);
-        }
-        // Eigenvector c goes to slot best[c], best = argmax_P sum_c Bv[P(c)][c]^2.
-        std::vector<int> perm(m), best(m);
-        std::iota(perm.begin(), perm.end(), 0);
-        double best_overlap = -1.0;
-        do {
-            double s = 0.0;
-            for (int c = 0; c < m; ++c) s += Bvp[perm[c]][c] * Bvp[perm[c]][c];
-            if (s > best_overlap) {
-                best_overlap = s;
-                best = perm;
-            }
-        } while (std::next_permutation(perm.begin(), perm.end()));
-        for (int c = 0; c < m; ++c) {
-            const double sign = Bvp[best[c]][c] < 0.0 ? -1.0 : 1.0;
-            for (int i = 0; i < m; ++i) Vp[sl[i]][sl[best[c]]] = sign * Bvp[i][c];
-        }
-        if (eigs)
-            for (int c = 0; c < m; ++c) eigs->push_back(Be->get(c));
-    }
-    if (offdiag_norm) *offdiag_norm = std::sqrt(offdiag_sq);
-    return V;
+std::vector<std::pair<int, int>> REKS::same_role_pairs() const {
+    const std::vector<int>& gems = sa_cassette_.scf_pairs();
+    if (orbital_solver_ != OrbitalSolver::Trah || Ncore_ > 0 || reks_fon_lower_[1] < 2.0 - fon_bound_margin_ ||
+        2 * gems.size() != active_mo_indices_.size() || !std::all_of(gems.begin(), gems.end(), [&](int g) {
+            return sa_cassette_.geminal_width(g) == 2 && !sa_cassette_.is_hole(g);
+        }))
+        return {};
+    std::vector<std::pair<int, int>> pairs;
+    for (int role = 0; role < 2; ++role)
+        for (size_t u = 0; u < gems.size(); ++u)
+            for (size_t v = u + 1; v < gems.size(); ++v)
+                pairs.push_back(std::minmax({active_mo_indices_[sa_cassette_.geminal_orbital(gems[u], role)],
+                                             active_mo_indices_[sa_cassette_.geminal_orbital(gems[v], role)]}));
+    return pairs;
 }
 
-void REKS::canonicalize_same_role_frame() {
-    const bool trace = reports(4);
-    std::vector<double> eig_report;
-    double offdiag = 0.0;
-    auto V = same_role_canonicalizer(trace ? &eig_report : nullptr, trace ? &offdiag : nullptr);
-    if (!V) return;
-
-    const int n_act = static_cast<int>(active_mo_indices_.size());
+void REKS::turn_same_role_frame() {
+    const int na = static_cast<int>(active_mo_indices_.size());
     const int nso = Ca_->rowspi()[0];
     const int nmo = Ca_->colspi()[0];
-    double** Vp = V->pointer(0);
+    const double tol = trah_->tolerance(nmo);
+    const double q = static_cast<double>(nelectron_) / na;
+    const SharedMatrix F_avg = build_active_fock(std::vector<double>(na, q), H_);
+    SharedMatrix C_act = reks::pop::column_block(*Ca_, 0, na);
+    const SharedMatrix F_act = linalg::triplet(C_act, F_avg, C_act, true, false, false);
 
-    double dev_max = 0.0;
-    for (int i = 0; i < n_act; ++i)
-        for (int j = 0; j < n_act; ++j)
-            dev_max = std::max(dev_max, std::abs(Vp[i][j] - (i == j ? 1.0 : 0.0)));
-    // A rotation inside a role block redefines the SI configurations on those orbitals.
-    if (dev_max > kLabelRotationTol) env_loop_.labels_changed = true;
+    // Role by role B = F_act over its slots = U diag(e) U^T. Sets of eigenvalues with gaps <= tol, the best
+    // localized first, take the free slots R of largest weight: V[:, R] = U_set Q, Q the polar factor that makes
+    // U_set[R] Q symmetric and positive, for a single eigenvector its sign.
+    auto V = std::make_shared<Matrix>("same-role turn", na, na);
+    std::vector<int> set_of(na);  // number of the set in a slot
+    int n_sets = 0;
+    for (int role = 0; role < 2; ++role) {
+        std::vector<int> slots;
+        for (int g : sa_cassette_.scf_pairs()) slots.push_back(sa_cassette_.geminal_orbital(g, role));
+        const int m = static_cast<int>(slots.size());
+        std::vector<double> B(static_cast<size_t>(m) * m), e, U;
+        for (int i = 0; i < m; ++i)
+            for (int j = 0; j < m; ++j)
+                B[i * m + j] = 0.5 * (F_act->get(slots[i], slots[j]) + F_act->get(slots[j], slots[i]));
+        reks::lapack_diagonalize(B.data(), m, e, U);
 
-    reks::rotate_active_columns(*Ca_, Ncore_, n_act, *V, reel_.trah_Ca_act_rot);
+        struct EigenSet {
+            int first, size;
+            std::vector<double> weight;  // sum_c U_ic^2 over the set
+            double largest;              // sum of the `size` largest weights
+        };
+        std::vector<EigenSet> sets;
+        for (int c = 0; c < m; ++c) {
+            if (c == 0 || e[c] - e[c - 1] > tol) sets.push_back({c, 0, std::vector<double>(m, 0.0), 0.0});
+            ++sets.back().size;
+            for (int i = 0; i < m; ++i) sets.back().weight[i] += U[i * m + c] * U[i * m + c];
+        }
+        for (EigenSet& s : sets) {
+            std::vector<double> sorted = s.weight;
+            std::sort(sorted.begin(), sorted.end(), std::greater<double>());
+            s.largest = std::accumulate(sorted.begin(), sorted.begin() + s.size, 0.0);
+        }
+        std::stable_sort(sets.begin(), sets.end(),
+                         [](const EigenSet& a, const EigenSet& b) { return a.largest > b.largest; });
 
-    // T = Fa C_act; eps_a = c_a^T T_a.
-    double** Cp = Ca_->pointer(0);
-    double* eps_a = epsilon_a_->pointer(0);
-    std::vector<double> T(static_cast<size_t>(nso) * n_act);
-    C_DGEMM('N', 'N', nso, n_act, nso, 1.0, Fa_->pointer(0)[0], nso, &Cp[0][Ncore_], nmo, 0.0,
-            T.data(), n_act);
-    for (int k = 0; k < n_act; ++k)
-        eps_a[Ncore_ + k] = C_DDOT(nso, &Cp[0][Ncore_ + k], nmo, T.data() + k, n_act);
+        std::vector<int> open(m);
+        std::iota(open.begin(), open.end(), 0);
+        for (const EigenSet& s : sets) {
+            std::stable_sort(open.begin(), open.end(), [&](int a, int b) { return s.weight[a] > s.weight[b]; });
+            std::vector<int> R(open.begin(), open.begin() + s.size);
+            open.erase(open.begin(), open.begin() + s.size);
+            std::sort(R.begin(), R.end());
+            auto W = std::make_shared<Matrix>("set in its slots", s.size, s.size);
+            for (int i = 0; i < s.size; ++i)
+                for (int c = 0; c < s.size; ++c) W->set(i, c, U[R[i] * m + s.first + c]);
+            auto [X, S, Yt] = W->svd_temps();
+            W->svd(X, S, Yt);
+            const SharedMatrix Q = linalg::doublet(Yt, X, true, true);
+            for (int c = 0; c < s.size; ++c) {
+                set_of[slots[R[c]]] = n_sets;
+                for (int i = 0; i < m; ++i)
+                    V->set(slots[i], slots[R[c]], C_DDOT(s.size, &U[i * m + s.first], 1, &Q->pointer(0)[0][c], s.size));
+            }
+            ++n_sets;
+        }
+    }
+
+    double turn = 0.0;
+    for (int i = 0; i < na; ++i)
+        for (int j = 0; j < na; ++j) turn = std::max(turn, std::abs(V->get(i, j) - (i == j ? 1.0 : 0.0)));
+    point_turned_ = point_turned_ || turn > tol;
+
+    // C <- C V, eps = diag(C^T F_reks C) with the Fock matrix of the step, J and K of the new orbitals.
+    C_DGEMM('N', 'N', nso, na, na, 1.0, C_act->pointer(0)[0], na, V->pointer(0)[0], na, 0.0, Ca_->pointer(0)[0], nmo);
+    rotated_diagonal(trah_->F_reks() ? trah_->F_reks() : Fa_, Ca_, *epsilon_a_);
     epsilon_b_->copy(*epsilon_a_);
+    reks::scf::turn_jk_cache(reel_, frame_.pairs, *V);
 
-    if (trace) {
-        outfile->Printf("  [CANON] iter=%d F_avg role offdiag=%.3e max|V-I|=%.3e eps_avg=",
-                        iteration_, offdiag, dev_max);
-        for (double e : eig_report) outfile->Printf(" %+.6f", e);
-        outfile->Printf("\n");
+    // Along C exp(K), with F = C^T F_avg C and R = q (2 J - X)[(c_i c_j^T + c_j c_i^T) / 2]:
+    //   dPhi_ij = sum_p (F_ip K_pj + F_jp K_pi) + sum_(v virtual, a active) (C^T R C)_va K_va,
+    //   dPhi_ij / dK_ij = F_ii - F_jj,   Z_pq = -(dPhi_ij / dK_pq) / (F_ii - F_jj),
+    // zero for a pair inside a set.
+    C_act = reks::pop::column_block(*Ca_, 0, na);
+    const SharedMatrix F = linalg::triplet(C_act, F_avg, Ca_, true, false, false);
+    double** Fp = F->pointer(0);
+    const auto pol = reks::scf::fock_exchange_policy(reel_, *functional_, *jk_);
+    frame_.Z.resize(frame_.pairs.size());
+    for (size_t r = 0; r < frame_.pairs.size(); ++r) {
+        const auto& [i, j] = frame_.pairs[r];
+        frame_.Z[r] = std::make_shared<Matrix>("same-role response", na, nmo);
+        if (set_of[i] == set_of[j]) continue;
+        auto R = reel_.J_pair[r]->clone();
+        R->scale(2.0 * q);
+        if (pol.apply_K) R->axpy(-q * pol.k_scale, reel_.K_pair[r]);
+        if (pol.apply_wK) R->axpy(-q * pol.wk_scale, reel_.wK_pair[r]);
+        const SharedMatrix R_act = linalg::triplet(C_act, R, Ca_, true, false, false);
+        // G_pq: coefficient of K_pq for one order of the pair; K_qp = -K_pq.
+        auto G = [&](int p, int s) {
+            double g = 0.0;
+            if (s == j) g += Fp[i][p];
+            if (s == i) g += Fp[j][p];
+            if (p >= na && s < na) g += R_act->get(s, p);
+            return g;
+        };
+        const double gap = Fp[i][i] - Fp[j][j];
+        for (int p = 0; p < na; ++p)
+            for (int s = p + 1; s < nmo; ++s) frame_.Z[r]->set(p, s, (G(s, p) - G(p, s)) / gap);
     }
 }
 
@@ -1771,7 +1710,7 @@ void REKS::align_degenerate_partners() {
     std::vector<double> occ(n_act, 0.0);
     for (int k = 0; k < n_act; ++k)
         if (active_mo_indices_[k] < nocc) occ[k] = 2.0;
-    auto F_g = build_active_fock(occ);
+    auto F_g = build_active_fock(occ, h_eff());
     if (!F_g) return;
     double** Cp = Ca_->pointer(0);
     if (functional_->needs_xc() && rv_potential_) {
@@ -2147,7 +2086,7 @@ bool REKS::si_velocity_moment(int K, int I, int J, std::array<double, 3>& p) con
 }
 
 // One-shot setup: reads REKS options, builds the (N,M) catalog/cassette pool and
-// run-sector partition, allocates REKS matrices, and configures the FON/DIIS/TRAH solvers.
+// run-sector partition, allocates REKS matrices, and configures the orbital and FON solvers.
 void REKS::reks_common_init() {
     reks::mark_process_base();
     catalog_io_init_ = reks::studio::catalog_io_totals();
@@ -2350,25 +2289,19 @@ void REKS::reks_common_init() {
             "; it must be positive (residual norm in Eh, default 1e-12).", false);
     }
 
-    use_trah_ = options_.get_bool("REKS_USE_TRAH");
-    use_gvb_diis_ = options_.get_bool("REKS_GVB_DIIS");
-
-    // Plain solver: no accelerator, plain F_reks diag + FON Newton.
-    use_plain_ = !use_trah_ && !use_gvb_diis_;
-    if (use_plain_ && reports(2)) {
-        outfile->Printf("  REKS: plain solver (no GVB-DIIS/TRAH).\n");
-    }
-    if (use_gvb_diis_) {
-        if (use_trah_) {
-            if (reports(4))
-                outfile->Printf("  GVB-DIIS hybrid: TRAH warmup, switching to GVB-DIIS at iteration %d.\n",
-                                options_.get_int("REKS_GVB_DIIS_START"));
-        } else {
-            if (reports(4))
-                outfile->Printf("  GVB-DIIS: pure mode (no TRAH warmup).\n");
-        }
+    if (options_.get_bool("REKS_GVB_DIIS")) {
         if (options_.get_int("REKS_GVB_GATE_STREAK") < 1)
             reks::report::input_error("REKS_GVB_GATE_STREAK must be >= 1.", false);
+        if (options_.get_int("DIIS_MAX_VECS") < 1)
+            reks::report::input_error("DIIS_MAX_VECS must be >= 1 for the REKS GVB-DIIS solver, got " +
+                                          std::to_string(options_.get_int("DIIS_MAX_VECS")) + ".",
+                                      false);
+    }
+    orbital_solver_ = options_.get_bool("REKS_USE_TRAH")   ? OrbitalSolver::Trah
+                      : options_.get_bool("REKS_GVB_DIIS") ? OrbitalSolver::GvbDiis
+                                                           : OrbitalSolver::Plain;
+    if (orbital_solver_ == OrbitalSolver::Plain && reports(2)) {
+        outfile->Printf("  REKS: plain solver (no GVB-DIIS/TRAH).\n");
     }
     build_orbital_solvers();
 
@@ -2422,8 +2355,9 @@ void REKS::reks_common_init() {
             sector_families[s], catalog_.geminal_templates(), catalog_.sector_entry(run_to_blob_[s]).n_generations);
     }
     sa_cassette_.install_fon_families(std::move(sector_families));
+    frame_.pairs = same_role_pairs();
 
-    fon_blocks_ = reks::fon_blocks_of(sa_cassette_, 0);
+    fon_blocks_ = reks::fon_blocks_of(sa_cassette_);
 
     // Per-config geminal weight dependencies (ConfigDep) and the unioned active
     // geminal set per FON generation.
@@ -2519,13 +2453,17 @@ void REKS::reks_common_init() {
     {
         // Orbital and FON solvers, XC evaluation: the lines that say how E[SA-REKS] is made.
         std::string orbital;
-        if (use_plain_)
-            orbital = "plain F_reks diagonalization";
-        else if (use_gvb_diis_) {
-            orbital = std::string(use_trah_ ? "TRAH warmup + " : "") + "GVB-DIIS (" +
-                      (gvb_->orbital_formulation() ? "ORBITAL" : "CFM") + ")";
-        } else {
-            orbital = "TRAH (orbitals and FON jointly)";
+        switch (orbital_solver_) {
+            case OrbitalSolver::Plain:
+                orbital = "plain F_reks diagonalization";
+                break;
+            case OrbitalSolver::GvbDiis:
+                orbital = std::string("GVB-DIIS (") + (gvb_->orbital_formulation() ? "ORBITAL" : "CFM") + ")";
+                break;
+            case OrbitalSolver::Trah:
+                orbital = frame_.pairs.empty() ? "TRAH (second order, FONs relaxed)"
+                                               : "TRAH (second order, FONs relaxed, same-role frame)";
+                break;
         }
         const double shift = options_.get_double("LEVEL_SHIFT");
         if (shift > 0.0) {
@@ -2536,8 +2474,7 @@ void REKS::reks_common_init() {
                                             : "");
             orbital += s;
         }
-        std::string fon = (use_trah_ && !use_gvb_diis_) ? "joint with the orbitals (TRAH)"
-                                                        : "projected Newton";
+        std::string fon = "projected Newton";
         reks::report::append_printf(fon, ", interpolation delta %.2f", fon_interp_delta_);
         std::vector<std::pair<std::string, std::string>> solver = {{"Orbital solver", orbital},
                                                                    {"FON solver", fon}};
@@ -2669,6 +2606,51 @@ void REKS::build_environment(const SharedMatrix& D) {
     timer_off("REKS: environment");
 }
 
+// With dV = V[D_new] - V[D_old] and d_iq = (C^T dV C)_iq over the active rows:
+//   F^s_L[i, q] += d_iq,   tr(D^s_L F^s_L) += tr(D_core dV) + sum_i n^s_Li d_ii   (both spins),
+//   tr(D_p H) += tr(D_core dV) + sum_(i in p) d_ii   of every occupation pattern p.
+void REKS::shift_environment() {
+    const SharedMatrix& C = reel_.Ca_fock_transform;
+    const int nso = C->rowspi()[0];
+    const int nmo = C->colspi()[0];
+    const int na = static_cast<int>(active_mo_indices_.size());
+
+    auto dV = H_env_->clone();
+    dV->scale(-1.0);
+    build_environment(sa_density(C));
+    dV->add(H_env_);
+
+    const double core = reel_.D_core->vector_dot(dV);
+    auto C_act = reks::pop::column_block(*C, Ncore_, na);
+    auto d = linalg::triplet(C_act, dV, C, true, false, false);
+    double** dp = d->pointer(0);
+    reel_.base_density_e1[0] += core;
+    for (int p : call_sheet_.sa_referenced_bitmask) {
+        if (p == 0) continue;
+        reel_.base_density_e1[p] += core;
+        for (int i = 0; i < na; ++i)
+            if (p & (1 << i)) reel_.base_density_e1[p] += dp[i][Ncore_ + i];
+    }
+    for (int L : sa_cassette_.microstates()) {
+        const auto& m = sa_cassette_.microstate(L);
+        reel_.E_Fa_L[L] += core;
+        reel_.E_Fb_L[L] += core;
+        double* block = reel_.fock_act.data() + static_cast<size_t>(reel_.fock_act_row[L]) * 2 * na * na;
+        for (int i = 0; i < na; ++i) {
+            const double d_ii = dp[i][Ncore_ + i];
+            reel_.E_Fa_L[L] += m.alpha[i] * d_ii;
+            reel_.E_Fb_L[L] += m.beta[i] * d_ii;
+            reel_.F_MO_diag_a_L[L][Ncore_ + i] += d_ii;
+            reel_.F_MO_diag_b_L[L][Ncore_ + i] += d_ii;
+        }
+        C_DAXPY(static_cast<size_t>(na) * nmo, 1.0, dp[0], 1, reel_.F_MO_arows_a_L[L]->pointer(0)[0], 1);
+        C_DAXPY(static_cast<size_t>(na) * nmo, 1.0, dp[0], 1, reel_.F_MO_arows_b_L[L]->pointer(0)[0], 1);
+        for (int s = 0; s < 2; ++s)
+            for (int i = 0; i < na; ++i) C_DAXPY(na, 1.0, dp[i] + Ncore_, 1, block + (s * na + i) * na, 1);
+    }
+    compute_sa_energies();
+}
+
 double REKS::microstate_energy_constant() { return nuclearrep_ + dispersion_energy() + E_env_const_; }
 
 void REKS::build_base_densities() {
@@ -2781,17 +2763,17 @@ void REKS::compute_weighting_factors() {
     timer_off("REKS: compute_weighting_factors");
 }
 
+void REKS::build_sa_jk() {
+    ScopedStage _ss_jk(reports(4) ? &scf_iter_times_ : nullptr, "jk_compute_sa");
+    reks::scf::build_jk_cache(
+        sa_cassette_, reel_, Ncore_, active_mo_indices_, Ca_, C_occ_cache_,
+        *jk_, *functional_, J_, K_, wK_, G_, want_curvature_diagonals(), frame_.pairs);
+}
+
 void REKS::build_sa_focks() {
     timer_on("REKS: build_sa_focks");
     ScopedStage _ss(reports(4) ? &scf_iter_times_ : nullptr,
                     "build_sa_focks");
-
-    {
-        ScopedStage _ss_jk(reports(4) ? &scf_iter_times_ : nullptr, "jk_compute_sa");
-        reks::scf::build_jk_cache(
-            sa_cassette_, reel_, Ncore_, active_mo_indices_, Ca_, C_occ_cache_,
-            *jk_, *functional_, J_, K_, wK_, G_, want_curvature_diagonals());
-    }
 
     // Closed-shell RV grid sweep: needed for the pure-GGA virt-virt XC block
     // only (folds Va_ into G_, x_alpha < 0.01); a hybrid skips the sweep.
@@ -3009,8 +2991,7 @@ reks::EnvFrame REKS::environment_frame() const {
 
     // Window [core | active] = the leading n_p columns of C; SA trial window D_SA = sum_u f_u c_u c_u^T.
     frame.C_occ = reks::pop::column_block(*frame.C, 0, n_p);
-    frame.f_occ = window_occupations(2.0);
-    frame.C_scaled = reks::scf::scaled_window(frame.C, frame.f_occ);
+    frame.C_scaled = reks::scf::scaled_window(frame.C, window_occupations(2.0));
     if (env_state_mode()) {
         frame.pol = env_state_density_;
         return frame;
@@ -3018,11 +2999,18 @@ reks::EnvFrame REKS::environment_frame() const {
     // SA polarizer: D_SA, G = diag(f_i).
     frame.pol.D = std::make_shared<Matrix>("SA density", frame.C->rowspi()[0], frame.C->rowspi()[0]);
     reks::scf::window_density(frame.C_scaled, frame.C, frame.pol.D);
-    const int na = frame.n_active;
-    frame.pol.G.assign(static_cast<size_t>(na) * na, 0.0);
-    for (int i = 0; i < na; ++i) frame.pol.G[static_cast<size_t>(i) * na + i] = frame.f_occ[frame.Ncore + i];
+    frame.pol.G = sa_polarizer_block();
     frame.pol.diagonal = true;
     return frame;
+}
+
+std::unique_ptr<reks::cpreks::SaJacobian> REKS::sa_jacobian() const {
+    reks::EnvFrame frame;
+    if (!environment_.empty() && !env_state_mode()) frame = environment_frame();
+    return std::make_unique<reks::cpreks::SaJacobian>(
+        sa_cassette_, reel_, h_eff(), reel_.E_L, std::move(frame),
+        reks::scf::fock_exchange_policy(reel_, *functional_, *jk_), Ncore_, active_mo_indices_, reks_fon_lower_,
+        fon_bound_margin_, *jk_, functional_->needs_xc() ? ms_xc_.get() : nullptr);
 }
 
 std::tuple<SharedMatrix, SharedMatrix, SharedMatrix> REKS::polarizer_walk_density(int cassette, int root) const {
@@ -4105,10 +4093,6 @@ reks::SIResult REKS::diagonalize_si_cassette(size_t k, reks::SIHamiltonian H, re
                                  solver);
 }
 
-double REKS::inner_e_convergence() const {
-    return env_state_mode() && env_loop_.steps > 0 ? env_loop_.e_conv : options_.get_double("E_CONVERGENCE");
-}
-
 double REKS::env_state_catalog_id() const {
     const std::string stem =
         reks::studio::catalog_stem(catalog_.n_electrons(), catalog_.n_active_orbitals(), reks_units_);
@@ -4285,10 +4269,10 @@ std::tuple<bool, double, double> REKS::env_state_step(bool inner_converged) {
                                                 fon_bound_margin_);
     reel_.fon_state[s].layers = env_loop_.relax.layers;
     // The relaxed SI-only geminals survive the swap of the staged FONs at the head of the next pass.
-    if (staged_ && s < static_cast<int>(stage_fons_.size()))
+    if (staged_ && s < static_cast<int>(stage_.fons.size()))
         for (int gen = 0; gen < reks::studio::kMaxGen; ++gen)
             for (int g : env_loop_.relax.convergence[gen].geminals)
-                stage_fons_[s].layers[gen][g] = reel_.fon_state[s].layers[gen][g];
+                stage_.fons[s].layers[gen][g] = reel_.fon_state[s].layers[gen][g];
     build_active_eri_pool();
     const ResponseRequest req = parse_response_request();
     const reks::SIResult& sir = env_loop_.si;
@@ -4491,9 +4475,9 @@ std::tuple<bool, double, double> REKS::env_state_step(bool inner_converged) {
     env_state_density_.diagonal = false;
     build_environment(env_state_density_.D);
     fock_definition_changed();
-    if (trah_) trah_->reset_history();
     root_sign_change_iter_ = -1;
     if (gvb_) gvb_->set_gate_convergence(e_in, d_in);
+    if (trah_) trah_->set_threshold(d_in);
     env_loop_.e_conv = e_in;
     env_loop_.d_conv = d_in;
     env_loop_.current = false;
@@ -5062,7 +5046,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     ScopedStage _ss_gen(stage_bucket(), "grad_engine");
     reks::cpreks::AEffEngine aeff(rot, fsys, sa_cassette_, reel_, pol, Ncore_,
                                   active_mo_indices_, *jk_, ms_xc_.get(), book, cache,
-                                  std::move(set), env_kernel.get());
+                                  std::move(set), env_kernel.get(), /*release_source=*/true);
     if (ms_xc_) aeff.set_memo(ms_xc_->kernel_memo());
     aeff.set_stage_bucket(stage_bucket());
     // The engine holds the MO form and the book the class rows of the XC data.
@@ -5607,97 +5591,6 @@ reks::ActiveEriTiles REKS::compute_active_mo_eri(
     return result;
 }
 
-std::vector<double> REKS::compute_active_xc_hessian(reks::StageBucket* stage_bucket) {
-    const int n_act = static_cast<int>(active_mo_indices_.size());
-    const int n_rot = n_act * (n_act - 1) / 2;
-    if (!functional_->needs_xc() || n_rot == 0) return {};
-    timer_on("REKS: compute_active_xc_hessian");
-    ScopedStage _ss(stage_bucket, "xc_hessian_aa");
-
-    // Same MOs used to build F_MO and the ERI tiles.
-    const SharedMatrix& Ca = reks::studio::fock_frame_C(reel_, Ca_);
-    const int nso = Ca->rowspi()[0];
-    const int n_p = Ncore_ + n_act;
-    double** Cp = Ca->pointer(0);
-
-    // The SA microstates as the kernel's base densities; every other global L has
-    // weight zero and is never visited.
-    const int n_total = sa_cassette_.n_total_microstates();
-    const reks::xc::MicrostateSet set = reks::xc::cassette_microstate_set(sa_cassette_, Ca, Ncore_, n_act);
-    std::vector<double> w(n_total, 0.0);
-    for (int L : sa_cassette_.microstates()) w[L] = reel_.C_L[L];
-
-    // One response column per rotation (p,q): CY = Ca K_pq over the occupied window,
-    // K_pq[ap][aq] = +1, so column ap = -phi_q and column aq = +phi_p; the sweep forms
-    // the (L, s) trial densities C_L (CY N^s_L Ca_occ^T + transpose).
-    std::vector<reks::xc::ResponseColumn> cols(n_rot);
-    {
-        int r = 0;
-        for (int p = 0; p < n_act; ++p) {
-            for (int q = p + 1; q < n_act; ++q, ++r) {
-                cols[r].w = w;
-                cols[r].CY_occ = std::make_shared<Matrix>("CY", nso, n_p);
-                double** CY = cols[r].CY_occ->pointer(0);
-                const int ap = active_mo_indices_[p];
-                const int aq = active_mo_indices_[q];
-                for (int mu = 0; mu < nso; ++mu) {
-                    CY[mu][Ncore_ + p] = -Cp[mu][aq];
-                    CY[mu][Ncore_ + q] = Cp[mu][ap];
-                }
-            }
-        }
-    }
-    // Windowed to {Ncore_, n_act}: CY_occ's core columns are zero and only active
-    // rows are read below, so rows[c] row i is active MO i (no core row offset).
-    std::vector<SharedMatrix> rows;
-    ms_xc_->compute_response(set, cols, nullptr, rows, {Ncore_, n_act});
-
-    // H_xc[(ij),(pq)] = -2 (R^{(pq)}_ij - R^{(pq)}_ji) with R the occupation-weighted
-    // active rows of the kernel response, then symmetrized over the two rotations.
-    std::vector<double> H(static_cast<size_t>(n_rot) * n_rot, 0.0);
-    {
-        int r2 = 0;
-        for (int p = 0; p < n_act; ++p) {
-            for (int q = p + 1; q < n_act; ++q, ++r2) {
-                double** R = rows[r2]->pointer(0);
-                int r1 = 0;
-                for (int i = 0; i < n_act; ++i) {
-                    for (int j = i + 1; j < n_act; ++j, ++r1) {
-                        const double Rij = R[i][active_mo_indices_[j]];
-                        const double Rji = R[j][active_mo_indices_[i]];
-                        H[static_cast<size_t>(r1) * n_rot + r2] = -2.0 * (Rij - Rji);
-                    }
-                }
-            }
-        }
-    }
-    // The raw block is symmetric when the kernel response is variationally
-    // consistent; its asymmetry localizes a defective kernel term.
-    if (reports(4) && n_rot <= reks::report::kTrahHessianReportDim) {
-        double asym = 0.0;
-        for (int r1 = 0; r1 < n_rot; ++r1)
-            for (int r2 = r1 + 1; r2 < n_rot; ++r2)
-                asym = std::max(asym, std::abs(H[static_cast<size_t>(r1) * n_rot + r2] -
-                                               H[static_cast<size_t>(r2) * n_rot + r1]));
-        outfile->Printf("  [TRAH] iter=%d H_xc raw: max|H - H^T| = %.3e\n", iteration_, asym);
-        for (int r1 = 0; r1 < n_rot; ++r1) {
-            outfile->Printf("  [TRAH] iter=%d H_xc raw:", iteration_);
-            for (int r2 = 0; r2 < n_rot; ++r2)
-                outfile->Printf(" %.16e", H[static_cast<size_t>(r1) * n_rot + r2]);
-            outfile->Printf("\n");
-        }
-    }
-    for (int r1 = 0; r1 < n_rot; ++r1)
-        for (int r2 = r1 + 1; r2 < n_rot; ++r2) {
-            const double s = 0.5 * (H[static_cast<size_t>(r1) * n_rot + r2] + H[static_cast<size_t>(r2) * n_rot + r1]);
-            H[static_cast<size_t>(r1) * n_rot + r2] = s;
-            H[static_cast<size_t>(r2) * n_rot + r1] = s;
-        }
-
-    timer_off("REKS: compute_active_xc_hessian");
-    return H;
-}
-
 double REKS::dispersion_energy() {
     if (has_scalar_variable("-D Energy")) energies_["-D"] = scalar_variable("-D Energy");
     return energies_["-D"];
@@ -5759,11 +5652,14 @@ void REKS::form_D() {
     timer_off("REKS: form_D");
 }
 
-void REKS::form_frame_densities() {
-    ScopedStage _ss_form_D(reports(4) ? &scf_iter_times_ : nullptr, "form_D");
-    // C_occ C_occ^T = (D^a + D^b) / 2 of the aufbau determinant.
+void REKS::form_C_occ() {
     C_occ_cache_ = Ca_subset("SO", "OCC");
     for (int i = nbetapi_[0]; i < nalphapi_[0]; ++i) C_occ_cache_->scale_column(0, i, std::sqrt(0.5));
+}
+
+void REKS::form_frame_densities() {
+    ScopedStage _ss_form_D(reports(4) ? &scf_iter_times_ : nullptr, "form_D");
+    form_C_occ();
     build_base_densities();
     form_Da_from_core();
 
@@ -5799,11 +5695,13 @@ void REKS::form_frame_densities() {
 
 void REKS::evaluate_frame() {
     // C_L of the current FONs.
-    {
-        timer_on("REKS: compute_weighting_factors");
-        ScopedStage _ss_cwf(reports(4) ? &scf_iter_times_ : nullptr, "compute_weighting_factors");
-        reks::scf::compute_weights(reel_, sa_cassette_, reel_.C_L);
-        timer_off("REKS: compute_weighting_factors");
+    compute_weighting_factors();
+    // Same-role frame: the orbitals are turned before anything else is evaluated on them, J and K turn with them.
+    const bool turned = !frame_.pairs.empty();
+    if (turned) {
+        form_C_occ();
+        build_sa_jk();
+        turn_same_role_frame();
     }
     // SA polarizer: the environment at D_SA of every frame. SI-state polarizer: the potential is frozen
     // over a pass (env_state_step rebuilds it); the first frame freezes env_state_first_polarizer on the
@@ -5828,7 +5726,8 @@ void REKS::evaluate_frame() {
 
     form_frame_densities();
 
-    // SA microstate Focks in a single JK batch.
+    // SA microstate Focks from a single JK batch.
+    if (!turned) build_sa_jk();
     build_sa_focks();
 
     compute_sa_energies();
@@ -5881,12 +5780,13 @@ void REKS::form_G() {
 
     // Stepped state of the previous form_C becomes the live state.
     if (staged_) {
-        Ca_->copy(stage_Ca_);
-        epsilon_a_->copy(*stage_eps_);
-        std::swap(reel_.fon_state, stage_fons_);
+        Ca_->copy(stage_.Ca);
+        epsilon_a_->copy(*stage_.eps);
+        std::swap(reel_.fon_state, stage_.fons);
         staged_ = false;
     }
 
+    point_turned_ = false;
     evaluate_frame();
 
     if (partner_align_ != PartnerAlign::Off) {
@@ -5898,55 +5798,71 @@ void REKS::form_G() {
         reks::report::print_sa_diagnostics(report_frame(), iteration_, trace_);
     }
 
-    // TRAH moves the FONs in its own step (root sign choice and weights only); otherwise one FON
-    // Newton step with the root sign choice inside. A changed pattern redefines the objective.
-    const bool trah_owns_fon = trah_live();
-    bool pattern_changed = false;
-    if (trah_owns_fon) {
-        fon_step_->mark_seeded();
-        reks::FonStepContext ctx{.iteration = iteration_,
-                                 .active = active_mo_indices_,
-                                 .sa_cassette = sa_cassette_,
-                                 .reel = reel_,
-                                 .fon_lower = reks_fon_lower_,
-                                 .Ca = Ca_};
-        fon_step_->choose_root_signs(ctx);
-        pattern_changed = ctx.pattern_changed;
-        if (pattern_changed) trah_->reset_history();
-        compute_weighting_factors();
-    } else {
+    // One FON Newton step with the root sign choice inside. A changed pattern redefines the objective.
+    // Under TRAH the labels of the run follow only an accepted point (take_trah_point).
+    const bool trah_point = trah_ && iteration_ >= 1;
+    point_pattern_changed_ = false;
+    point_source_.resize(nmopi_[0]);
+    std::iota(point_source_.begin(), point_source_.end(), 0);
+    {
         timer_on("REKS: gvb_fon_step");
         ScopedStage _ss_gfs(reports(4) ? &scf_iter_times_ : nullptr, "gvb_fon_step");
-        // Read orbitals, iteration >= 1, FON not yet seeded: the gen-0 multi-start seed call is followed by a
-        // joint Newton call over every block on the same frame.
-        const int n_calls = (guess_Ca_ && iteration_ >= 1 && !fon_step_->seeded()) ? 2 : 1;
         bool relaxed = false;
         bool swapped = false;
-        for (int call = 0; call < n_calls; ++call) {
+        auto relax = [&]() {
             reks::FonStepContext ctx{.iteration = iteration_,
                                      .active = active_mo_indices_,
                                      .sa_cassette = sa_cassette_,
                                      .reel = reel_,
                                      .fon_lower = reks_fon_lower_,
-                                     .Ca = Ca_};
+                                     .Ca = Ca_,
+                                     .source = point_source_};
             relaxed = fon_step_->relax(ctx) || relaxed;
-            pattern_changed = pattern_changed || ctx.pattern_changed;
+            point_pattern_changed_ = point_pattern_changed_ || ctx.pattern_changed;
             // Microstate densities, Focks and energies in the relabelled columns.
             if (ctx.swapped) evaluate_frame();
             swapped = swapped || ctx.swapped;
-        }
+            return ctx.swapped;
+        };
+        // Read orbitals or TRAH, iteration >= 1, FON not yet seeded: the gen-0 multi-start seed call is followed
+        // by a joint Newton call over every block on the same frame.
+        const bool seed = (guess_Ca_ || trah_) && iteration_ >= 1 && !fon_step_->seeded();
+        const bool environment_follows = trah_point && !environment_.empty() && !env_state_mode();
+        std::vector<double> x_env = environment_follows ? live_fons() : std::vector<double>{};
+        bool rebuilt = relax();
+        if (seed) rebuilt = relax() || rebuilt;
         if (relaxed) compute_weighting_factors();
+
+        // SA polarizer: FONs x and the potential V[D(x)] made consistent at fixed orbitals,
+        //   V <- V[D(x)],   x <- argmin_x sum_L C_L(x) E_L[V],
+        // until x is steady within the threshold of the FON solver or its change stops falling. The last pass ends
+        // on V[D(x)]; FONs that did not move keep V. A relabelled frame has been rebuilt at its own density, before
+        // the FONs answered it.
+        constexpr double kInf = std::numeric_limits<double>::infinity();
+        for (double last = kInf; environment_follows;) {
+            const std::vector<double> x = live_fons();
+            double change = rebuilt ? kInf : 0.0;
+            for (size_t i = 0; i < x.size(); ++i) change = std::max(change, std::abs(x[i] - x_env[i]));
+            if (!rebuilt && (change > 0.0 || point_pattern_changed_)) shift_environment();
+            if (change <= fon_micro_cfg_.convergence_tol || (last < kInf && change >= last)) break;
+            last = change;
+            x_env = x;
+            rebuilt = relax();
+            compute_weighting_factors();
+        }
         if (swapped && gvb_) gvb_->note_swaps();
-        if (swapped) env_loop_.labels_changed = true;
+        if (swapped && !trah_point) env_loop_.labels_changed = true;
         timer_off("REKS: gvb_fon_step");
     }
-    if (pattern_changed) {
-        env_loop_.labels_changed = true;
+    if (point_pattern_changed_) {
         root_sign_change_iter_ = iteration_;
-        fock_definition_changed();
+        if (!trah_point) {
+            env_loop_.labels_changed = true;
+            fock_definition_changed();
+        }
     }
 
-    if (use_gvb_diis_ && reports(4)) {
+    if (gvb_ && reports(4)) {
         const int n_sec = sa_cassette_.n_sectors();
         // Gen-0 (n) free FONs, gradient, and Hessian diagonal per sector; the sector
         // token is empty in a single-sector run.
@@ -5977,11 +5893,13 @@ void REKS::form_G() {
                 if (std::min(fon_vec[p], 2.0 - fon_vec[p]) <= kBoundarySkin) {
                     double newton_step = (std::abs(fon_hess[p * np + p]) > 1e-10)
                         ? -fon_grad[p] / fon_hess[p * np + p] : 0.0;
-                    outfile->Printf("  [GVB-FON] iter=%d %sBOUNDARY free FON %d: f=%.8f g=%+.6e h=%+.6e newton_step=%+.6e\n",
-                                    iteration_, sec_tok.c_str(), p, fon_vec[p], fon_grad[p], fon_hess[p * np + p], newton_step);
+                    outfile->Printf(
+                        "  [GVB-FON] iter=%d %sBOUNDARY free FON %d: f=%.8f g=%+.6e h=%+.6e newton_step=%+.6e\n",
+                        iteration_, sec_tok.c_str(), p, fon_vec[p], fon_grad[p], fon_hess[p * np + p], newton_step);
                 }
             }
-            for (const reks::FonBlockSpec& b : reks::fon_block_specs(sa_cassette_, sec, 0, 0.0, 2.0)) {
+            for (const reks::FonBlockSpec& b : reks::fon_block_specs(sa_cassette_.fon_families(sec), 0,
+                                                                     sa_cassette_.geminals_active(sec, 0), 0.0, 2.0)) {
                 if (b.width < 2) continue;
                 double sum = 0.0;
                 for (int c = 0; c < b.width; ++c) sum += fon_vec[b.offset + c];
@@ -6048,7 +5966,7 @@ void REKS::form_F() {
         auto g_fon = reks::REKSGradientEngine::compute_fon_gradient(
             0, 0, sa_cassette_, sa_fons(), reel_.E_L);
 
-        outfile->Printf("  [TRAH] iter=%d grad_check ||g_orb||=%.5e", iteration_, std::sqrt(g_orb_sq));
+        outfile->Printf("  [GRAD] iter=%d ||g_aa||=%.5e", iteration_, std::sqrt(g_orb_sq));
         for (size_t k = 0; k < g_fon.size(); ++k) {
             outfile->Printf(" g_fon%zu=%+.5e", k, g_fon[k]);
         }
@@ -6057,17 +5975,6 @@ void REKS::form_F() {
             outfile->Printf(" (%d,%d)=%+.5e", ai, aj, g_orb[idx]);
         });
         outfile->Printf("\n");
-    }
-
-    // TRAH gate: ||g_orb|| over TRAH's variational rotations, ||g_fon|| over the free FON DOFs.
-    // F_gen_ built here stays valid for the GVB-DIIS gate: assemble_F_reks writes only F_reks_MO.
-    bool f_gen_fresh = false;
-    if (trah_live() && iteration_ > 0) {
-        F_gen_ = build_generalized_fock();
-        f_gen_fresh = true;
-        trah_gorb_norm_ = compute_full_gradient_norm(F_gen_, same_role_aa_frozen());
-        trah_gfon_norm_ =
-            reks::kkt_fon_gradient_norm(fon_blocks_, reks_fon_lower_, fon_bound_margin_, sa_cassette_, reel_);
     }
 
     assemble_F_reks();
@@ -6082,13 +5989,12 @@ void REKS::form_F() {
     }
 
     // SC = S*Ca, the AO<-MO map: F_AO = SC F_MO SC^T.
-    auto SC = linalg::doublet(S_, Ca_, false, false);
+    const SharedMatrix SC = linalg::doublet(S_, Ca_, false, false);
 
-    // GVB-DIIS: activation gate and, once active, the orbital-update step on this Fock.
+    // GVB-DIIS: once active, the orbital-update step on this Fock.
     bool gvb_stepped = false;
     if (gvb_) {
         reks::GvbFockContext ctx{.iteration = iteration_,
-                                 .use_trah = use_trah_,
                                  .active = active_mo_indices_,
                                  .Ncore = Ncore_,
                                  .nmo = nmopi_[0],
@@ -6102,13 +6008,7 @@ void REKS::form_F() {
                                  .Fb = Fb_,
                                  .SC = SC,
                                  .x_alpha = functional_ ? functional_->x_alpha() : 1.0,
-                                 .build_F_gen =
-                                     [this, &f_gen_fresh]() {
-                                         if (!f_gen_fresh) F_gen_ = build_generalized_fock();
-                                         f_gen_fresh = true;
-                                         return F_gen_;
-                                     },
-                                 .aa_frozen = [this]() { return same_role_aa_frozen(); }};
+                                 .build_F_gen = [this]() { return build_generalized_fock(); }};
         gvb_stepped = gvb_->on_fock(ctx);
     }
 
@@ -6118,15 +6018,12 @@ void REKS::form_F() {
             evaluate_frame();
             build_F_acc_MO();
             assemble_F_reks();
-            F_gen_ = build_generalized_fock();
-            gvb_->set_terminal_report(compute_full_gradient_norm(F_gen_));
+            gvb_->set_terminal_report(compute_full_gradient_norm(build_generalized_fock()));
         }
     } else {
-        auto F_reks_AO = linalg::triplet(SC, reel_.F_reks_MO, SC, false, false, true);
-        reel_.F_reks->copy(F_reks_AO);
-        Fa_->copy(reel_.F_reks);
-        Fb_->copy(Fa_);
+        store_F_reks(SC);
     }
+    if (trah_ && iteration_ >= 1) take_trah_point();
 
     if (reports(4)) {
         double** Fmo = reel_.F_reks_MO->pointer(0);
@@ -6222,33 +6119,60 @@ void REKS::form_F() {
     timer_off("REKS: form_F");
 }
 
+void REKS::store_F_reks(const SharedMatrix& SC) {
+    reel_.F_reks->copy(linalg::triplet(SC, reel_.F_reks_MO, SC, false, false, true));
+    Fa_->copy(reel_.F_reks);
+    Fb_->copy(Fa_);
+}
+
+std::vector<double> REKS::live_fons() const {
+    std::vector<double> x;
+    for (const reks::studio::FonBlock& b : fon_blocks_) {
+        const std::vector<double> block = reks::fon_vector(reel_, sa_cassette_, b.s, b.gen);
+        x.insert(x.end(), block.begin(), block.end());
+    }
+    return x;
+}
+
+void REKS::take_trah_point() {
+    const reks::TrahPointContext ctx{.iteration = iteration_,
+                                     .E_SA = reks::scf::compute_E_SA(sa_cassette_, reel_.E_L, reel_.C_L),
+                                     .source = point_source_,
+                                     .pattern_changed = point_pattern_changed_,
+                                     .reel = reel_,
+                                     .Ca = Ca_,
+                                     .eps = epsilon_a_,
+                                     .F_reks = reel_.F_reks,
+                                     .frame = frame_,
+                                     .build_operator = [this]() { return sa_jacobian(); }};
+    if (trah_->on_point(ctx)) {
+        if (point_turned_ || point_pattern_changed_ || !std::is_sorted(point_source_.begin(), point_source_.end()))
+            env_loop_.labels_changed = true;
+        return;
+    }
+    if (trah_->exhausted() || iteration_ >= options_.get_int("MAXITER")) {
+        trah_->point().restore(*Ca_, *epsilon_a_, reel_);
+        epsilon_b_->copy(*epsilon_a_);
+        evaluate_frame();
+        build_F_acc_MO();
+        assemble_F_reks();
+        store_F_reks(linalg::doublet(S_, Ca_, false, false));
+    }
+    if (trah_->exhausted() && reports(2))
+        outfile->Printf("  TRAH: the trust-region step is exhausted at iteration %d: every shortened step was rejected; "
+                        "the last accepted point is kept, |gradient| = %.3e.\n",
+                        iteration_, trah_->gradient_norm());
+}
+
 // SCF Dnorm = ||g||_F / nmo, g[p,q] = -2 (F_gen[p,q] - F_gen[q,p]) over the ca, cv, av, aa rotations
 // (generalized Brillouin condition), the same quantity for every solver:
-//   TRAH:              max(sqrt(||g_orb||^2 + ||g_fon||^2), ||V - I||_F), same-role aa pairs excluded,
-//                      V the same-role canonicalizer of the current orbitals;
 //   GVB-DIIS active:   ||g_orb|| of the current point (the landed frame on a landing at MAXITER);
+//   TRAH:              |gt| of the accepted point, the gradient with relaxed FONs;
 //   PLAIN and burn-in: ||g_orb|| of the current point.
 // The SAD iteration has no REKS Fock and returns 0 (not tested by the SCF loop).
 double REKS::compute_orbital_gradient(bool, int) {
     install_report_level();
     if (iteration_ == 0 && sad_) return 0.0;
-
-    if (trah_live() && iteration_ > 0) {
-        double canon_residual = 0.0;
-        if (auto V = same_role_canonicalizer()) {
-            double** Vp = V->pointer(0);
-            for (int k = 0; k < V->rowdim(); ++k) Vp[k][k] -= 1.0;
-            canon_residual = std::sqrt(V->sum_of_squares());
-        }
-        const double g_joint = std::hypot(trah_gorb_norm_, trah_gfon_norm_);
-        const double gate_rms = gorb_rms(std::max(g_joint, canon_residual));
-        set_scalar_variable("REKS ORBITAL GRADIENT NORM", trah_gorb_norm_);
-        set_scalar_variable("REKS ORBITAL GRADIENT RMS", gate_rms);
-        if (reports(4))
-            outfile->Printf("  [TRAH] iter=%d gate ||g_orb||=%.2e ||g_fon||=%.2e ||V-I||=%.2e\n",
-                            iteration_, trah_gorb_norm_, trah_gfon_norm_, canon_residual);
-        return gate_rms;
-    }
 
     if (gvb_ && gvb_->active() && gvb_->gorb() > 0.0) {
         const double gate_rms = gorb_rms(gvb_->gorb());
@@ -6259,14 +6183,15 @@ double REKS::compute_orbital_gradient(bool, int) {
         return gvb_->terminal_landing(iteration_) ? report_rms : gate_rms;
     }
 
-    const double gorb = compute_full_gradient_norm(build_generalized_fock());
+    const double gorb = trah_ && iteration_ >= 1 ? trah_->gradient_norm()
+                                                 : compute_full_gradient_norm(build_generalized_fock());
     set_scalar_variable("REKS ORBITAL GRADIENT NORM", gorb);
     set_scalar_variable("REKS ORBITAL GRADIENT RMS", gorb_rms(gorb));
     return gorb_rms(gorb);
 }
 
 // iter<=0: a guess without read orbitals (SAD, Huckel, ...) takes Ca_ from Fa_; read orbitals are kept. Afterwards:
-// the step goes to the stage buffers, the evaluated state stays live.
+// the step goes to stage_, the evaluated state stays live.
 void REKS::form_C(double shift) {
     install_report_level();
     require_scf_iteration_state("form_C");
@@ -6301,56 +6226,48 @@ void REKS::form_C(double shift) {
         return;
     }
 
-    stage_in();
+    // TRAH: C exp(K) from the accepted point, eps_i = (C^T F_reks C)_ii with the F_reks of that point. No step at a
+    // stationary point, at MAXITER and after an exhausted step.
+    if (trah_) {
+        const bool last = trah_->exhausted() || iteration_ >= options_.get_int("MAXITER");
+        const SharedMatrix K = last ? nullptr : trah_->step(iteration_);
+        trah_->release_operator();
+        if (K) {
+            trah_->point().restore(*Ca_, *epsilon_a_, reel_);
+            stage_.capture(*Ca_, *epsilon_a_, reel_);
+            reks::OrbitalDIISEngine::rotate(trah_->point().Ca, Ca_, K);
+            rotated_diagonal(trah_->F_reks(), Ca_, *epsilon_a_);
+            epsilon_b_->copy(*epsilon_a_);
+            find_occupation();
+            stage_out();
+        }
+        timer_off("REKS: form_C");
+        return;
+    }
+
+    stage_.capture(*Ca_, *epsilon_a_, reel_);
     form_C_step(shift);
     stage_out();
     timer_off("REKS: form_C");
 }
 
-// Stage buffers := live Ca_, eps, FONs.
-void REKS::stage_in() {
-    if (!stage_Ca_) {
-        stage_Ca_ = Ca_->clone();
-    } else {
-        stage_Ca_->copy(Ca_);
-    }
-    if (!stage_eps_) {
-        stage_eps_ = std::make_shared<Vector>(*epsilon_a_);
-    } else {
-        stage_eps_->copy(*epsilon_a_);
-    }
-    stage_fons_ = reel_.fon_state;
-}
-
-// Swaps live and stage buffers in place: live = state at stage_in, buffers = stepped state.
+// Swaps live state and stage_ in place: live = the evaluated state form_C captured, stage_ = stepped state.
 void REKS::stage_out() {
     const size_t n_C = static_cast<size_t>(Ca_->rowspi()[0]) * Ca_->colspi()[0];
     double* C_live = Ca_->pointer(0)[0];
-    std::swap_ranges(C_live, C_live + n_C, stage_Ca_->pointer(0)[0]);
+    std::swap_ranges(C_live, C_live + n_C, stage_.Ca->pointer(0)[0]);
     double* eps_live = epsilon_a_->pointer(0);
-    std::swap_ranges(eps_live, eps_live + epsilon_a_->dimpi()[0], stage_eps_->pointer(0));
-    std::swap(reel_.fon_state, stage_fons_);
+    std::swap_ranges(eps_live, eps_live + epsilon_a_->dimpi()[0], stage_.eps->pointer(0));
+    std::swap(reel_.fon_state, stage_.fons);
     staged_ = true;
 }
 
-// Orbital step on the live state: ORB-DIIS rotation, or TRAH step and F_MO diag with staircase shift, SwapOrbs.
+// Orbital step on the live state: ORB-DIIS rotation, or F_MO diag with staircase shift, SwapOrbs.
 void REKS::form_C_step(double shift) {
     // ORBITAL-DIIS path (Ionova-Carter): cumulative kappa rotates Ca_, bypassing Fock-diag.
     if (gvb_ && gvb_->orbital_runtime_active()) {
-        const int N_orb = Ca_->colspi()[0];
-        gvb_->apply_orbital_rotation(Ca_, active_mo_indices_, Ncore_, N_orb);
-
-        // eps_i = (Ca_^T Fa_ Ca_)_ii via Y = Fa_ Ca_ and a column dot per i.
-        {
-            const int nso_orb = Ca_->rowspi()[0];
-            std::vector<double> Y(static_cast<size_t>(nso_orb) * N_orb);
-            double** Cap_orb = Ca_->pointer(0);
-            C_DGEMM('N', 'N', nso_orb, N_orb, nso_orb, 1.0, Fa_->pointer(0)[0], nso_orb,
-                    Cap_orb[0], N_orb, 0.0, Y.data(), N_orb);
-            double* eps_a_orb = epsilon_a_->pointer(0);
-            for (int i = 0; i < N_orb; ++i)
-                eps_a_orb[i] = C_DDOT(nso_orb, &Cap_orb[0][i], N_orb, Y.data() + i, N_orb);
-        }
+        gvb_->apply_orbital_rotation(Ca_, active_mo_indices_, Ncore_, Ca_->colspi()[0]);
+        rotated_diagonal(Fa_, Ca_, *epsilon_a_);
         epsilon_b_->copy(*epsilon_a_);
 
         find_occupation();
@@ -6363,52 +6280,10 @@ void REKS::form_C_step(double shift) {
         return;
     }
 
-    // TRAH joint kappa+FON step before Fock diag, so F_MO sees rotated Ca_.
-    if (trah_live() && iteration_ > 0) {
-        reks::TrahStepContext ctx{
-            .iteration = iteration_,
-            .active = active_mo_indices_,
-            .sa_cassette = sa_cassette_,
-            .reel = reel_,
-            .fon_lower = reks_fon_lower_,
-            .fon_margin = fon_bound_margin_,
-            .Ca = Ca_,
-            .Ncore = Ncore_,
-            .x_alpha = functional_->x_alpha(),
-            .read_guess = guess_Ca_ && has_read_fon_guess(),
-            .has_guess_Ca = static_cast<bool>(guess_Ca_),
-            .gvb_active = gvb_ && gvb_->active(),
-            .n_sa_microstates = n_sa_microstates(),
-            .stage = reports(4) ? &scf_iter_times_ : nullptr,
-            .e_convergence = inner_e_convergence(),
-            .build_F_gen = [this]() { return build_generalized_fock(); },
-            .active_eri =
-                [this](const std::vector<std::pair<int, int>>& pairs) {
-                    return compute_active_mo_eri(active_mo_indices_, pairs, &scf_iter_times_);
-                },
-            .xc_hessian = [this]() { return compute_active_xc_hessian(&scf_iter_times_); },
-            .aa_frozen = [this]() { return same_role_aa_frozen(); },
-            // The SI-state polarizer is frozen over the inner iterations: no environment Hessian.
-            .env_frame =
-                [this]() {
-                    return environment_.empty() || env_state_mode() ? reks::EnvFrame() : environment_frame();
-                }};
-        trah_->step(ctx);
-    }
-
     int N = nmopi_[0];
 
     // F_MO = Ca^T Fa Ca: diagonalized in the current MO basis.
     auto F_MO_diis = linalg::triplet(Ca_, Fa_, Ca_, true, false, false);
-
-    // Freeze active-active off-diag so Fock diag does not undo TRAH rotations.
-    if (trah_live() && iteration_ > 0) {
-        int n_act = static_cast<int>(active_mo_indices_.size());
-        double** Fmo = F_MO_diis->pointer(0);
-        for (int i = 0; i < n_act; ++i)
-            for (int j = 0; j < n_act; ++j)
-                if (i != j) Fmo[active_mo_indices_[i]][active_mo_indices_[j]] = 0.0;
-    }
 
     auto U = std::make_shared<Matrix>("Eigenvectors", N, N);
     auto eps = std::make_shared<Vector>("Eigenvalues", N);
@@ -6518,21 +6393,14 @@ void REKS::form_C_step(double shift) {
     if (gvb_ && gvb_->active() && !gvb_->orbital_runtime_active() && reel_.F_reks_MO) {
         // CFM runtime (native CFM or ORBITAL fallen back to CFM): Fa_=F^g carries an
         // artificial diag i*ls, so take eps from F_reks projected to the new MO basis:
-        // F_phys_new = U^T reel_.F_reks_MO U, eps_i = u_i . (F_reks_MO U)[:,i]. Only the
-        // diagonal is read; no full nmo x nmo congruence product is built.
-        double** Up_c = U->pointer(0);
-        std::vector<double> Y(static_cast<size_t>(N) * N);
-        C_DGEMM('N', 'N', N, N, N, 1.0, reel_.F_reks_MO->pointer(0)[0], N, Up_c[0], N, 0.0,
-                Y.data(), N);
-        for (int i = 0; i < N; ++i) eps_a[i] = C_DDOT(N, &Up_c[0][i], N, Y.data() + i, N);
+        // F_phys_new = U^T reel_.F_reks_MO U, of which only the diagonal is read.
+        rotated_diagonal(reel_.F_reks_MO, U, *epsilon_a_);
     } else {
         for (int i = 0; i < N; ++i) {
             eps_a[i] = eps_p[i];
         }
     }
     epsilon_b_->copy(*epsilon_a_);
-
-    if (trah_live()) canonicalize_same_role_frame();
 
     if (reports(4)) {
         int n_act = active_mo_indices_.size();
@@ -7088,11 +6956,11 @@ const char* const kScfStageOrder[] = {
     "compute_sa_energies",
     "compute_weighting_factors",
     "form_F",       "build_generalized_fock",
-    "form_C",       "combined_step",
+    "form_C",
     "form_D",       "build_base_densities",
     "gvb_fon_step",
-    "jk_compute_sa", "jk_compute_sad", "jk_compute_active_eri",
-    "xc_compute_sa_rv", "xc_compute_sa_uv", "xc_compute_sad", "xc_hessian_aa", "env_hessian",
+    "jk_compute_sa", "jk_compute_sad",
+    "xc_compute_sa_rv", "xc_compute_sa_uv", "xc_compute_sad",
 };
 
 const char* const kPostScfStageOrder[] = {
@@ -7120,7 +6988,7 @@ const char* const kJkSubstages[] = {
     "grad_cg_jk", "grad_jk_gradient",
 };
 const char* const kXcSubstages[] = {
-    "xc_compute_sa_rv", "xc_compute_sa_uv", "xc_compute_sad", "xc_hessian_aa", "xc_compute_si",
+    "xc_compute_sa_rv", "xc_compute_sa_uv", "xc_compute_sad", "xc_compute_si",
     "grad_xc_patterns", "grad_rhs_xc", "grad_cg_xc", "grad_xc_gradient",
 };
 
@@ -7263,34 +7131,25 @@ std::vector<std::string> REKS::iteration_labels() const {
 
     if (gvb_ && gvb_->active()) {
         labels.emplace_back(gvb_->orbital_runtime_active() ? "ORB-GVB-DIIS" : "CFM-GVB-DIIS");
-    } else if (use_trah_) {
+    } else if (orbital_solver_ == OrbitalSolver::Trah) {
         labels.emplace_back("TRAH");
-    } else if (use_plain_) {
+    } else if (orbital_solver_ == OrbitalSolver::Plain) {
         labels.emplace_back("PLAIN");
     }
     return labels;
 }
 
-bool REKS::trah_live() const { return use_trah_ && !(gvb_ && gvb_->active()); }
-
 void REKS::build_orbital_solvers() {
     fon_step_ = std::make_unique<reks::FonStep>();
     fon_step_->configure(fon_micro_cfg_, options_.get_double("REKS_FON_MICRO_BOUNDARY_SKIN"));
 
-    trah_.reset();
-    if (use_trah_) {
-        trah_ = std::make_unique<reks::TrahDriver>();
-        trah_->configure();
-    }
-
     gvb_.reset();
-    if (!use_gvb_diis_) return;
+    trah_.reset();
+    if (orbital_solver_ == OrbitalSolver::Trah)
+        trah_ = std::make_unique<reks::TrahSolver>(options_.get_double("D_CONVERGENCE"));
+    if (orbital_solver_ != OrbitalSolver::GvbDiis) return;
     reks::DiisConfig dcfg;
     dcfg.max_vectors       = options_.get_int("DIIS_MAX_VECS");
-    if (dcfg.max_vectors < 1)
-        reks::report::input_error("DIIS_MAX_VECS must be >= 1 for the REKS GVB-DIIS solver, got " +
-                                      std::to_string(dcfg.max_vectors) + ".",
-                                  false);
     dcfg.level_shift       = options_.get_double("REKS_GVB_LEVEL_SHIFT");
     dcfg.cond_angle_filter = options_.get_bool("REKS_DIIS_COND_ANGLE_FILTER");
     dcfg.angle_tol         = options_.get_double("REKS_DIIS_COND_ANGLE_CUTOFF");
@@ -7317,8 +7176,6 @@ void REKS::build_orbital_solvers() {
     gcfg.maxiter = options_.get_int("MAXITER");
     gcfg.gate_streak = options_.get_int("REKS_GVB_GATE_STREAK");
     gcfg.orbital_formulation = options_.get_str("REKS_DIIS_FORMULATION") == "ORBITAL";
-    gcfg.cfm_activation_gorb = options_.get_double("REKS_DIIS_CFM_ACTIVATION_GORB");
-    gcfg.activation_gradient = options_.get_str("REKS_DIIS_ACTIVATION") == "GRADIENT";
     gvb_ = std::make_unique<reks::GvbDiisDriver>();
     gvb_->configure(gcfg);
 }
@@ -7326,9 +7183,7 @@ void REKS::build_orbital_solvers() {
 // Fresh solvers and an SCF restart from orbitals C with the guess FONs cleared.
 void REKS::restart_orbital_solvers(const SharedMatrix& C) {
     build_orbital_solvers();
-    stage_Ca_.reset();
-    stage_eps_.reset();
-    stage_fons_.clear();
+    stage_.clear();
     staged_ = false;
     sad_ = false;
     Ca_->copy(C);
@@ -7342,16 +7197,19 @@ void REKS::restart_orbital_solvers(const SharedMatrix& C) {
     root_sign_change_iter_ = -1;
 }
 
-// True on an iteration that changed a root sign pattern, while TRAH is on a negative-curvature step,
-// or while GVB-DIIS is confirming or has just landed.
+// True on an iteration that changed a root sign pattern, on a point TRAH rejected or whose |gt| is above its
+// threshold, or while GVB-DIIS is confirming or has just landed.
 bool REKS::convergence_held() const {
     if (root_sign_change_iter_ == iteration_) return true;
-    if (trah_live() && trah_->negative_curvature_step()) return true;
+    if (trah_ && (trah_->rejected() || !trah_->stationary())) return true;
     return gvb_ && (gvb_->gate_confirm_pending() || gvb_->terminal_landing(iteration_));
 }
 
+bool REKS::step_exhausted() const { return trah_ && trah_->exhausted(); }
+
 void REKS::fock_definition_changed() {
     if (gvb_) gvb_->note_fock_redefined();
+    if (trah_) trah_->restart();
 }
 
 }  // namespace scf

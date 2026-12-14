@@ -175,8 +175,9 @@ compare_values(E_baseline, E_idwin, 8, 'identity window is a no-op')  #TEST
 psi4.set_options({'reference': 'rhf', 'guess': 'sad', 'guess_active_window': []})
 psi4.energy('scf')
 
+# LUMO+1 is not the partner of HOMO: TRAH keeps it, GVB-DIIS exchanges it for LUMO.
 psi4.set_options(reks_opts)
-psi4.set_options({'guess_active_window': ['HOMO', 'LUMO+1']})
+psi4.set_options({'guess_active_window': ['HOMO', 'LUMO+1'], 'reks_use_trah': False, 'reks_gvb_diis': True})
 E_win, E0_win = reks_energy()
 compare_values(True, abs(E0_win - E0_baseline) > 1e-3,  #TEST
                'HOMO/LUMO+1 window changes the starting orbitals')  #TEST
@@ -237,7 +238,7 @@ for label, ref, mult, alpha, beta in cases:
     compare_values(0.0, float(np.max(np.abs(np.asarray(g_reks) - np.asarray(g_scf)))), 1.0e-7,  #TEST
                    f"{label}: extras-only REKS gradient = {ref.upper()}")  #TEST
 
-# H6 chain R = 1.6, 6-31G(d), REKS(6,6) TRAH BH&HLYP: gate rms >= ||g_orb||_F / nmo;
+# H6 chain R = 1.6, 6-31G(d), REKS(6,6) TRAH BH&HLYP: gate rms = |gt|_F / nmo;
 # E_L (SA-pool and SI-only) == UKS iteration-0 energy of the determinant at SA-REKS ORBITALS.
 # Runs last: det_energy changes the multiplicity of h6.
 psi4.core.clean()
@@ -284,8 +285,8 @@ psi4.set_options({'si_reks_configs': [['PPS1', 'OSS1', 'OSS2', 'OSS3', 'PPS2', '
 e_sa, wfn = energy('bhhlyp', return_wfn=True)
 
 gate_rms = wfn.scalar_variable("REKS ORBITAL GRADIENT RMS")
-compare_values(1, int(wfn.scalar_variable("REKS ORBITAL GRADIENT NORM") / wfn.nmo() <= gate_rms * (1.0 + 1e-12)),  #TEST
-               "gate units: rms >= ||g_orb||_F / nmo")  #TEST
+compare_values(wfn.scalar_variable("REKS ORBITAL GRADIENT NORM") / wfn.nmo(), gate_rms, 12,  #TEST
+               "gate units: rms == |gt|_F / nmo")  #TEST
 compare_values(1, int(gate_rms < 1.0e-5), "TRAH gate below D_CONVERGENCE at exit")  #TEST
 
 C_snap = wfn.array_variable("SA-REKS ORBITALS").to_array()

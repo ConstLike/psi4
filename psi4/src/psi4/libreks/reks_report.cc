@@ -2298,9 +2298,9 @@ void print_memory_footprint(const std::string& tag, const ReportFrame& frame, in
     const std::size_t e_Vacc   = mat_elems(reel.V_acc_xc);
     const std::size_t e_Vxc_R  = vec_elems(reel.Vxc_R);
     const std::size_t e_Dcore  = mat_elems(reel.D_core);
-    const std::size_t e_J_act  = vec_elems(reel.J_act);
-    const std::size_t e_K_act  = vec_elems(reel.K_act);
-    const std::size_t e_wK_act = vec_elems(reel.wK_act);
+    const std::size_t e_J_act  = vec_elems(reel.J_act) + vec_elems(reel.J_pair);
+    const std::size_t e_K_act  = vec_elems(reel.K_act) + vec_elems(reel.K_pair);
+    const std::size_t e_wK_act = vec_elems(reel.wK_act) + vec_elems(reel.wK_pair);
     const std::size_t e_J_core = mat_elems(reel.J_core);
     const std::size_t e_K_core = mat_elems(reel.K_core);
     const std::size_t e_wK_core= mat_elems(reel.wK_core);

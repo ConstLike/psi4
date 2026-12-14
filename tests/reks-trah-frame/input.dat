@@ -1,0 +1,64 @@
+#! REKS TRAH on a hydrogen chain with the m FONs pinned and no core orbitals: rotations between active orbitals of one role (bonding, antibonding) are fixed by a diagonal uniform-occupation Fock block. Linear H6 REKS(6,6) HF/6-31G, R = 1.8 and 3.0 A, from RHF orbitals: E_SA, FONs n1 > n2 > n3, the block itself, orbitals spread over the chain, the same solution from orbitals mixed inside the roles.
+
+import numpy as np
+
+# E_SA: independent Python model of the same equations.
+ref = {1.8: (-2.6744159212, [1.999923, 1.996738, 1.765198]),    #TEST
+       3.0: (-2.4734880433, [1.607318, 1.473744, 1.362274])}    #TEST
+
+base = {"basis": "6-31g", "scf_type": "pk", "ints_tolerance": 0.0, "e_convergence": 1e-10, "d_convergence": 1e-8}
+pool = {"reference": "reks", "reks": [6, 6], "sa_reks_configs": ["PPS1", "OSS1", "OSS2", "OSS3"],
+        "sa_reks_extra": [[1] * 6 + [0] * 6], "reks_m_fon": 1.99999999, "reks_use_trah": True, "guess": "read"}
+
+
+def h6(R):
+    return geometry("0 1\n" + "\n".join(f"H 0 0 {R * k}" for k in range(6)) + "\nsymmetry c1\nno_com\nno_reorient", name="h6")
+
+
+def reks(mol, seed):
+    core.clean()
+    core.clean_options()
+    set_options({**base, **pool})
+    return energy("hf", molecule=mol, return_wfn=True, restart_file=seed)
+
+
+def role_coupling(wfn):
+    """Largest off-diagonal element of F = H + 2 J[D] - K[D], D = C_act C_act^T / 2, inside the bonding (0, 1, 2) and the antibonding (3, 4, 5) orbitals."""
+    C = wfn.Ca().np[:, :6]
+    I = core.MintsHelper(wfn.basisset()).ao_eri().np
+    D = 0.5 * C @ C.T
+    F = C.T @ (wfn.H().np + 2.0 * np.einsum("pqrs,rs->pq", I, D) - np.einsum("prqs,rs->pq", I, D)) @ C
+    return max(abs(F[i, j]) for r in (range(3), range(3, 6)) for i in r for j in r if i != j)
+
+
+def atoms_per_orbital(wfn):
+    """1 / sum_A q_A^2 of every active orbital, q_A its Lowdin population of atom A (two s functions per atom)."""
+    s, U = np.linalg.eigh(wfn.S().np)
+    X = (U * np.sqrt(s)) @ U.T @ wfn.Ca().np[:, :6]
+    q = np.sum(X.reshape(6, 2, 6) ** 2, axis=1)
+    return 1.0 / np.sum(q ** 2, axis=0)
+
+
+for R, (e_ref, n_ref) in ref.items():
+    mol = h6(R)
+    core.clean()
+    core.clean_options()
+    set_options({**base, "reference": "rhf"})
+    energy("hf", molecule=mol, return_wfn=True)[1].to_file("rhf")
+    e, wfn = reks(mol, "rhf.npy")
+    n = wfn.array_variable("SA-REKS FON").np.ravel()[:3].copy()
+    compare_values(e_ref, e, 7, f"R {R}: E_SA")  #TEST
+    compare_values(n_ref, n, 5, f"R {R}: FONs")  #TEST
+    compare_values(0.0, role_coupling(wfn), 6, f"R {R}: uniform-occupation Fock diagonal inside the roles")  #TEST
+    compare(True, bool(atoms_per_orbital(wfn).min() > 3.9), f"R {R}: every active orbital on more than 3.9 atoms")  #TEST
+
+    # Bonding orbitals 0, 1 and antibonding orbitals 4, 5 mixed by 0.5 rad.
+    C = wfn.Ca().np
+    for i, j in ((0, 1), (4, 5)):
+        a, b = C[:, i].copy(), C[:, j].copy()
+        C[:, i], C[:, j] = np.cos(0.5) * a + np.sin(0.5) * b, np.cos(0.5) * b - np.sin(0.5) * a
+    wfn.Cb().np[:] = C
+    wfn.to_file("mixed")
+    e_mixed, wfn = reks(mol, "mixed.npy")
+    compare_values(e_ref, e_mixed, 7, f"R {R}: E_SA from orbitals mixed inside the roles")  #TEST
+    compare_values(n_ref, wfn.array_variable("SA-REKS FON").np.ravel()[:3], 5, f"R {R}: FONs from orbitals mixed inside the roles")  #TEST

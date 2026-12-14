@@ -148,6 +148,7 @@ foreach(test_name aediis-1
                   reks-env-state-grad
                   reks-degenerate-pairs
                   reks-pairing-scheme
+                  reks-trah-frame
                   )
     add_subdirectory(${test_name})
 endforeach()

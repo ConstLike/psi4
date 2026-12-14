@@ -407,6 +407,9 @@ struct SaVar {
     int comp = 0;
 };
 
+/// The free FON DOFs the SCF moves, per generation; sector-ascending, then (g, comp).
+std::array<std::vector<SaVar>, kMaxGen> sa_fon_vars(const Cassette& sa_cassette);
+
 /// One fon_relax-relaxed FON free variable of run sector s, stationary against
 /// the diagonal of its primary config (min-index reader of the sector's pool).
 struct RelaxVar {

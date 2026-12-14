@@ -856,8 +856,8 @@ def test_reks_environment_functions_response(tmp_path):
     pytest.param("h4_b3lyp_pcm", marks=using("pcmsolver"))
 ])
 def test_reks_trah_environment(case, tmp_path):
-    """TRAH steps followed by GVB-DIIS with an environment term reach the SA energy of GVB-DIIS from the same
-    seed: bent H4 REKS(4,4), HF and B3LYP, response sites and PCM. Each pair gives one energy without the term."""
+    """TRAH with an environment term reaches the SA energy of GVB-DIIS from the same seed, with reks_gvb_diis
+    left on: bent H4 REKS(4,4), HF and B3LYP, response sites and PCM. Each pair gives one energy without the term."""
     _, method, backend = case.split("_")
     options = {"scf_type": "pk", "e_convergence": 1e-12, "d_convergence": 1e-10, "maxiter": 300, "basis": "6-31g",
                "reference": "reks", "guess": "read", "reks": [4, 4]}

@@ -92,6 +92,23 @@ void allocate_reel(Reel& reel,
     reel.temp_buffer = std::make_shared<Matrix>("temp_buffer", nso, nso);
 }
 
+void OrbitalPoint::capture(const Matrix& C, const Vector& eps_C, const Reel& reel) {
+    if (Ca) {
+        Ca->copy(C);
+        eps->copy(eps_C);
+    } else {
+        Ca = C.clone();
+        eps = std::make_shared<Vector>(eps_C);
+    }
+    fons = reel.fon_state;
+}
+
+void OrbitalPoint::restore(Matrix& C, Vector& eps_C, Reel& reel) const {
+    C.copy(*Ca);
+    eps_C.copy(*eps);
+    reel.fon_state = fons;
+}
+
 void release_fock_workspace(Reel& reel) {
     reel.J_core.reset();
     reel.K_core.reset();
@@ -99,6 +116,9 @@ void release_fock_workspace(Reel& reel) {
     reel.J_act.clear();
     reel.K_act.clear();
     reel.wK_act.clear();
+    reel.J_pair.clear();
+    reel.K_pair.clear();
+    reel.wK_pair.clear();
 
     reel.V_acc_xc.reset();
     reel.Vxc_R.clear();
@@ -112,8 +132,6 @@ void release_fock_workspace(Reel& reel) {
     reel.temp_buffer.reset();
     reel.C_core_buffer.reset();
     reel.c_act_buffer.clear();
-    reel.trah_K.reset();
-    reel.trah_Ca_act_rot.reset();
 }
 
 void release_fock_act(Reel& reel) {

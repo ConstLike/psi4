@@ -13,8 +13,6 @@ ref = {                                                                         
     "uh3 sqrt d01.v": -0.583872940598,                                                     #TEST
     "u4 E_SA": -1.396711390085,                                                            #TEST
     "u4 n": [1.599011808417, 0.388517395769, 0.012470749095],                              #TEST
-    "uh3 TRAH E_SA": -1.737157433234,                                                      #TEST
-    "u4 TRAH E_SA": -1.457659748203,                                                       #TEST
 }                                                                                          #TEST
 
 d = 2.0 * np.cos(np.radians(45.0))
@@ -163,12 +161,10 @@ compare_values(ref["u4 n"], n, 6, "u4 GVB-DIIS: FONs n_a, n_b, n_c")  #TEST
 compare_values([1.0, -1.0, 1.0], s[:3], 12, "u4 GVB-DIIS: root signs of the interior slots (+-+)")  #TEST
 compare_values(1, int(abs(s[3]) == 1.0), "u4 GVB-DIIS: bound slot sign is +-1")  #TEST
 
-# TRAH from the RHF orbitals reaches a lower-E_SA orbital solution; its pattern is the anchored optimum there
-# (h3: (--+), anchor slot 2; u4: (+-?-) with slots 1 and 3 on their bounds).
+# TRAH from the RHF orbitals: the solutions and patterns of GVB-DIIS.
 _, wfn = run({**uh3, **trah}, "h4_rhf.npy")
-compare_values(ref["uh3 TRAH E_SA"], wfn.variable("SCF TOTAL ENERGY"), 9, "h3 TRAH: E_SA")  #TEST
-compare_values([-1.0, -1.0, 1.0], signs(wfn), 12, "h3 TRAH: root signs (--+)")  #TEST
+compare_values(ref["uh3 E_SA"], wfn.variable("SCF TOTAL ENERGY"), 9, "h3 TRAH: E_SA")  #TEST
+compare_values([1.0, -1.0, 1.0], signs(wfn), 12, "h3 TRAH: root signs (+-+)")  #TEST
 _, wfn = run({**u4, **trah}, "h4_rhf.npy")
-s = signs(wfn)
-compare_values(ref["u4 TRAH E_SA"], wfn.variable("SCF TOTAL ENERGY"), 9, "u4 TRAH: E_SA")  #TEST
-compare_values([1.0, -1.0], s[[0, 2]], 12, "u4 TRAH: root signs of the interior slots a, c")  #TEST
+compare_values(ref["u4 E_SA"], wfn.variable("SCF TOTAL ENERGY"), 9, "u4 TRAH: E_SA")  #TEST
+compare_values([1.0, -1.0, 1.0], signs(wfn)[:3], 12, "u4 TRAH: root signs of the interior slots (+-+)")  #TEST

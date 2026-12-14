@@ -30,45 +30,25 @@
 #define REKS_GRADIENT_ENGINE_H
 
 /// @file reks_gradient_engine.h
-/// @brief Assemble combined gradient g(N) and Hessian H(NxN) for TRAH solver
+/// @brief FON gradient g_f and Hessian H_ff of the SA energy per FON block
 ///
-/// N = n_rot + sum_blocks block.count, where:
-///   n_rot        = n_act*(n_act-1)/2
-///   FON blocks   = one per (sector s, generation gen) carrying free FON DOFs;
-///                  block.count = sum over the FON cells c of sa_cassette.geminals_active(s, gen)
-///                  of (width(c) - 1).
+/// FON blocks = one per (sector s, generation gen) carrying free FON DOFs, whose number is the
+/// sum over the FON cells c of sa_cassette.geminals_active(s, gen) of (width(c) - 1).
 ///
 /// FON DOF i of a block = sector_fon_dofs(s, gen, sa_cassette)[i] = (c, comp): the
 /// differentiation variable x_i is occupation comp of FON cell c; the dependent
 /// occupation n_{width(c)-1} = 2 - sum of the free comps is not a DOF. The DOFs run
-/// cell-major with comp ascending. Cells of different families never couple in H_ff.
-///
-/// Components:
-///   g = [g_orb; g_fon(block 0); g_fon(block 1); ...]
-///   H block layout (block-diagonal across FON blocks):
-///       [ H_oo     H_of(b0)  H_of(b1) ... ]
-///       [ H_fo(b0) H_ff(b0)  0        ... ]
-///       [ H_fo(b1) 0         H_ff(b1) ... ]
-///   plus, with environment terms, the dense block H_env[a, b] = tr((dD/dx_a) K (dD/dx_b)).
-///
-/// - g_orb:      orbital gradient from generalized Fock asymmetry
-/// - g_fon(b):   block b's FON gradient via compute_weight_derivs[gen] accumulated
-/// - H_oo:       orbital-orbital Hessian (diagonal regularized; exact 1e+2e for diagnostics)
-/// - H_ff(b):    block b's FON x FON Hessian (diagonal via d2C, off-diag via mixed derivs)
-/// - H_of(b):    orbital x block-b-FON cross-coupling
+/// cell-major with comp ascending. Cells of different families never couple in H_ff
+/// (diagonal via d2C, off-diagonal via mixed derivatives).
 
-#include <algorithm>
 #include <array>
-#include <cmath>
 #include <cstdint>
 #include <vector>
 
 #include "reks_arch.h"
 #include "reks_cassette.h"
 #include "reks_diis_step.h"
-#include "reks_math.h"
 #include "reks_reel.h"
-#include "reks_si_types.h"
 #include "psi4/libmints/matrix.h"
 #include "psi4/libpsi4util/exception.h"
 
@@ -133,24 +113,13 @@ inline int n_free_fon_dofs(int s, int gen, const studio::Cassette& sa_cassette) 
     return n_free_fon_dofs(sa_cassette.fon_families(s), gen, sa_cassette.geminals_active(s, gen));
 }
 
-/// FON blocks {(s, gen, offset, count) : count = n_free_fon_dofs(s, gen) > 0} in lexicographic
-/// (s, gen) order, laid out contiguously from first_offset.
-inline std::vector<studio::FonBlock> fon_blocks_of(const studio::Cassette& sa_cassette, int first_offset) {
+/// FON blocks {(s, gen) : n_free_fon_dofs(s, gen) > 0} in lexicographic (s, gen) order.
+inline std::vector<studio::FonBlock> fon_blocks_of(const studio::Cassette& sa_cassette) {
     std::vector<studio::FonBlock> blocks;
-    int offset = first_offset;
     for (int s = 0; s < sa_cassette.n_sectors(); ++s)
-        for (int gen = 0; gen < sa_cassette.n_generations(); ++gen) {
-            const int count = n_free_fon_dofs(s, gen, sa_cassette);
-            if (count == 0) continue;
-            blocks.push_back(studio::FonBlock{s, gen, offset, count});
-            offset += count;
-        }
+        for (int gen = 0; gen < sa_cassette.n_generations(); ++gen)
+            if (n_free_fon_dofs(s, gen, sa_cassette) > 0) blocks.push_back(studio::FonBlock{s, gen});
     return blocks;
-}
-
-/// One past the last DOF of the joint vector: the end of the last block, first when there is none.
-inline int fon_blocks_end(const std::vector<studio::FonBlock>& b, int first) {
-    return b.empty() ? first : b.back().offset + b.back().count;
 }
 
 /// Free FON occupations of cells `cells` of generation gen of reel.fon_state[s], in fon_dofs order:
@@ -164,31 +133,6 @@ inline std::vector<double> fon_vector(const studio::Reel& reel, const studio::Ca
 inline std::vector<double> fon_vector(const studio::Reel& reel, const studio::Cassette& sa_cassette,
                                       int s, int gen) {
     return fon_vector(reel, sa_cassette, s, gen, sa_cassette.geminals_active(s, gen));
-}
-
-/// Writes the free FONs of block (s, gen) and sets every cell's dependent occupation
-/// n[width-1] = 2 - sum of its free ones.
-inline void set_fon_vector(studio::Reel& reel, const studio::Cassette& sa_cassette, int s, int gen,
-                           const std::vector<double>& fons) {
-    if (static_cast<int>(fons.size()) != n_free_fon_dofs(s, gen, sa_cassette))
-        throw PSIEXCEPTION("set_fon_vector: size does not match FON DOF count");
-    write_free_fons(reel.fon_state[s].layers[gen], sa_cassette.fon_families(s), gen,
-                    sa_cassette.geminals_active(s, gen), fons);
-}
-
-/// FON snapshot indexed by FON block: entry b = fon_vector(reel, sa_cassette, blocks[b].s, blocks[b].gen).
-inline std::vector<std::vector<double>> capture_fons(const studio::Reel& reel, const studio::Cassette& sa_cassette,
-                                                     const std::vector<studio::FonBlock>& blocks) {
-    std::vector<std::vector<double>> out(blocks.size());
-    for (size_t b = 0; b < blocks.size(); ++b) out[b] = fon_vector(reel, sa_cassette, blocks[b].s, blocks[b].gen);
-    return out;
-}
-
-/// Inverse of capture_fons over the blocks both carry.
-inline void restore_fons(studio::Reel& reel, const studio::Cassette& sa_cassette,
-                         const std::vector<studio::FonBlock>& blocks, const std::vector<std::vector<double>>& fons) {
-    for (size_t b = 0; b < fons.size() && b < blocks.size(); ++b)
-        set_fon_vector(reel, sa_cassette, blocks[b].s, blocks[b].gen, fons[b]);
 }
 
 /// Root signs indexed by FON block: entry b = the s arrays of the active geminals of
@@ -214,28 +158,7 @@ inline void restore_root_signs(studio::Reel& reel, const studio::Cassette& sa_ca
     }
 }
 
-/// Result of combined gradient+Hessian computation.
-///
-/// Layout of g (size N = n_rot + sum_blocks block.count):
-///   [0 .. n_rot)                        kappa orbital rotations
-///   [block.offset .. +block.count)      block b's (sector, generation) FON occupations
-///
-/// Same layout for H (row-major NxN). Without environment terms the cross-block
-/// FON x FON blocks are identically zero: within a sector every config reads geminals
-/// of a single generation, and no config reads another sector's geminals. The
-/// environment block couples every pair of variables through the total density.
-struct CombinedGradient {
-    std::vector<studio::FonBlock> fon_blocks;   ///< FON blocks, lexicographic (s, gen) order
-    int N = 0;                                  ///< n_rot + sum_blocks block.count
-    std::vector<double> g;      ///< Combined gradient (size N)
-    std::vector<double> H;      ///< Combined Hessian (size N*N, row-major)
-    /// Diagnostics (filled only when want_diagnostics), one slot per FON block.
-    std::vector<double> hoo_evals_raw;  ///< H_oo eigenvalues
-    std::vector<std::vector<double>> fon_hess_evals;  ///< [block] FON-Hessian eigenvalues
-    std::vector<std::vector<double>> fon_hess_block;  ///< [block] FON-Hessian block (count^2)
-};
-
-/// Static methods assembling gradient and Hessian for TRAH from REKS quantities.
+/// Static methods for the active-active orbital gradient and the FON gradient and Hessian of the SA energy.
 class REKSGradientEngine {
    public:
     /// Extract active-active orbital gradient from generalized Fock matrix.
@@ -332,237 +255,6 @@ class REKSGradientEngine {
         return WeightDerivs{dC_all.data(), d2C_all.data(), n_fon, stride, ++sweep_generation()};
     }
 
-    /// Compute orbital x block-FON cross-Hessian H_of from a WeightDerivs sweep.
-    ///
-    /// H_{(p,q), i} = -2 * sum_L wd.dC_row(i)[L] * G_L(p,q)
-    ///   where G_L(p,q) = n_alpha_Lp * Fa_L[p][q] + n_beta_Lp * Fb_L[p][q]
-    ///                  - n_alpha_Lq * Fa_L[q][p] - n_beta_Lq * Fb_L[q][p]
-    ///
-    /// @return H_of as flat vector (n_rot * n_fon), row-major:
-    ///         H_of[rot_idx * n_fon + fon_idx]
-    /// F_MO_arows_*_L hold the active rows of the per-L MO Fock (row a_idx = MO
-    /// active[a_idx]); only active x active elements are read here.
-    static std::vector<double> cross_hessian_from(const WeightDerivs& wd,
-                                                  const std::vector<SharedMatrix>& F_MO_arows_a_L,
-                                                  const std::vector<SharedMatrix>& F_MO_arows_b_L,
-                                                  const studio::Cassette& sa_cassette,
-                                                  const std::vector<int>& active) {
-        const int n_act   = static_cast<int>(active.size());
-        const int n_rot   = n_act * (n_act - 1) / 2;
-        const int n_fon   = wd.n_fon;
-
-        std::vector<double> H_of(n_rot * n_fon, 0.0);
-        for (int fi = 0; fi < n_fon; ++fi) {
-            const double* dC_acc = wd.dC_row(fi);
-
-            for (int L : sa_cassette.microstates_active) {
-                if (std::abs(dC_acc[L]) < 1e-14) continue;
-                double** Farows_a = F_MO_arows_a_L[L]->pointer(0);
-                double** Farows_b = F_MO_arows_b_L[L]->pointer(0);
-                const auto& m     = sa_cassette.microstate(L);
-                const auto& alpha = m.alpha;
-                const auto& beta  = m.beta;
-
-                int idx = 0;
-                for (int i = 0; i < n_act; ++i) {
-                    for (int j = i + 1; j < n_act; ++j) {
-                        const int ai = active[i];
-                        const int aj = active[j];
-                        const int na_i = alpha[i];
-                        const int nb_i = beta[i];
-                        const int na_j = alpha[j];
-                        const int nb_j = beta[j];
-
-                        const double G_L = na_i * Farows_a[i][aj] + nb_i * Farows_b[i][aj]
-                                         - na_j * Farows_a[j][ai] - nb_j * Farows_b[j][ai];
-
-                        H_of[idx * n_fon + fi] += -2.0 * dC_acc[L] * G_L;
-                        ++idx;
-                    }
-                }
-            }
-        }
-        return H_of;
-    }
-
-    /// Diagonal of the frozen-Fock 1e active-active orbital Hessian.
-    ///
-    /// H_oo[(i,j),(i,j)] ~ -2 * sum_L C_L *
-    ///     [ (n_alpha_Li - n_alpha_Lj) * (Fa_L[ai][ai] - Fa_L[aj][aj])
-    ///     + (n_beta_Li  - n_beta_Lj)  * (Fb_L[ai][ai] - Fb_L[aj][aj]) ]
-    /// Sign and terms are the r1 == r2 case of compute_orbital_hessian_exact's A1e.
-    static std::vector<double> compute_orbital_hessian_diag(const std::vector<SharedMatrix>& F_MO_arows_a_L,
-                                                            const std::vector<SharedMatrix>& F_MO_arows_b_L,
-                                                            const std::vector<double>& C_L,
-                                                            const studio::Cassette& sa_cassette,
-                                                            const std::vector<int>& active) {
-        const int n_act = static_cast<int>(active.size());
-        const int n_rot = n_act * (n_act - 1) / 2;
-
-        std::vector<double> H_diag(n_rot, 0.0);
-
-        for (int L : sa_cassette.microstates()) {
-            if (std::abs(C_L[L]) < 1e-14) continue;
-
-            double** Farows_a = F_MO_arows_a_L[L]->pointer(0);
-            double** Farows_b = F_MO_arows_b_L[L]->pointer(0);
-            const auto& m     = sa_cassette.microstate(L);
-            const auto& alpha = m.alpha;
-            const auto& beta  = m.beta;
-
-            int idx = 0;
-            for (int i = 0; i < n_act; ++i) {
-                for (int j = i + 1; j < n_act; ++j) {
-                    const int ai = active[i];
-                    const int aj = active[j];
-                    const int na_i = alpha[i];
-                    const int nb_i = beta[i];
-                    const int na_j = alpha[j];
-                    const int nb_j = beta[j];
-
-                    const double d_na = na_i - na_j;
-                    const double d_nb = nb_i - nb_j;
-                    const double d_ea = Farows_a[i][ai] - Farows_a[j][aj];
-                    const double d_eb = Farows_b[i][ai] - Farows_b[j][aj];
-
-                    H_diag[idx] += -2.0 * C_L[L] * (d_na * d_ea + d_nb * d_eb);
-                    ++idx;
-                }
-            }
-        }
-        return H_diag;
-    }
-
-    /// Active-active orbital Hessian at fixed FON.
-    ///
-    /// H_oo[(i,j),(p,q)] = d(g_orb_ij) / d(kappa_pq) = -2*sym(A1e) + 4*sym(A2e),
-    ///   sym(M)_{r1,r2} = 1/2 (M_{r1,r2} + M_{r2,r1})
-    ///
-    /// A1e_{(ij),(pq)} = sum_L C_L sum_sigma (n_sigma_iL - n_sigma_jL)
-    ///   [ d_iq F_L^sigma[p,j] - d_ip F_L^sigma[q,j]
-    ///   + d_jq F_L^sigma[i,p] - d_jp F_L^sigma[i,q] ]                  (F_L frozen)
-    /// A2e_{(ij),(pq)} = sum_L C_L sum_{sigma,sigma'} (n_sigma_iL - n_sigma_jL)
-    ///   (n_sigma'_pL - n_sigma'_qL)
-    ///   * 1/2 [ (ij|qp) - d_{sigma sigma'} x_alpha (ip|qj) + (ij|pq) - d_{sigma sigma'} x_alpha (iq|pj) ]
-    ///
-    /// (ab|cd) is the chemist active-MO ERI eri.at(a,b,c,d); F_L^sigma[p,j] reads
-    /// F_MO_arows_sigma_L[L] row p (active order), column active[j] (absolute MO).
-    /// The 2e response is exact because the REKS 2-RDM is determinantal: the active
-    /// Fock response under active rotation collapses to occupation-difference products.
-    /// A1e/A2e are built non-symmetric, then symmetrized (the energy Hessian needs the
-    /// symmetric part). x_alpha is the hybrid exact-exchange coefficient (1 for HF): the
-    /// microstate Fock scales K by it, so the A2e exchange kernel does too; Coulomb is
-    /// unscaled. The XC-kernel density response of a density functional enters through
-    /// hoo_xc, the n_rot x n_rot block REKS::compute_active_xc_hessian builds grid-direct
-    /// (null for HF or a functional without XC).
-    ///
-    /// @param eri Active-MO ERI tiles; must cover every canonical pair (k<=l) over the
-    ///            active orbitals, n_act*(n_act+1)/2 tiles.
-    /// @return H_oo as flat n_rot*n_rot row-major (symmetric).
-    static std::vector<double> compute_orbital_hessian_exact(
-        const std::vector<SharedMatrix>& F_MO_arows_a_L,
-        const std::vector<SharedMatrix>& F_MO_arows_b_L,
-        const std::vector<double>& C_L,
-        const ActiveEriTiles& eri,
-        const studio::Cassette& sa_cassette,
-        const std::vector<int>& active,
-        double x_alpha,
-        const std::vector<double>* hoo_xc = nullptr) {
-
-        const int n_act = static_cast<int>(active.size());
-        const int n_rot = n_act * (n_act - 1) / 2;
-
-        std::vector<std::pair<int, int>> rot_pairs(n_rot);
-        {
-            int idx = 0;
-            for (int i = 0; i < n_act; ++i)
-                for (int j = i + 1; j < n_act; ++j)
-                    rot_pairs[idx++] = {i, j};
-        }
-
-        std::vector<double> A1e(n_rot * n_rot, 0.0);
-        std::vector<double> A2e(n_rot * n_rot, 0.0);
-
-        // Transcription of the A1e/A2e sums above. Outer: microstate L, weight CL=C_L[L],
-        // occupations alpha[.]/beta[.] = n_{a,b}_L. r1=(i,j) and r2=(p,q) are the coupled
-        // rotation pairs -> entry (r1,r2). Occupation differences become dn{a,b}_ij =
-        // n_iL-n_jL and dn{a,b}_pq = n_pL-n_qL; the A1e Kronecker deltas d_ab become the
-        // (i==q)/(i==p)/(j==q)/(j==p) guards; the A2e d_{sigma sigma'} is the same-spin vs
-        // opposite-spin split (coul-exch vs coul). A1e/A2e accumulate per (r1,r2); the
-        // final loop forms H_oo = -2*sym(A1e) + 4*sym(A2e).
-        for (int L : sa_cassette.microstates()) {
-            const double CL = C_L[L];
-            if (std::abs(CL) < 1e-14) continue;
-
-            double** Fa = F_MO_arows_a_L[L]->pointer(0);
-            double** Fb = F_MO_arows_b_L[L]->pointer(0);
-            const auto& alpha = sa_cassette.microstate(L).alpha;
-            const auto& beta  = sa_cassette.microstate(L).beta;
-
-            for (int r1 = 0; r1 < n_rot; ++r1) {
-                const int i = rot_pairs[r1].first;
-                const int j = rot_pairs[r1].second;
-                const int dna_ij = static_cast<int>(alpha[i]) - static_cast<int>(alpha[j]);
-                const int dnb_ij = static_cast<int>(beta[i])  - static_cast<int>(beta[j]);
-                if (dna_ij == 0 && dnb_ij == 0) continue;
-
-                for (int r2 = 0; r2 < n_rot; ++r2) {
-                    const int p = rot_pairs[r2].first;
-                    const int q = rot_pairs[r2].second;
-
-                    // A1e: frozen-Fock 1e response (index rotation of g_orb).
-                    double a1 = 0.0;
-                    if (dna_ij != 0) {
-                        double f = 0.0;
-                        if (i == q) f += Fa[p][active[j]];
-                        if (i == p) f -= Fa[q][active[j]];
-                        if (j == q) f += Fa[i][active[p]];
-                        if (j == p) f -= Fa[i][active[q]];
-                        a1 += dna_ij * f;
-                    }
-                    if (dnb_ij != 0) {
-                        double f = 0.0;
-                        if (i == q) f += Fb[p][active[j]];
-                        if (i == p) f -= Fb[q][active[j]];
-                        if (j == q) f += Fb[i][active[p]];
-                        if (j == p) f -= Fb[i][active[q]];
-                        a1 += dnb_ij * f;
-                    }
-                    A1e[r1 * n_rot + r2] += CL * a1;
-
-                    // A2e: 2e Hxc density response (determinantal 2-RDM).
-                    const int dna_pq = static_cast<int>(alpha[p]) - static_cast<int>(alpha[q]);
-                    const int dnb_pq = static_cast<int>(beta[p])  - static_cast<int>(beta[q]);
-                    if ((dna_pq != 0) || (dnb_pq != 0)) {
-                        const double coul = 0.5 * (eri.at(i, j, q, p) + eri.at(i, j, p, q));
-                        const double exch = 0.5 * x_alpha * (eri.at(i, p, q, j) + eri.at(i, q, p, j));
-                        double a2 = 0.0;
-                        a2 += dna_ij * dna_pq * (coul - exch);  // (alpha, alpha)
-                        a2 += dna_ij * dnb_pq * coul;           // (alpha, beta)
-                        a2 += dnb_ij * dna_pq * coul;           // (beta, alpha)
-                        a2 += dnb_ij * dnb_pq * (coul - exch);  // (beta, beta)
-                        A2e[r1 * n_rot + r2] += CL * a2;
-                    }
-                }
-            }
-        }
-
-        std::vector<double> H_oo(n_rot * n_rot, 0.0);
-        for (int r1 = 0; r1 < n_rot; ++r1) {
-            for (int r2 = 0; r2 < n_rot; ++r2) {
-                const double a1_sym = 0.5 * (A1e[r1 * n_rot + r2] + A1e[r2 * n_rot + r1]);
-                const double a2_sym = 0.5 * (A2e[r1 * n_rot + r2] + A2e[r2 * n_rot + r1]);
-                H_oo[r1 * n_rot + r2] = -2.0 * a1_sym + 4.0 * a2_sym;
-            }
-        }
-        if (hoo_xc && !hoo_xc->empty()) {
-            if (static_cast<int>(hoo_xc->size()) != n_rot * n_rot)
-                throw PSIEXCEPTION("compute_orbital_hessian_exact: XC kernel block size mismatch.");
-            for (int k = 0; k < n_rot * n_rot; ++k) H_oo[k] += (*hoo_xc)[k];
-        }
-        return H_oo;
-    }
-
     /// g_fon[i] = sum_L wd.dC_row(i)[L] * E_L[L]
     static std::vector<double> fon_gradient_from(const WeightDerivs& wd,
                                                  const studio::Cassette& sa_cassette,
@@ -646,143 +338,6 @@ class REKSGradientEngine {
         const std::vector<int>& cells = sa_cassette.geminals_active(s, gen);
         return fon_hessian_from(accumulate_weight_derivs(s, gen, cells, sa_cassette, fons), s, gen, cells,
                                 sa_cassette, fons, E_L);
-    }
-
-    /// Assemble the combined gradient and Hessian (layout: CombinedGradient).
-    ///
-    /// @param F_gen             Generalized Fock matrix
-    /// @param reel              Reel (provides per-sector FON snapshots)
-    /// @param sa_cassette       SA cassette (per-sector config sublists, active subsets)
-    /// @param F_MO_arows_a_L   Per-microstate alpha MO Fock active rows
-    /// @param F_MO_arows_b_L   Per-microstate beta MO Fock active rows
-    /// @param E_L           Microstate energies
-    /// @param C_L           Microstate weights
-    /// @param active            Active MO indices (absolute, 0-based)
-    /// @param want_diagnostics  Fill the raw Hessian arrays (hoo_evals_raw and the
-    ///                          per-block fon_hess_evals/fon_hess_block).
-    /// @param active_eri        Active-MO ERI tiles over every canonical pair (k<=l):
-    ///                          H_oo is the 1e + 2e orbital Hessian; with null or empty
-    ///                          tiles H_oo is the frozen-Fock 1e diagonal.
-    /// @param x_alpha           Hybrid exact-exchange coefficient.
-    /// @param hoo_xc            XC-kernel block of H_oo (n_rot x n_rot), null or empty
-    ///                          for HF content.
-    /// @param hess_env          Environment block tr((dD/dx_a) K (dD/dx_b)) over the whole
-    ///                          joint vector (N x N), added to H; null or empty without
-    ///                          environment terms.
-    static CombinedGradient compute(SharedMatrix                       F_gen,
-                                    studio::Reel&                        reel,
-                                    const studio::Cassette&              sa_cassette,
-                                    const std::vector<SharedMatrix>&   F_MO_arows_a_L,
-                                    const std::vector<SharedMatrix>&   F_MO_arows_b_L,
-                                    const std::vector<double>&         E_L,
-                                    const std::vector<double>&         C_L,
-                                    const std::vector<int>&            active,
-                                    bool                               want_diagnostics,
-                                    const ActiveEriTiles*              active_eri,
-                                    double                             x_alpha,
-                                    const std::vector<double>*         hoo_xc = nullptr,
-                                    const std::vector<double>*         hess_env = nullptr) {
-        const int n_act  = static_cast<int>(active.size());
-        const int n_rot  = n_act * (n_act - 1) / 2;
-
-        // FON blocks after the n_rot orbital rotations.
-        CombinedGradient result;
-        result.fon_blocks = fon_blocks_of(sa_cassette, n_rot);
-        const int N = fon_blocks_end(result.fon_blocks, n_rot);
-        result.N = N;
-        result.g.assign(N, 0.0);
-        result.H.assign(N * N, 0.0);
-        result.fon_hess_evals.assign(result.fon_blocks.size(), {});
-        result.fon_hess_block.assign(result.fon_blocks.size(), {});
-
-        auto g_orb = extract_orbital_gradient(F_gen, active);
-        for (int i = 0; i < n_rot; ++i) result.g[i] = g_orb[i];
-
-        // H_oo: the 1e + 2e active-active orbital Hessian when the ERI tiles are given
-        // (indefinite where the ensemble energy is a saddle -- the step solver follows
-        // every mode to its own stationary value); otherwise the frozen-Fock 1e diagonal,
-        // |h| floored at H_oo_min.
-        if (n_rot > 0 && active_eri && !active_eri->empty()) {
-            auto H_oo_exact = compute_orbital_hessian_exact(F_MO_arows_a_L, F_MO_arows_b_L,
-                                                            C_L, *active_eri, sa_cassette,
-                                                            active, x_alpha, hoo_xc);
-            for (int i = 0; i < n_rot; ++i)
-                for (int j = 0; j < n_rot; ++j) result.H[i * N + j] = H_oo_exact[i * n_rot + j];
-        } else {
-            auto H_oo_diag = compute_orbital_hessian_diag(F_MO_arows_a_L, F_MO_arows_b_L,
-                                                          C_L, sa_cassette, active);
-            constexpr double H_oo_min = 0.1;
-            for (int i = 0; i < n_rot; ++i) {
-                const double h = H_oo_diag[i];
-                result.H[i * N + i] = std::max(std::abs(h), H_oo_min);
-            }
-        }
-
-        // Per-block FON contributions: g_fon(b), H_ff(b) diagonal block, H_of(b)
-        // orbital cross-coupling. Each block reads its own sector's FON snapshot.
-        for (size_t bi = 0; bi < result.fon_blocks.size(); ++bi) {
-            const studio::FonBlock& blk = result.fon_blocks[bi];
-            const int nf  = blk.count;
-            if (nf == 0) continue;
-            const int off = blk.offset;
-            const int gen = blk.gen;
-            const studio::FONSnapshot& fons = reel.fon_state[blk.s];
-
-            const std::vector<int>& cells = sa_cassette.geminals_active(blk.s, gen);
-            const WeightDerivs wd = accumulate_weight_derivs(blk.s, gen, cells, sa_cassette, fons);
-
-            auto g_fon = fon_gradient_from(wd, sa_cassette, E_L);
-            for (int k = 0; k < nf; ++k) result.g[off + k] = g_fon[k];
-
-            auto H_ff = fon_hessian_from(wd, blk.s, gen, cells, sa_cassette, fons, E_L);
-            for (int i = 0; i < nf; ++i)
-                for (int j = 0; j < nf; ++j)
-                    result.H[(off + i) * N + (off + j)] = H_ff[i * nf + j];
-
-            auto H_of = cross_hessian_from(wd, F_MO_arows_a_L, F_MO_arows_b_L,
-                                           sa_cassette, active);
-            // Mirrored into the (off+k, i) transpose entry to keep H symmetric.
-            for (int i = 0; i < n_rot; ++i)
-                for (int k = 0; k < nf; ++k) {
-                    const double v = H_of[i * nf + k];
-                    result.H[i * N + (off + k)] = v;
-                    result.H[(off + k) * N + i] = v;
-                }
-        }
-
-        if (hess_env && !hess_env->empty()) {
-            if (hess_env->size() != result.H.size())
-                throw PSIEXCEPTION("REKSGradientEngine::compute: environment block size mismatch.");
-            for (size_t k = 0; k < result.H.size(); ++k) result.H[k] += (*hess_env)[k];
-        }
-
-        // Diagnostics off the assembled H: spectrum of the exact H_oo block, spectrum and
-        // copy of each FON block.
-        if (want_diagnostics) {
-            // n x n diagonal block of H starting at off, row-major.
-            auto diagonal_block = [&](int off, int n) {
-                std::vector<double> B(static_cast<size_t>(n) * n);
-                for (int i = 0; i < n; ++i)
-                    for (int j = 0; j < n; ++j) B[i * n + j] = result.H[(off + i) * N + (off + j)];
-                return B;
-            };
-            std::vector<double> evals, evecs;
-            if (n_rot > 0 && active_eri && !active_eri->empty()) {
-                std::vector<double> H_oo = diagonal_block(0, n_rot);
-                lapack_diagonalize(H_oo.data(), n_rot, evals, evecs);
-                result.hoo_evals_raw = evals;
-            }
-            for (size_t bi = 0; bi < result.fon_blocks.size(); ++bi) {
-                const studio::FonBlock& blk = result.fon_blocks[bi];
-                if (blk.count == 0) continue;
-                std::vector<double> H_ff = diagonal_block(blk.offset, blk.count);
-                lapack_diagonalize(H_ff.data(), blk.count, evals, evecs);  // leaves H_ff intact
-                result.fon_hess_evals[bi] = evals;
-                result.fon_hess_block[bi] = std::move(H_ff);
-            }
-        }
-
-        return result;
     }
 };
 

@@ -183,14 +183,14 @@ psi4.set_options({
 })
 
 
-def check_state(wfn, root, n_elec, label):
-    name = lambda prop: f"SSR ROOT {root} (IN CASSETTE 0) {prop}"
+def check_state(wfn, root, n_elec, label, cassette=0):
+    name = lambda prop: f"SSR ROOT {root} (IN CASSETTE {cassette}) {prop}"
     ip = np.asarray(wfn.array_variable(name("EKT IONIZATION ENERGIES"))).flatten()
     pole = np.asarray(wfn.array_variable(name("EKT POLE STRENGTHS"))).flatten()
     occ = np.asarray(wfn.array_variable(name("EKT NATURAL OCCUPATIONS"))).flatten()
     d_ao = np.asarray(wfn.array_variable(name("DYSON ORBITALS")))
     d_mo = np.asarray(wfn.array_variable(name("MO DYSON ORBITALS")))
-    P = np.asarray(wfn.array_variable(f"SSR ROOT {root} (IN CASSETTE 0) RELAXED DENSITY"))
+    P = np.asarray(wfn.array_variable(name("RELAXED DENSITY")))
     S = np.asarray(wfn.S())
     # MO basis of the EKT exports
     C = np.asarray(wfn.array_variable("SA-REKS ORBITALS"))
@@ -292,19 +292,24 @@ base = {
     "diis": False,
     "level_shift": 0.6,
     "level_shift_adapt": True,
-    # GVB-DIIS limit-cycles on this ensemble
     "reks_use_trah": True,
     "reks_gvb_diis": False,
-    "guess": "SAD",
+    "guess": "read",
     "reks": [2, 2],
     "sa_reks_configs": ["PPS1", "OSS1"],
     "sa_reks_weights": [1.0, 0.0],
     "reks_ekt": True,
 }
 
+# Seed with a correlated pair (n_a = 1.32): GVB-DIIS CFM from SAD; from SAD itself TRAH keeps n_a = 2.
+psi4.set_options(dict(base, guess="SAD", reks_use_trah=False, reks_gvb_diis=True, reks_diis_formulation="CFM",
+                      reks_ekt=False, si_reks_configs=[[]]))
+energy("hf", return_wfn=True)[1].to_file("lih_pair")
+psi4.core.clean_options()
+
 # SI root 0
 psi4.set_options(dict(base, si_reks_configs=[["PPS1"]], si_reks_property_for=[["S0"]]))
-e, wfn_si = energy("hf", return_wfn=True)
+e, wfn_si = energy("hf", restart_file="lih_pair.npy", return_wfn=True)
 ip_si = np.asarray(wfn_si.array_variable("SSR ROOT 0 (IN CASSETTE 0) EKT IONIZATION ENERGIES")).flatten()
 pole_si = np.asarray(wfn_si.array_variable("SSR ROOT 0 (IN CASSETTE 0) EKT POLE STRENGTHS")).flatten()
 occ_si = np.asarray(wfn_si.array_variable("SSR ROOT 0 (IN CASSETTE 0) EKT NATURAL OCCUPATIONS")).flatten()
@@ -312,7 +317,7 @@ occ_si = np.asarray(wfn_si.array_variable("SSR ROOT 0 (IN CASSETTE 0) EKT NATURA
 # ensemble, no SI cassette
 psi4.core.clean_options()
 psi4.set_options(dict(base, si_reks_configs=[[]]))
-e, wfn_sa = energy("hf", return_wfn=True)
+e, wfn_sa = energy("hf", restart_file="lih_pair.npy", return_wfn=True)
 ip_sa = np.asarray(wfn_sa.array_variable("SA-REKS EKT IONIZATION ENERGIES")).flatten()
 pole_sa = np.asarray(wfn_sa.array_variable("SA-REKS EKT POLE STRENGTHS")).flatten()
 occ_sa = np.asarray(wfn_sa.array_variable("SA-REKS EKT NATURAL OCCUPATIONS")).flatten()
@@ -406,29 +411,6 @@ reks_npy = seed("c2h4_reks44_grad_dfsg1_R2.320")
 e, wfn = psi4.energy("bhhlyp", restart_file=reks_npy, return_wfn=True)
 
 
-def check_cassette_state(wfn, root, cassette, n_elec, label):
-    name = lambda prop: f"SSR ROOT {root} (IN CASSETTE {cassette}) {prop}"
-    ip = np.asarray(wfn.array_variable(name("EKT IONIZATION ENERGIES"))).flatten()
-    pole = np.asarray(wfn.array_variable(name("EKT POLE STRENGTHS"))).flatten()
-    occ = np.asarray(wfn.array_variable(name("EKT NATURAL OCCUPATIONS"))).flatten()
-    d_ao = np.asarray(wfn.array_variable(name("DYSON ORBITALS")))
-    d_mo = np.asarray(wfn.array_variable(name("MO DYSON ORBITALS")))
-    P = np.asarray(wfn.array_variable(f"SSR ROOT {root} (IN CASSETTE {cassette}) RELAXED DENSITY"))
-    S = np.asarray(wfn.S())
-    # MO basis of the EKT exports
-    C = np.asarray(wfn.array_variable("SA-REKS ORBITALS"))
-
-    compare_integers(1, int(np.all(np.isfinite(ip))), f"{label}: IPs finite")  #TEST
-    compare_integers(1, int(np.all(np.diff(ip) >= 0.0)), f"{label}: IPs ascending")  #TEST
-    compare_integers(1, int(np.all(pole > 0.0) and np.all(pole <= 1.1)), f"{label}: poles in (0, 1.1]")  #TEST
-    compare_values(0.5 * float(occ.sum()), float(pole.sum()), 1.0e-10, f"{label}: pole sum = tr(D_kept)/2")  #TEST
-    compare_values(float(n_elec), float(np.einsum("mn,mn", P, S)), 1.0e-8, f"{label}: tr(P_relax S) = N")  #TEST
-    compare_values(0.0, float(np.max(np.abs(d_ao - C @ d_mo))), 1.0e-9, f"{label}: Dyson AO = Ca Dyson MO")  #TEST
-    norms = np.einsum("mk,mn,nk->k", d_ao, S, d_ao)
-    compare_values(0.0, float(np.max(np.abs(norms - pole))), 1.0e-8, f"{label}: Dyson S-norms = poles")  #TEST
-    return ip, pole
-
-
 REF = {  #TEST
     (0, 0): (0.2805337588, 0.6980934859),  #TEST
     (1, 0): (0.2693669863, 0.7729937595),  #TEST
@@ -436,7 +418,7 @@ REF = {  #TEST
 }  #TEST
 first = {}
 for cassette, root in ((0, 0), (1, 0), (1, 4)):
-    ip, pole = check_cassette_state(wfn, root, cassette, 16, f"(4,4) cassette {cassette} S{root}")
+    ip, pole = check_state(wfn, root, 16, f"(4,4) cassette {cassette} S{root}", cassette)
     first[(cassette, root)] = ip[0]
     compare_values(REF[(cassette, root)][0], ip[0], 1.0e-5, f"(4,4) cassette {cassette} S{root}: first IP")  #TEST
     compare_values(REF[(cassette, root)][1], pole[0], 1.0e-5, f"(4,4) cassette {cassette} S{root}: first pole")  #TEST

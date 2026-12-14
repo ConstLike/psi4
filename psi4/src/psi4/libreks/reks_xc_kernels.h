@@ -64,12 +64,11 @@
 namespace psi {
 namespace vmicro {
 
-// The block's local AO rows of columns [p0, p0 + n_p) of C_subset into columns
-// [c0, c0 + n_p) of Cloc.
+// Cloc[ml][c0 + p] = C_subset_p[function_map[ml]][p], ml < nlocal, p < n_p.
 inline void gather_local_rows(int nlocal, int n_p, const std::vector<int>& function_map, double** C_subset_p,
-                              double** Cloc, int c0, int p0 = 0) {
+                              double** Cloc, int c0) {
     for (int ml = 0; ml < nlocal; ++ml) {
-        const double* src = C_subset_p[function_map[ml]] + p0;
+        const double* src = C_subset_p[function_map[ml]];
         double* dst = Cloc[ml] + c0;
         for (int p = 0; p < n_p; ++p) dst[p] = src[p];
     }
@@ -1167,60 +1166,49 @@ inline void scatter_local_rows(int nq, int nlocal, int nbf, const std::vector<in
 /// trial density of a microstate is a sum over its occupied orbitals of
 ///   rho_o = 2 lam_o chi_o,  grad rho_o = 2 (grad lam_o chi_o + lam_o grad chi_o),
 ///   t_o = 2 grad lam_o . grad chi_o   (meta-GGA, t = 2 tau),
-/// summed once over the core class and kept per active orbital. The column's lam covers
-/// the occupied window [lo, lo + n) and sits at columns [lam0, lam0 + n) of the lam rows,
-/// occupied MO o at lam0 + o - lo; orbitals outside the window contribute nothing. pc
+/// summed once over the core class and kept per active orbital. The column's lam sits at
+/// columns [lam0, lam0 + Ncore + nact) of the lam rows, occupied MO o at lam0 + o. pc
 /// holds [1+nact][ng][max_points] with ng = coef_channel_count(ansatz): value, (x, y, z), (t).
-inline void response_pieces(int npoints, int Ncore, int nact, int lo, int n, int ansatz, int max_points,
+inline void response_pieces(int npoints, int Ncore, int nact, int ansatz, int max_points,
                             double** chi, double** chix, double** chiy, double** chiz,
                             double** lam, double** lamx, double** lamy, double** lamz, int lam0, double* pc) {
     const int ng = coef_channel_count(ansatz);
     const size_t cls_stride = (size_t)ng * max_points;
     std::fill(pc, pc + (size_t)(1 + nact) * cls_stride, 0.0);
-    // Window ranges: core orbitals [lo, c1), active orbitals Ncore + i for i in [a0, a1);
-    // orbital o reads chi column o and lam column o - lo of the window.
-    const int c1 = std::min(Ncore, lo + n);
-    const int a0 = std::max(0, lo - Ncore);
-    const int a1 = std::max(a0, std::min(nact, lo + n - Ncore));
     for (int P = 0; P < npoints; ++P) {
         const double* ch = chi[P];
         const double* lm = lam[P] + lam0;
         double* core = pc + P;
-        for (int o = lo; o < c1; ++o) core[0] += 2.0 * lm[o - lo] * ch[o];
-        for (int i = a0; i < a1; ++i) {
+        for (int o = 0; o < Ncore; ++o) core[0] += 2.0 * lm[o] * ch[o];
+        for (int i = 0; i < nact; ++i) {
             const int o = Ncore + i;
-            pc[(size_t)(1 + i) * cls_stride + P] = 2.0 * lm[o - lo] * ch[o];
+            pc[(size_t)(1 + i) * cls_stride + P] = 2.0 * lm[o] * ch[o];
         }
         if (ansatz >= 1) {
             const double* cx = chix[P]; const double* cy = chiy[P]; const double* cz = chiz[P];
             const double* lx = lamx[P] + lam0; const double* ly = lamy[P] + lam0; const double* lz = lamz[P] + lam0;
-            for (int o = lo; o < c1; ++o) {
-                const int w = o - lo;
-                core[max_points] += 2.0 * (lx[w] * ch[o] + lm[w] * cx[o]);
-                core[2 * max_points] += 2.0 * (ly[w] * ch[o] + lm[w] * cy[o]);
-                core[3 * max_points] += 2.0 * (lz[w] * ch[o] + lm[w] * cz[o]);
+            for (int o = 0; o < Ncore; ++o) {
+                core[max_points] += 2.0 * (lx[o] * ch[o] + lm[o] * cx[o]);
+                core[2 * max_points] += 2.0 * (ly[o] * ch[o] + lm[o] * cy[o]);
+                core[3 * max_points] += 2.0 * (lz[o] * ch[o] + lm[o] * cz[o]);
             }
-            for (int i = a0; i < a1; ++i) {
+            for (int i = 0; i < nact; ++i) {
                 const int o = Ncore + i;
-                const int w = o - lo;
                 double* pi = pc + (size_t)(1 + i) * cls_stride + P;
-                pi[max_points] = 2.0 * (lx[w] * ch[o] + lm[w] * cx[o]);
-                pi[2 * max_points] = 2.0 * (ly[w] * ch[o] + lm[w] * cy[o]);
-                pi[3 * max_points] = 2.0 * (lz[w] * ch[o] + lm[w] * cz[o]);
+                pi[max_points] = 2.0 * (lx[o] * ch[o] + lm[o] * cx[o]);
+                pi[2 * max_points] = 2.0 * (ly[o] * ch[o] + lm[o] * cy[o]);
+                pi[3 * max_points] = 2.0 * (lz[o] * ch[o] + lm[o] * cz[o]);
             }
         }
         if (ansatz >= 2) {
             const double* cx = chix[P]; const double* cy = chiy[P]; const double* cz = chiz[P];
             const double* lx = lamx[P] + lam0; const double* ly = lamy[P] + lam0; const double* lz = lamz[P] + lam0;
-            for (int o = lo; o < c1; ++o) {
-                const int w = o - lo;
-                core[4 * max_points] += 2.0 * (lx[w] * cx[o] + ly[w] * cy[o] + lz[w] * cz[o]);
-            }
-            for (int i = a0; i < a1; ++i) {
+            for (int o = 0; o < Ncore; ++o)
+                core[4 * max_points] += 2.0 * (lx[o] * cx[o] + ly[o] * cy[o] + lz[o] * cz[o]);
+            for (int i = 0; i < nact; ++i) {
                 const int o = Ncore + i;
-                const int w = o - lo;
                 pc[(size_t)(1 + i) * cls_stride + 4 * max_points + P] =
-                    2.0 * (lx[w] * cx[o] + ly[w] * cy[o] + lz[w] * cz[o]);
+                    2.0 * (lx[o] * cx[o] + ly[o] * cy[o] + lz[o] * cz[o]);
             }
         }
     }

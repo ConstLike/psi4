@@ -529,18 +529,16 @@ BlockBasis block_prologue(PointFunctions& pworker, const std::shared_ptr<BlockOP
     return b;
 }
 
-/// lam = phi CY_occ of ncols response columns side by side on a block over the occupied
-/// window [lo, lo + n): column c's CY_occ columns of the window (null columns are skipped
-/// and left as they were, never read) gathered into columns [c n, (c+1) n) of ClocY, one
-/// product per basis component into lam4 [ng][npoints][ncols n] (row pointers rows;
-/// view = value, x, y, z as in chi_rows).
-void build_column_lam(int npoints, int nlocal, int lo, int n, int ansatz, int coll_funcs, int ncols,
+/// lam = phi CY_occ for ncols response columns side by side over the n_p occupied MOs.
+/// Column c's CY_occ (null: skipped, ClocY columns untouched) fills ClocY columns
+/// [c n_p, (c+1) n_p); lam4 is [ng][npoints][ncols n_p]; rows/view as in chi_rows.
+void build_column_lam(int npoints, int nlocal, int n_p, int ansatz, int coll_funcs, int ncols,
                       double** const* CY_p, const std::vector<int>& function_map, double** phi, double** phix,
                       double** phiy, double** phiz, double** ClocY, double* lam4, double** rows, double*** view) {
     const int ng = (ansatz >= 1) ? 4 : 1;
-    const int width = ncols * n;
+    const int width = ncols * n_p;
     for (int c = 0; c < ncols; ++c)
-        if (CY_p[c]) gather_local_rows(nlocal, n, function_map, CY_p[c], ClocY, c * n, lo);
+        if (CY_p[c]) gather_local_rows(nlocal, n_p, function_map, CY_p[c], ClocY, c * n_p);
     chi_rows(lam4, ng, npoints, width, rows, view);
     chi_from_cloc(npoints, nlocal, width, ansatz, coll_funcs, phi, phix, phiy, phiz, ClocY, view[0], view[1], view[2],
                   view[3]);
@@ -823,12 +821,8 @@ void MicrostateXC::build_response_scratch(const ResponseScratch::Shape& shape) {
     const int nsd = shape.n_strings + 1;
     const int gsd = (ansatz >= 1) ? nsd : 1;
     const int tsd = (ansatz >= 2) ? nsd : 1;
-    // Response sweep: the occupied window sizes the lam columns and the projected rows;
-    // its core rows decide the shared-core projection. The pattern sweep spans n_p.
-    const int win_n = response ? shape.win_n : n_p;
-    const int win_core = response ? std::max(0, std::min(Ncore, shape.win_lo + win_n) - shape.win_lo) : Ncore;
-    const bool shared_core = shared_core_rows(win_core, ansatz);
-    const int nq = ncols * win_n;
+    const bool shared_core = shared_core_rows(Ncore, ansatz);
+    const int nq = ncols * n_p;
     build_on_threads(shape.num_threads, [&](int t) {
         auto& ts = sc.threads[t];
         ts.Cloc = std::make_shared<Matrix>("Cloc", max_functions, n_p);
@@ -844,9 +838,9 @@ void MicrostateXC::build_response_scratch(const ResponseScratch::Shape& shape) {
         if (response) {
             if (shared_core) {
                 ts.core_work = std::make_shared<CoreRowWork>();
-                ts.core_work->allocate(max_points, max_functions, win_core);
+                ts.core_work->allocate(max_points, max_functions, Ncore);
             }
-            ts.Q4 = std::make_shared<Matrix>("Q4", nb * max_points, shared_core ? ncols * (win_n - win_core) : nq);
+            ts.Q4 = std::make_shared<Matrix>("Q4", nb * max_points, shared_core ? ncols * nact : nq);
             ts.wa = std::make_shared<Matrix>("wa", nq, max_functions);
             ts.ClocY = std::make_shared<Matrix>("ClocY", max_functions, nq);
             ts.lam4.resize((size_t)nb * max_points * nq);
@@ -1811,8 +1805,7 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
 }
 
 void MicrostateXC::compute_response(const MicrostateSet& set, const std::vector<ResponseColumn>& cols,
-                                    const MicrostateKernelMemo* memo, std::vector<SharedMatrix>& rows,
-                                    OccupiedWindow window) {
+                                    const MicrostateKernelMemo* memo, std::vector<SharedMatrix>& rows) {
     const int ncols = static_cast<int>(cols.size());
     const int nmo = set.Ca->colspi()[0];
     const int n_p = set.Ncore + set.nact;
@@ -1820,13 +1813,7 @@ void MicrostateXC::compute_response(const MicrostateSet& set, const std::vector<
     const int Ncore = set.Ncore;
     const int n_micro = static_cast<int>(set.occ_a.size());
     const int ansatz = functional_->ansatz();
-    // Occupied window: lam columns read, rows produced, and the core rows among them.
-    const int win_lo = window.lo;
-    const int win_n = (window.n < 0) ? n_p - win_lo : window.n;
-    // The row projection numbers the active classes from the first active row of the
-    // window, so a window starts in the core or at the first active MO and ends within n_p.
-    const int win_core = std::max(0, std::min(Ncore, win_lo + win_n) - win_lo);
-    const bool shared_core = shared_core_rows(win_core, ansatz);
+    const bool shared_core = shared_core_rows(Ncore, ansatz);
     const int nslices = kernel_slice_count(ansatz);
     const int max_functions = grid_->max_functions();
     const int max_points = grid_->max_points();
@@ -1834,7 +1821,7 @@ void MicrostateXC::compute_response(const MicrostateSet& set, const std::vector<
     const int ng = coef_channel_count(ansatz);  // point coefficients per class: a0 (+ ax, ay, az) (+ a_t)
 
     rows.assign(ncols, nullptr);
-    for (int c = 0; c < ncols; ++c) rows[c] = std::make_shared<Matrix>("Vx rows", win_n, nmo);
+    for (int c = 0; c < ncols; ++c) rows[c] = std::make_shared<Matrix>("Vx rows", n_p, nmo);
     if (ncols == 0 || n_micro == 0) return;
 
     // Column payloads; only the microstates some column uses are resolved and visited.
@@ -1873,8 +1860,6 @@ void MicrostateXC::compute_response(const MicrostateSet& set, const std::vector<
     shape.n_keys = 0;
     shape.n_ao = 0;
     shape.n_slots = n_slots;
-    shape.win_lo = win_lo;
-    shape.win_n = win_n;
     shape.n_grad = 0;
     shape.natom = 0;
     shape.max_points = max_points;
@@ -1898,20 +1883,17 @@ void MicrostateXC::compute_response(const MicrostateSet& set, const std::vector<
     const double cutoff = v2_rho_cutoff_;
     const size_t cls_stride = (size_t)ng * max_points;          // one class's coefficient rows
     const size_t col_stride = (size_t)(1 + nact) * cls_stride;   // one column's classes
-    // The core class of the window: without core rows its pieces are zero and its class
-    // rows are not projected, so the class terms leave it out.
-    const bool core_terms = (win_core > 0);
+    // Without core MOs the pieces of the core class are zero: the class terms leave it out.
+    const bool core_terms = (Ncore > 0);
     CoefLayout planar;
     planar.set_stride = col_stride;
     planar.cls_stride = cls_stride;
     planar.pt_stride = 1;
     planar.comp_stride = max_points;
 
-    // Weighted-AO occupied rows of every column over the window, [ncols][win_n][nbf],
-    // shared by the threads: a block's rows are scattered in under one lock per column,
-    // so only same-column scatters collide (the scatter is win_n nlocal adds against the
-    // win_n nlocal npoints of the projection before it).
-    std::vector<double> wrows((size_t)ncols * win_n * nbf_, 0.0);
+    // Weighted-AO occupied rows of every column, [ncols][n_p][nbf], shared by the threads;
+    // a block's rows are scattered in under one lock per column.
+    std::vector<double> wrows((size_t)ncols * n_p * nbf_, 0.0);
     std::vector<std::mutex> col_lock(ncols);
 
     std::vector<ResponseSplit> split_t(num_threads_);
@@ -2017,19 +1999,17 @@ void MicrostateXC::compute_response(const MicrostateSet& set, const std::vector<
                 evaluate_string_pairs(kw, chunk, npoints, ansatz, eval_pairs, sd, eval_routes, xs);
             }
 
-            // Rank-structured part of every column: lam = phi CY_occ over the occupied
-            // window (all columns in one product) and the class products of
-            // response_pieces; the class accumulators of every column start from zero.
+            // Rank-structured part of every column: lam = phi CY_occ (all columns in one
+            // product) and the class products of response_pieces; the class accumulators
+            // of every column start from zero.
             mark = std::chrono::steady_clock::now();
             if (any_Z)
-                build_column_lam(npoints, nlocal, win_lo, win_n, ansatz, b.coll_funcs, ncols, CY_p.data(),
-                                 function_map, phi, phix, phiy, phiz, ClocY, ts.lam4.data(), ts.lam_rows.data(),
-                                 lam_view);
+                build_column_lam(npoints, nlocal, n_p, ansatz, b.coll_funcs, ncols, CY_p.data(), function_map, phi,
+                                 phix, phiy, phiz, ClocY, ts.lam4.data(), ts.lam_rows.data(), lam_view);
             for (int c = 0; c < ncols; ++c) {
                 if (!has_Z[c]) continue;
-                response_pieces(npoints, Ncore, nact, win_lo, win_n, ansatz, max_points, chi, chix, chiy, chiz,
-                                lam_view[0], lam_view[1], lam_view[2], lam_view[3], c * win_n,
-                                pieces + (size_t)c * col_stride);
+                response_pieces(npoints, Ncore, nact, ansatz, max_points, chi, chix, chiy, chiz, lam_view[0],
+                                lam_view[1], lam_view[2], lam_view[3], c * n_p, pieces + (size_t)c * col_stride);
             }
             zero_rows(acc, (size_t)ncols * (1 + nact) * ng, max_points, npoints);
             split.pieces += seconds_since(mark);
@@ -2112,25 +2092,24 @@ void MicrostateXC::compute_response(const MicrostateSet& set, const std::vector<
             mark = std::chrono::steady_clock::now();
 
             // The class rows of every column: a wide core projects through its shared
-            // coefficients with the active rows apart; a narrow window otherwise projects as
-            // one set of rows.
+            // coefficients with the active rows apart; a narrow one projects with them as one
+            // set of rows.
             if (shared_core) {
-                const int win_act = win_n - win_core;
-                project_core_rows(npoints, nlocal, win_core, ansatz, ncols, acc, planar, win_lo, b.coll_funcs, phi,
-                                  phix, phiy, phiz, chi, chix, chiy, chiz, n_p, *ts.core_work, win_n, 0,
+                project_core_rows(npoints, nlocal, Ncore, ansatz, ncols, acc, planar, 0, b.coll_funcs, phi,
+                                  phix, phiy, phiz, chi, chix, chiy, chiz, n_p, *ts.core_work, n_p, 0,
                                   ts.wa->pointer());
-                project_class_rows(npoints, nlocal, win_act, 0, ansatz, ncols, acc, planar, win_lo + win_core,
+                project_class_rows(npoints, nlocal, nact, 0, ansatz, ncols, acc, planar, Ncore,
                                    b.coll_funcs, max_functions, phi, phix, phiy, phiz, nullptr, chi, chix, chiy, chiz,
-                                   ts.Q4->pointer(), ncols * win_act, win_n, win_core, ts.wa->pointer());
+                                   ts.Q4->pointer(), ncols * nact, n_p, Ncore, ts.wa->pointer());
             } else {
-                project_class_rows(npoints, nlocal, win_n, win_core, ansatz, ncols, acc, planar, win_lo, b.coll_funcs,
+                project_class_rows(npoints, nlocal, n_p, Ncore, ansatz, ncols, acc, planar, 0, b.coll_funcs,
                                    max_functions, phi, phix, phiy, phiz, nullptr, chi, chix, chiy, chiz,
-                                   ts.Q4->pointer(), ncols * win_n, win_n, 0, ts.wa->pointer());
+                                   ts.Q4->pointer(), ncols * n_p, n_p, 0, ts.wa->pointer());
             }
             for (int c = 0; c < ncols; ++c) {
                 std::lock_guard<std::mutex> guard(col_lock[c]);
-                scatter_local_rows(win_n, nlocal, nbf_, function_map, ts.wa->pointer() + (size_t)c * win_n,
-                                   wrows.data() + (size_t)c * win_n * nbf_);
+                scatter_local_rows(n_p, nlocal, nbf_, function_map, ts.wa->pointer() + (size_t)c * n_p,
+                                   wrows.data() + (size_t)c * n_p * nbf_);
             }
             split.project += seconds_since(mark);
         }
@@ -2151,7 +2130,7 @@ void MicrostateXC::compute_response(const MicrostateSet& set, const std::vector<
 
     // The MO projection rows[c] = W_c Ca.
     for (int c = 0; c < ncols; ++c)
-        C_DGEMM('N', 'N', win_n, nmo, nbf_, 1.0, wrows.data() + (size_t)c * win_n * nbf_, nbf_, Ca_p[0], nmo, 0.0,
+        C_DGEMM('N', 'N', n_p, nmo, nbf_, 1.0, wrows.data() + (size_t)c * n_p * nbf_, nbf_, Ca_p[0], nmo, 0.0,
                 rows[c]->pointer()[0], nmo);
     timer_off("REKS: xc response sweep");
 }
@@ -2607,12 +2586,12 @@ std::vector<SharedMatrix> MicrostateXC::compute_gradient(const MicrostateSet& se
             // rank-structured part; the class accumulators start from zero.
             mark = std::chrono::steady_clock::now();
             if (any_Z)
-                build_column_lam(npoints, nlocal, 0, n_p, ansatz, coll_funcs, n_resp, CY_p.data(), function_map, phi,
+                build_column_lam(npoints, nlocal, n_p, ansatz, coll_funcs, n_resp, CY_p.data(), function_map, phi,
                                  phix, phiy, phiz, ClocY, ts.lam4.data(), ts.lam_rows.data(), lam_view);
             for (int t = 0; t < ntargets; ++t) {
                 const int r = resp_index[t];
                 if (r < 0 || !has_Z[t]) continue;
-                response_pieces(npoints, Ncore, nact, 0, n_p, ansatz, max_points, chi, chix, chiy, chiz, lam_view[0],
+                response_pieces(npoints, Ncore, nact, ansatz, max_points, chi, chix, chiy, chiz, lam_view[0],
                                 lam_view[1], lam_view[2], lam_view[3], r * n_p, pieces + (size_t)r * tgtR);
             }
             zero_rows(accD, (size_t)n_resp * (1 + nact) * ngD, max_points, npoints);

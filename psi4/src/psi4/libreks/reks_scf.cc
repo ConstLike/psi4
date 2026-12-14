@@ -290,7 +290,8 @@ void build_jk_cache(
     SharedMatrix&                 K_at_c_occ,
     SharedMatrix&                 wK_at_c_occ,
     SharedMatrix                  G_out,
-    bool                          pair_k_demand) {
+    bool                          pair_k_demand,
+    const std::vector<std::pair<int, int>>& active_pairs) {
     timer_on("REKS: build_jk_cache");
     const int nso       = Ca->rowspi()[0];
     const int nmo       = Ca->colspi()[0];
@@ -382,21 +383,40 @@ void build_jk_cache(
     if (Ncore > 0) C_left.push_back(C_core);
     for (int i = 0; i < n_active; ++i) C_left.push_back(c_act[i]);
     if (build_c_occ) C_left.push_back(C_occ_cache);
+    // u_ij = (c_i + c_j) / sqrt 2 of the active pairs.
+    const int pair_slot = c_occ_slot + (build_c_occ ? 1 : 0);
+    for (const auto& [i, j] : active_pairs) {
+        auto u = c_act[i]->clone();
+        u->add(c_act[j]);
+        u->scale(std::sqrt(0.5));
+        C_left.push_back(u);
+    }
     jk.compute();
+
+    // M[(c_i c_j^T + c_j c_i^T) / 2] = M[u_ij u_ij^T] - (M[c_i c_i^T] + M[c_j c_j^T]) / 2.
+    auto refresh_pairs = [&](std::vector<SharedMatrix>& dst, const std::vector<SharedMatrix>& src,
+                             const std::vector<SharedMatrix>& act) {
+        refresh_vec(dst, src, pair_slot, static_cast<int>(active_pairs.size()));
+        for (size_t r = 0; r < active_pairs.size(); ++r) {
+            dst[r]->axpy(-0.5, act[active_pairs[r].first]);
+            dst[r]->axpy(-0.5, act[active_pairs[r].second]);
+        }
+    };
 
     // JK::compute allocates K_/wK_ only for tasks requested via set_do_K/set_do_wK.
     const bool have_wK = jk.get_do_wK();
 
-    // Clone JK output into reel per-orbital cache.
     const auto& J_ref = jk.J();
     if (Ncore > 0) refresh_one(reel.J_core, J_ref[0]);
     else           reel.J_core.reset();
     refresh_vec(reel.J_act, J_ref, core_present, n_active);
+    refresh_pairs(reel.J_pair, J_ref, reel.J_act);
     if (have_K) {
         const auto& K_ref = jk.K();
         if (Ncore > 0) refresh_one(reel.K_core, K_ref[0]);
         else           reel.K_core.reset();
         refresh_vec(reel.K_act, K_ref, core_present, n_active);
+        refresh_pairs(reel.K_pair, K_ref, reel.K_act);
     } else {
         // K_core enters the Fock alone, so the K-only pass leaves it absent.
         reel.K_core.reset();
@@ -407,6 +427,7 @@ void build_jk_cache(
         if (Ncore > 0) refresh_one(reel.wK_core, wK_ref[0]);
         else           reel.wK_core.reset();
         refresh_vec(reel.wK_act, wK_ref, core_present, n_active);
+        refresh_pairs(reel.wK_pair, wK_ref, reel.wK_act);
     } else {
         reel.wK_core.reset();
         reel.wK_act.clear();
@@ -421,6 +442,36 @@ void build_jk_cache(
         form_closed_shell_G(G_out, J_at_c_occ, K_at_c_occ, wK_at_c_occ, functional, jk.get_wcombine());
     }
     timer_off("REKS: build_jk_cache");
+}
+
+void turn_jk_cache(studio::Reel& reel, const std::vector<std::pair<int, int>>& active_pairs, const Matrix& V) {
+    const int n_active = V.rowdim();
+    double** Vp = V.pointer(0);
+    std::vector<std::pair<int, int>> index(n_active);
+    for (int i = 0; i < n_active; ++i) index[i] = {i, i};
+    index.insert(index.end(), active_pairs.begin(), active_pairs.end());
+
+    // M'_ab = sum_c V_ca V_cb M_cc + sum_(c < d) (V_ca V_db + V_da V_cb) M_cd.
+    auto turn = [&](std::vector<SharedMatrix>& act, std::vector<SharedMatrix>& pair) {
+        if (act.empty()) return;
+        std::vector<SharedMatrix> M(act);
+        M.insert(M.end(), pair.begin(), pair.end());
+        std::vector<SharedMatrix> out(M.size());
+        for (size_t t = 0; t < M.size(); ++t) {
+            const auto& [a, b] = index[t];
+            out[t] = std::make_shared<Matrix>(M[t]->name(), M[t]->rowspi(), M[t]->colspi());
+            for (size_t s = 0; s < M.size(); ++s) {
+                const auto& [c, d] = index[s];
+                const double w = c == d ? Vp[c][a] * Vp[c][b] : Vp[c][a] * Vp[d][b] + Vp[d][a] * Vp[c][b];
+                if (w != 0.0) out[t]->axpy(w, M[s]);
+            }
+        }
+        std::copy(out.begin(), out.begin() + n_active, act.begin());
+        std::copy(out.begin() + n_active, out.end(), pair.begin());
+    };
+    turn(reel.J_act, reel.J_pair);
+    turn(reel.K_act, reel.K_pair);
+    turn(reel.wK_act, reel.wK_pair);
 }
 
 void form_closed_shell_G(const SharedMatrix& G, const SharedMatrix& J, const SharedMatrix& K,
@@ -1063,15 +1114,15 @@ void compute_gamma_vectors(int                        Ncore,
     };
 
     // Diagonal of the 2e orbital Hessian on the pair (i,j), SA-averaged over the
-    // microstates with weight C_L. Setting r2 = r1 in A2e (reks_gradient_engine.h)
-    // collapses its ERIs onto the pair quantities held here, (ij|ij) = K_ij and
-    // (ii|jj) = J_ij, so with dna = na_i - na_j and dnb = nb_i - nb_j:
+    // microstates with weight C_L. On the diagonal its ERIs are the pair quantities
+    // held here, (ij|ij) = K_ij and (ii|jj) = J_ij; with dna = na_i - na_j and
+    // dnb = nb_i - nb_j:
     //   coul = K_ij,  exch = x_alpha (J_ij + K_ij) / 2
     //   gamma_ij = 2 sum_L C_L [ (dna^2 + dnb^2)(coul - exch) + 2 dna dnb coul ]
     // coul carries full weight for every functional; exact exchange enters the energy
     // at x_alpha and leaves the curvature scaled the same way. Not represented: the
     // erf-attenuated exchange of a range-separated functional (no (pp|kk)_omega slot),
-    // and the XC kernel -- the same limits A2e itself carries.
+    // and the XC kernel.
     auto compute_gamma = [&](int i_loc, int j_loc, double J_ij, double K_ij) -> double {
         const double coul = K_ij;
         const double exch = 0.5 * x_alpha * (J_ij + K_ij);

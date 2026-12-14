@@ -29,98 +29,181 @@
 #ifndef REKS_TRAH_H
 #define REKS_TRAH_H
 
-#include "reks_arch.h"
-#include "reks_cassette.h"
-#include "reks_env_response.h"
+#include "reks_cpreks.h"
 #include "reks_reel.h"
-#include "reks_si_types.h"
-#include "reks_stage.h"
-#include "reks_trah_solver.h"
 #include "psi4/libmints/matrix.h"
+#include "psi4/libmints/vector.h"
 
-#include <array>
 #include <functional>
-#include <utility>
+#include <memory>
 #include <vector>
 
 namespace psi {
 namespace reks {
 
-/// Inputs of one TrahDriver::step call; the references are valid for that call only.
-struct TrahStepContext {
+/// One evaluated point (orbitals with relaxed FONs) for TrahSolver::on_point; the references are valid for that
+/// call only.
+struct TrahPointContext {
     int iteration;
-    const std::vector<int>& active;                        ///< active MO indices (absolute, 0-based)
-    const studio::Cassette& sa_cassette;
-    studio::Reel& reel;                                    ///< E_L, C_L, F_MO_arows_*_L read; fon_state, trah_K, trah_Ca_act_rot written
-    const std::array<double, studio::kMaxGen>& fon_lower;  ///< REKS_<G>_FON per generation, < 0 = unset
-    double fon_margin;                                     ///< FON box [fon_lower or margin, 2 - margin]
-    SharedMatrix Ca;                                       ///< MO coefficients; active columns rotated in place
-    int Ncore;
-    double x_alpha;                                        ///< hybrid exact-exchange coefficient
-    bool read_guess;                                       ///< READ MO guess and a READ FON guess present on entry
-    bool has_guess_Ca;                                     ///< READ MO guess present (print only)
-    bool gvb_active;                                       ///< GVB-DIIS active (print only)
-    int n_sa_microstates;                                  ///< print only
-    StageBucket* stage;                                    ///< bucket of the "combined_step" stage; null = off
-    double e_convergence = 0.0;                            ///< E_CONVERGENCE: energy scale of a negative-curvature step
-
-    std::function<SharedMatrix()> build_F_gen;             ///< generalized Fock at the current MOs, after the FON seed
-    /// Active-MO ERI tiles for the given canonical active pairs (p <= q).
-    std::function<ActiveEriTiles(const std::vector<std::pair<int, int>>&)> active_eri;
-    std::function<std::vector<double>()> xc_hessian;       ///< XC-kernel act-act Hessian block (empty for HF)
-    std::function<std::vector<char>()> aa_frozen;          ///< same-role aa rotations (i<j packing), not stepped
-    /// The environment terms on the orbitals and weights of the frame; a frame without terms
-    /// when the run has none.
-    std::function<EnvFrame()> env_frame;
+    double E_SA;
+    /// source[p]: the column of the stepped orbitals that the FON relaxation left in column p.
+    const std::vector<int>& source;
+    bool pattern_changed;            ///< a root sign pattern changed in the FON relaxation
+    const studio::Reel& reel;        ///< fon_state read
+    const SharedMatrix& Ca;
+    const SharedVector& eps;
+    const SharedMatrix& F_reks;      ///< AO coupling Fock of the point
+    const studio::SameRoleFrame& frame;  ///< the same pairs at every point of a run; Phi = 0 at the point
+    std::function<std::unique_ptr<cpreks::SaJacobian>()> build_operator;
 };
 
-/// Environment block of the joint Hessian, N x N row-major, N = n_rot + sum of blocks' counts:
-///   H_env[a, b] = tr((dD/dx_a) K (dD/dx_b)),   K = sum_terms dV/dD,
-///   dD/dkappa_pq = (f_q - f_p) (c_p c_q^T + c_q c_p^T),   dD/dn_v = sum_i (df_i/dn_v) c_i c_i^T,
-/// rotations in p < q packing, FON variables in the order of blocks (offsets set). One env_response
-/// call over the densities of the coordinates a with skip[a] == 0, in the active window: with
-/// R_b = f_u (C^T K[dD/dx_b] C)[u, i],
-///   H_env[(p, q), b] = 2 (R_b[q, p] - R_b[p, q]),   H_env[v, b] = FON channel of column b.
-/// Rows and columns of the skipped coordinates are zero. Symmetrized; asymmetry, when given,
-/// receives max|H - H^T| of the block before that (start it at 0).
-std::vector<double> environment_hessian(EnvFrame frame, const studio::Cassette& sa_cassette,
-                                        const studio::Reel& reel, const std::vector<studio::FonBlock>& blocks,
-                                        int N, const std::vector<char>& skip, double* asymmetry = nullptr);
-
-/// Projected-gradient residual of the FONs, ||P(n - g) - n||, g = dE/dn, P the projection onto the FON
-/// box of fon_block_specs with lo = fon_lower[gen] if set, else margin, and budget 2 - margin.
-/// n - g inside the box -> |g|; FON on its bound with g pointing outward -> 0; otherwise the distance
-/// from n to the bound.
-double kkt_fon_gradient_norm(const std::vector<studio::FonBlock>& fon_blocks,
-                             const std::array<double, studio::kMaxGen>& fon_lower, double fon_margin,
-                             const studio::Cassette& sa_cassette, const studio::Reel& reel);
-
-/// Ca(:, Ncore:Ncore+n_act) <- Ca(:, Ncore:Ncore+n_act) U, U n_act x n_act; scratch nso x n_act,
-/// allocated when null.
-void rotate_active_columns(Matrix& Ca, int Ncore, int n_act, const Matrix& U, SharedMatrix& scratch);
-
-/// Joint kappa+FON trust-region step to the stationary point of E_SA: KKT elimination of
-/// bound-locked FON, same-role aa projection, |lambda| rebuild of the minimization block
-/// (intra-geminal rotations and all FON), READ boundary-trap escape.
-class TrahDriver {
+/// Trust-region second-order solver for the stationary points of Et(C) = min_x E_SA(C, x), the SA-REKS energy with
+/// relaxed FONs x, over the orbital rotations C exp(K(s)).
+///
+/// Step at an accepted point, gt and Ht of cpreks::SaJacobian, in an orthonormal space V (k vectors), W = Ht V:
+///   V^T W = U diag(w) U^T,   X = V U,   b = X^T gt,
+///   held     |b_i| <= tol / sqrt(k):  y_i = 0
+///   kept     w_i < 0, b_i (x_i . s) < 0 for the last accepted step s, and
+///            { (x_i . s)^2 > |s|^2 / 2,  2 d_i sgn(x_i . s) > |w_i| |x_i . s| }  or  |F^T x_i|^2 > 1/2,
+///            d_i = x_i . u - (Ht x_i) . s,   u = gt - gt_old + 1/2 [s, Gam_old],   F the modes kept at the point before
+///   uphill   w_i < 0, not kept
+///   y_i = -sg_i b_i / (|w_i| + mu),   sg_i = -1 uphill, +1 otherwise,   mu >= 0 the smallest with |y| <= h.
+/// The sign of the curvature decides, so at mu = 0 the step is the Newton step whatever the index of the solution.
+/// V grows from gt by residuals of the shifted equations, preconditioned with the signed diagonal of Ht, until
+/// |res| <= eta |gt|, eta = min(0.5, 0.9 (|gt| / |gt_old|)^2) and not below 0.5 tol / |gt|.
+///
+/// Acceptance of the next point: m_i = b_i y_i + w_i y_i^2 / 2,  q = |dE - sum m_i| / sum |m_i| < 1 with the energy
+/// difference dE, or with dE = 1/2 (gt_old + gt_new) . s when the first fails (the Fock matrix of a seminumerical
+/// exchange is not the exact derivative of its energy). h follows q.
+///
+/// With a studio::SameRoleFrame the rotations f follow the others, o, along Phi = 0, and the equations are gt_o = 0:
+///   V in o,   t = (1 + Z) V c the rotation of the orbitals,   W = At (1 + Z) V,   At of cpreks::AEffEngine,
+///   V^T W = S + N, symmetric and antisymmetric part,   S = U diag(w) U^T,   b = X^T gt_o,   u = gt_o - gt_o,old,
+///   [ diag(sg_i (|w_i| + mu)) + U^T N U ] y = -b  over the modes not held,
+///   m = gt . t + t . At t / 2,   q = |dE - m| / (sum |m_i| + |m - sum m_i|),
+/// the second test with dE = 1/2 (gt_old + gt_new) . t. |gt| stands for |gt_o|, s for the part of t in o.
+///
+/// Reference: Conn, A. R.; Gould, N. I. M.; Toint, P. L. Trust-Region Methods; SIAM: Philadelphia, 2000.
+class TrahSolver {
    public:
-    /// Fresh trust-region state with the starting radius.
-    void configure();
+    explicit TrahSolver(double d_conv) : d_conv_(d_conv) {}
 
-    /// One step: writes ctx.reel.fon_state and rotates the active columns of ctx.Ca.
-    void step(TrahStepContext& ctx);
+    /// Density threshold: a point is stationary at |gt|_F <= tol = nmo d_conv.
+    void set_threshold(double d_conv) { d_conv_ = d_conv; }
+    double tolerance(int nmo) const { return nmo * d_conv_; }
+    /// The next point is accepted without a test, with the first radius and no memory of the points before.
+    void restart();
 
-    /// Objective redefined (root sign pattern changed): drops the previous step's energy, gradient
-    /// and predictions, so the next step does not update the trust radius from them; the trust
-    /// radius and the first-call seed flag stay.
-    void reset_history();
+    /// Takes the point that followed the last step(); true when it is accepted. An accepted point with a step
+    /// between it and the last one holds its operator until step().
+    bool on_point(const TrahPointContext& ctx);
+    /// Core and active rows of K(s), K(t) with a frame, for the step from the accepted point; null when |gt| <= tol,
+    /// where the point is evaluated again. Frees the operator.
+    SharedMatrix step(int iteration);
+    /// Frees the operator without a step.
+    void release_operator() { op_.reset(); }
 
-    /// The last step carried a component along a negative-curvature mode of the minimization block.
-    [[nodiscard]] bool negative_curvature_step() const { return nc_step_; }
+    /// True when the last point was rejected.
+    bool rejected() const { return rejected_; }
+    /// True when |gt| <= tol at the accepted point.
+    bool stationary() const { return gn_ <= tol_; }
+    /// True when a rejection left no radius above sqrt(eps): no further step is possible from the accepted point.
+    bool exhausted() const { return exhausted_; }
+
+    /// Accepted point: orbitals, eps, FONs with root signs; its AO coupling Fock; |gt|_F.
+    const studio::OrbitalPoint& point() const { return point_; }
+    const SharedMatrix& F_reks() const { return F_reks_; }
+    double gradient_norm() const { return gn_; }
+
+    int n_points() const { return n_points_; }
+    int n_rejected() const { return n_rejected_; }
+    int n_products() const { return n_products_; }
 
    private:
-    TRAHState state_;
-    bool nc_step_ = false;
+    using Columns = std::vector<std::vector<double>>;
+
+    /// Predicted energy change of the last step (sum m_i or m); denominator of q; |s|; true when mu > 0.
+    struct Model {
+        double sum = 0.0;
+        double size = 0.0;
+        double step = 0.0;
+        bool bounded = false;
+    };
+    /// Step equations solved in the space V.
+    struct Solution {
+        std::vector<double> c;     ///< step in V: s = V c
+        std::vector<double> res;   ///< residual of the shifted equations without its held part
+        double res_norm = 0.0;
+        double mu = 0.0;
+        bool all_held = true;
+        Columns kept;              ///< kept modes in V
+        Model model;
+        int n_negative = 0, n_uphill = 0, n_held = 0;
+    };
+
+    /// q of the energy change dE; 0 when the predicted change is below the rounding of the energy.
+    double model_error(double dE) const;
+    /// h from q of an accepted point.
+    void update_radius(double q);
+    /// Rejects the last point: h = |s| / 4.
+    void reject();
+    /// Stores the point with its operator and empties V; s, u and the kept modes of the last step are carried to its
+    /// rotation space unless its columns or root signs are not those of the step (relabelled).
+    void accept(const TrahPointContext& ctx, std::unique_ptr<cpreks::SaJacobian> op, bool relabelled);
+
+    Solution solve() const;
+    /// Grows V until the inner residual is met.
+    Solution grow();
+    /// t = (1 + Z) s.
+    std::vector<double> with_frame(std::vector<double> s) const;
+    /// Column of W for the column v of V: Ht v, At (1 + Z) v with a frame.
+    std::vector<double> product(const std::vector<double>& v) const;
+    /// Appends t, orthonormalized to V, with its product; false when nothing of it is left.
+    bool add(std::vector<double> t);
+    /// V, W <- V Q, W Q with Q an orthonormal basis of the solution, the last vector of V and the kept modes;
+    /// T <- Q^T T Q, and Q^T of the components in V.
+    void collapse(const Solution& sol);
+
+    double d_conv_;
+    double tol_ = 0.0;
+    double h_ = kFirstRadius;
+    double eta_ = kLargestEta;
+    bool first_ = true;
+    bool rejected_ = false;
+    bool exhausted_ = false;
+
+    /// Accepted point.
+    studio::OrbitalPoint point_;
+    SharedMatrix F_reks_;
+    double E_ = 0.0;
+    double gn_ = 0.0;
+    cpreks::RotationSpace space_;
+    std::vector<double> gt_;
+    SharedMatrix Gam_;               ///< antisymmetric matrix of the orbital gradient at fixed FONs
+    std::vector<double> diag_;
+    std::vector<int> f_;             ///< positions in space_ of the frame rotations
+    Columns Z_;                      ///< Z row of each of f_ over space_, zero at f_
+    Columns V_, W_, T_;              ///< T = V^T W, by rows; V zero at f_
+    std::vector<double> Vg_;         ///< V^T gt
+    std::vector<double> Vs_, Vu_, Ws_;  ///< V^T s, V^T u, W^T s of s_old_, u_old_; empty without them
+    Columns VF_;                     ///< V^T f for each f of F_old_
+    std::unique_ptr<cpreks::SaJacobian> op_;
+
+    /// Step t from the accepted point and the modes kept in it, over space_.
+    std::vector<double> step_;
+    Columns kept_;
+    Model model_;
+
+    /// Memory of the step that led to the accepted point, over space_: s, u and F; s empty: none.
+    std::vector<double> s_old_, u_old_;
+    Columns F_old_;
+
+    int n_points_ = 0;
+    int n_rejected_ = 0;
+    int n_products_ = 0;
+
+    static constexpr double kFirstRadius = 0.4;
+    static constexpr double kLargestEta = 0.5;
 };
 
 }  // namespace reks

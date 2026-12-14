@@ -199,8 +199,8 @@ void PolarizerDiis::prune() {
     gram_ = std::move(g);
 }
 
-EnvRows env_response(const EnvFrame& frame, int n, const std::function<SharedMatrix(int)>& density, int col0,
-                     int ncol, bool span, bool pol) {
+EnvRows env_response(const EnvFrame& frame, int n, const std::function<SharedMatrix(int)>& density, bool span,
+                     bool pol) {
     EnvRows out;
     out.rows.resize(static_cast<size_t>(n));
     out.fon.resize(static_cast<size_t>(n));
@@ -247,7 +247,7 @@ EnvRows env_response(const EnvFrame& frame, int n, const std::function<SharedMat
         X.clear();
 
         for (int c = 0; c < nc; ++c) {
-            // half = dV C_occ (dV symmetric); T[u][w] = (C_occ^T dV C)[u][col0 + w].
+            // half = dV C_occ (dV symmetric); rows = C_occ^T dV C.
             C_DGEMM('N', 'N', nso, n_p, nso, 1.0, dV[c]->pointer(0)[0], nso, frame.C_occ->pointer(0)[0], n_p, 0.0,
                     half->pointer(0)[0], n_p);
             if (pol)
@@ -267,9 +267,9 @@ EnvRows env_response(const EnvFrame& frame, int n, const std::function<SharedMat
                                       : blk[static_cast<size_t>(p) * na + q] + blk[static_cast<size_t>(q) * na + p];
             }
             dV[c].reset();
-            auto rows = std::make_shared<Matrix>("env rows", n_p, ncol);
-            C_DGEMM('T', 'N', n_p, ncol, nso, 1.0, half->pointer(0)[0], n_p, frame.C->pointer(0)[0] + col0, nmo, 0.0,
-                    rows->pointer(0)[0], ncol);
+            auto rows = std::make_shared<Matrix>("env rows", n_p, nmo);
+            C_DGEMM('T', 'N', n_p, nmo, nso, 1.0, half->pointer(0)[0], n_p, frame.C->pointer(0)[0], nmo, 0.0,
+                    rows->pointer(0)[0], nmo);
 
             // FON channel: sum_i (df_i/dn_v) c_i^T dV c_i.
             std::vector<double> diag(static_cast<size_t>(frame.n_active));
@@ -283,15 +283,15 @@ EnvRows env_response(const EnvFrame& frame, int n, const std::function<SharedMat
 
             // rows <- blockdiag(2 I_core, G) rows.
             double** Rp = rows->pointer(0);
-            for (int u = 0; u < frame.Ncore; ++u) C_DSCAL(ncol, 2.0, Rp[u], 1);
+            for (int u = 0; u < frame.Ncore; ++u) C_DSCAL(nmo, 2.0, Rp[u], 1);
             if (frame.pol.diagonal) {
                 for (int i = 0; i < frame.n_active; ++i)
-                    C_DSCAL(ncol, frame.pol.G[static_cast<size_t>(i) * frame.n_active + i], Rp[frame.Ncore + i], 1);
+                    C_DSCAL(nmo, frame.pol.G[static_cast<size_t>(i) * frame.n_active + i], Rp[frame.Ncore + i], 1);
             } else if (frame.n_active > 0) {
-                act.resize(static_cast<size_t>(frame.n_active) * ncol);
+                act.resize(static_cast<size_t>(frame.n_active) * nmo);
                 C_DCOPY(act.size(), Rp[frame.Ncore], 1, act.data(), 1);
-                C_DGEMM('N', 'N', frame.n_active, ncol, frame.n_active, 1.0, const_cast<double*>(frame.pol.G.data()),
-                        frame.n_active, act.data(), ncol, 0.0, Rp[frame.Ncore], ncol);
+                C_DGEMM('N', 'N', frame.n_active, nmo, frame.n_active, 1.0, const_cast<double*>(frame.pol.G.data()),
+                        frame.n_active, act.data(), nmo, 0.0, Rp[frame.Ncore], nmo);
             }
             out.rows[c0 + c] = rows;
             out.fon[c0 + c] = std::move(fon);
@@ -334,7 +334,7 @@ EnvRows kernel_images(const EnvFrame& frame, const KernelBasis& basis, bool span
             basis.active_block(c, A);
             return frame.active_density(A);
         },
-        0, frame.C->colspi()[0], span, pol);
+        span, pol);
 }
 
 }  // namespace reks

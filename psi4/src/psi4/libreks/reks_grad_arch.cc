@@ -223,6 +223,15 @@ static std::vector<double> coeff_row(const SIResult& res, int m) {
     return std::vector<double>(first, first + res.n_states);
 }
 
+std::array<std::vector<SaVar>, kMaxGen> sa_fon_vars(const Cassette& sa_cassette) {
+    std::array<std::vector<SaVar>, kMaxGen> vars;
+    for (int s = 0; s < sa_cassette.n_sectors(); ++s)
+        for (int gen = 0; gen < kMaxGen; ++gen)
+            for (const FonDof& d : reks::sector_fon_dofs(s, gen, sa_cassette))
+                vars[gen].push_back(SaVar{s, d.g, d.comp});
+    return vars;
+}
+
 // Deck assembly, in order: targets, NAC pairs, followed target, v-range.
 GradDeck make_grad_deck(const Catalog& catalog,
                         const Cassette& sa_cassette,
@@ -423,15 +432,12 @@ GradDeck make_grad_deck(const Catalog& catalog,
     }
 
     // v-range, per run sector s (own FON snapshot fon_state[s]).
-    // SA variables: the free FON DOFs the SCF moves in sector s.
+    // SA variables: sa_fon_vars.
     // Relax variables: relax_groups over the sector's SI pool (all its SI
     // cassettes) with the sector's SA geminals frozen.
     // The dependent occupation n_{width-1} = 2 - sum of the free comps of a
     // geminal carries no variable. A variable is a FON cell (gen, c) of the sector's families.
-    for (int s = 0; s < sa_cassette.n_sectors(); ++s)
-        for (int gen = 0; gen < kMaxGen; ++gen)
-            for (const FonDof& d : reks::sector_fon_dofs(s, gen, sa_cassette))
-                deck.sa_vars[gen].push_back(SaVar{s, d.g, d.comp});
+    deck.sa_vars = sa_fon_vars(sa_cassette);
     for (int s = 0; s < static_cast<int>(relax_pools.size()); ++s) {
         const Cassette& pool = relax_pools[s];
         if (pool.K_indices.empty()) continue;
