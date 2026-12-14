@@ -1,9 +1,9 @@
 
     -----------------------------------------------------------------------
           Psi4: An Open-Source Ab Initio Electronic Structure Package
-                               Psi4 1.12a1.dev730 
+                               Psi4 1.12a1.dev734 
 
-                         Git: Rev {kk/reks.v42} ba5f806 
+                         Git: Rev {kk/reks.v42} be9beb9 
 
 
     D. G. A. Smith, L. A. Burns, A. C. Simmonett, R. M. Parrish,
@@ -32,9 +32,9 @@
     -----------------------------------------------------------------------
 
 
-    Psi4 started on: Sunday, 13 December 2026 12:12AM
+    Psi4 started on: Monday, 14 December 2026 01:35PM
 
-    Process ID: 74970
+    Process ID: 26445
     Host:       constlike
     PSIDATADIR: /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4
     Memory:     500.0 MiB
@@ -227,8 +227,9 @@ compare_values(E_baseline, E_idwin, 8, 'identity window is a no-op')  #TEST
 psi4.set_options({'reference': 'rhf', 'guess': 'sad', 'guess_active_window': []})
 psi4.energy('scf')
 
+# LUMO+1 is not the partner of HOMO: TRAH keeps it, GVB-DIIS exchanges it for LUMO.
 psi4.set_options(reks_opts)
-psi4.set_options({'guess_active_window': ['HOMO', 'LUMO+1']})
+psi4.set_options({'guess_active_window': ['HOMO', 'LUMO+1'], 'reks_use_trah': False, 'reks_gvb_diis': True})
 E_win, E0_win = reks_energy()
 compare_values(True, abs(E0_win - E0_baseline) > 1e-3,  #TEST
                'HOMO/LUMO+1 window changes the starting orbitals')  #TEST
@@ -289,7 +290,7 @@ for label, ref, mult, alpha, beta in cases:
     compare_values(0.0, float(np.max(np.abs(np.asarray(g_reks) - np.asarray(g_scf)))), 1.0e-7,  #TEST
                    f"{label}: extras-only REKS gradient = {ref.upper()}")  #TEST
 
-# H6 chain R = 1.6, 6-31G(d), REKS(6,6) TRAH BH&HLYP: gate rms >= ||g_orb||_F / nmo;
+# H6 chain R = 1.6, 6-31G(d), REKS(6,6) TRAH BH&HLYP: gate rms = |gt|_F / nmo;
 # E_L (SA-pool and SI-only) == UKS iteration-0 energy of the determinant at SA-REKS ORBITALS.
 # Runs last: det_energy changes the multiplicity of h6.
 psi4.core.clean()
@@ -336,8 +337,8 @@ psi4.set_options({'si_reks_configs': [['PPS1', 'OSS1', 'OSS2', 'OSS3', 'PPS2', '
 e_sa, wfn = energy('bhhlyp', return_wfn=True)
 
 gate_rms = wfn.scalar_variable("REKS ORBITAL GRADIENT RMS")
-compare_values(1, int(wfn.scalar_variable("REKS ORBITAL GRADIENT NORM") / wfn.nmo() <= gate_rms * (1.0 + 1e-12)),  #TEST
-               "gate units: rms >= ||g_orb||_F / nmo")  #TEST
+compare_values(wfn.scalar_variable("REKS ORBITAL GRADIENT NORM") / wfn.nmo(), gate_rms, 12,  #TEST
+               "gate units: rms == |gt|_F / nmo")  #TEST
 compare_values(1, int(gate_rms < 1.0e-5), "TRAH gate below D_CONVERGENCE at exit")  #TEST
 
 C_snap = wfn.array_variable("SA-REKS ORBITALS").to_array()
@@ -387,7 +388,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sun Dec 13 00:12:48 2026
+*** at Mon Dec 14 13:35:30 2026
 
    => Loading Basis Set <=
 
@@ -524,8 +525,8 @@ Scratch directory: /tmp/
       SI cassettes          2S = 0 (SI pools)
       Active space          2 electrons in 2 orbitals, 0 doubly occupied core orbitals
       Active MO indices     1A(a), 2A(b)
-      Orbital solver        TRAH (orbitals and FON jointly), level shift 0.60 Eh, adaptive (decreases as the SCF stabilizes)
-      FON solver            joint with the orbitals (TRAH), interpolation delta 0.40
+      Orbital solver        TRAH (second order, FONs relaxed), level shift 0.60 Eh, adaptive (decreases as the SCF stabilizes)
+      FON solver            projected Newton, interpolation delta 0.40
       XC evaluation         exchange {GGA_X_B88 x 0.5}, correlation {GGA_C_LYP x 1.0}, exact exchange x 0.50
 
    => Pairing schemes (geminal orbitals) <=
@@ -667,32 +668,17 @@ Scratch directory: /tmp/
                         Total Energy        Delta E       |g|_F/nmo
 
    @REKS iter SAD:    -0.89220144149496   -8.92201e-01   0.00000e+00 
-   @REKS iter   1:    -0.62706778104671    2.65134e-01   2.10826e-02 TRAH/SHIFT
-   @REKS iter   2:    -0.67089478864469   -4.38270e-02   1.85162e-02 TRAH/SHIFT
-   @REKS iter   3:    -0.73413927815941   -6.32445e-02   1.69496e-02 TRAH/SHIFT
-   @REKS iter   4:    -0.84452913017431   -1.10390e-01   1.55382e-02 TRAH/SHIFT
-   @REKS iter   5:    -0.92033846225067   -7.58093e-02   5.07810e-03 TRAH/SHIFT
-   @REKS iter   6:    -0.92331921375908   -2.98075e-03   1.92995e-03 TRAH/SHIFT
-   @REKS iter   7:    -0.92408264228318   -7.63429e-04   1.00489e-03 TRAH/SHIFT
-   @REKS iter   8:    -0.92435787394116   -2.75232e-04   6.14534e-04 TRAH/SHIFT
-   @REKS iter   9:    -0.92448466867627   -1.26795e-04   4.02500e-04 TRAH/SHIFT
-   @REKS iter  10:    -0.92454760051255   -6.29318e-05   2.66377e-04 TRAH/SHIFT
-   @REKS iter  11:    -0.92457807804496   -3.04775e-05   1.73728e-04 TRAH/SHIFT
-   @REKS iter  12:    -0.92459276187491   -1.46838e-05   1.06760e-04 TRAH/SHIFT
-   @REKS iter  13:    -0.92459864581861   -5.88394e-06   6.14228e-05 TRAH/SHIFT
-   @REKS iter  14:    -0.92460061907342   -1.97325e-06   3.30948e-05 TRAH/SHIFT
-   @REKS iter  15:    -0.92460118237907   -5.63306e-07   1.67731e-05 TRAH/SHIFT
-   @REKS iter  16:    -0.92460132244071   -1.40062e-07   8.05329e-06 TRAH/SHIFT
-   @REKS iter  17:    -0.92460135400075   -3.15600e-08   3.63772e-06 TRAH/SHIFT
-   @REKS iter  18:    -0.92460136001956   -6.01881e-09   1.56629e-06 TRAH/SHIFT
-   @REKS iter  19:    -0.92460136108342   -1.06386e-09   6.61497e-07 TRAH/SHIFT
+   @REKS iter   1:    -0.92042935575977   -2.82279e-02   6.77125e-03 TRAH
+   @REKS iter   2:    -0.92430614023295   -3.87678e-03   1.41390e-03 TRAH
+   @REKS iter   3:    -0.92460135683405   -2.95217e-04   6.56780e-06 TRAH
+   @REKS iter   4:    -0.92460136131113   -4.47708e-09   1.12301e-07 TRAH
 
   Energy and wave function converged.
 
   ==> Post-Iterations <==
 
    Electrons on quadrature grid:
-      Ntotal   =    1.9999966984 ; deviation = -3.302e-06 
+      Ntotal   =    1.9999966970 ; deviation = -3.303e-06 
 
       Orbital energies [Eh] = diagonal of the SA-REKS coupling Fock matrix in the MO basis.
 
@@ -702,37 +688,39 @@ Scratch directory: /tmp/
 
         Pairing scheme 0: (a,b) = (1A,2A)
 
-         1A     -0.603695  (a)    n0_a =  2.000000
-         2A     -0.110518  (b)    n0_b =  0.000000
+         1A     -0.603694  (a)    n0_a =  2.000000
+         2A     -0.110517  (b)    n0_b =  0.000000
 
       Virtual (15):
 
-         3A      0.012579     4A      0.128879     5A      0.145179
-         6A      0.145179     7A      0.293573     8A      0.343178
-         9A      0.343178    10A      0.519237    11A      0.796737
-        12A      1.313097    13A      1.313097    14A      1.808926
-        15A      1.976822    16A      1.976822    17A      3.497670
+         3A      0.012664     4A      0.129764     5A      0.145461
+         6A      0.145461     7A      0.294048     8A      0.343237
+         9A      0.343237    10A      0.518818    11A      0.796117
+        12A      1.312821    13A      1.312821    14A      1.808797
+        15A      1.976768    16A      1.976768    17A      3.497417
 
-  @REKS Final Energy:    -0.92460136108342
+  @REKS Final Energy:    -0.92460136131113
 
    => Energetics <=
 
     Nuclear Repulsion Energy =              0.7559674438142857
-    One-Electron Energy =                  -2.1684875748068269
-    Two-Electron Energy =                   0.8107725795436596
-    DFT Exchange-Correlation Energy =      -0.3228538096345411
+    One-Electron Energy =                  -2.1684802656936588
+    Two-Electron Energy =                   0.8107631447262814
+    DFT Exchange-Correlation Energy =      -0.3228516841580374
     Empirical Dispersion Energy =           0.0000000000000000
     VV10 Nonlocal Energy =                  0.0000000000000000
-    Total Energy =                         -0.9246013610834226
+    Total Energy =                         -0.9246013613111290
 
    => SA-REKS energy decomposition <=
 
       Config       SA weight       E(config) [Eh]  w_SA * E(config) [Eh]
       ------------------------------------------------------------------
-      PPS1          0.500000      -1.156616938231        -0.578308469115
-      OSS1          0.500000      -0.692585783936        -0.346292891968
+      PPS1          0.500000      -1.156616959587        -0.578308479794
+      OSS1          0.500000      -0.692585763035        -0.346292881517
       ------------------------------------------------------------------
-      E[SA-REKS]                                         -0.924601361083
+      E[SA-REKS]                                         -0.924601361311
+
+  TRAH: 4 points evaluated, 0 of them rejected, 6 products of the orbital Hessian.
 
   ==> State interaction: setup over the union of the SI cassettes <==
 
@@ -758,9 +746,9 @@ Scratch directory: /tmp/
 
       State           E [Eh]  E-E(S0) [eV]   Leading configurations (w_j in %)
       ---------------------------------------------------------------------------
-      S0     -1.156616938231         0.000   PPS1(100.0)
-      S1     -0.692585783936        12.627   OSS1(100.0) 1A(a)->2A(b)
-      S2      0.040557612894        32.577   DES1(100.0) 1A(a),1A(a)->2A(b),2A(b)
+      S0     -1.156616959587         0.000   PPS1(100.0)
+      S1     -0.692585763035        12.627   OSS1(100.0) 1A(a)->2A(b)
+      S2      0.040575644750        32.577   DES1(100.0) 1A(a),1A(a)->2A(b),2A(b)
       ---------------------------------------------------------------------------
       w_j = c_j (S c)_j = Chirgwin-Coulson weight of configuration j in the state, sum_j w_j = 100 %;
       listed: the 3 largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
@@ -791,10 +779,10 @@ Scratch directory: /tmp/
 
       Transition   dE [eV]  lambda [nm]  mu_x [e a0]  mu_y [e a0]  mu_z [e a0]  |mu| [e a0]   |mu| [D]      f_len
       -----------------------------------------------------------------------------------------------------------
-      S0->S1        12.627         98.2     0.000000     0.000000     1.001990     1.001990   2.546804    0.31059
+      S0->S1        12.627         98.2     0.000000     0.000000     1.001953     1.001953   2.546709    0.31056
       S0->S2        32.577         38.1     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
 
-      S1->S2        19.950         62.1     0.000000     0.000000     1.002132     1.002132   2.547165    0.49085
+      S1->S2        19.950         62.1     0.000000     0.000000     1.002094     1.002094   2.547070    0.49082
       -----------------------------------------------------------------------------------------------------------
       Absorption between the printed states. dE = E_J - E_I, lambda = hc/dE; mu = <I|mu|J>, mu = -sum_i r_i,
       from the unrelaxed transition densities of the model wavefunction (adiabatic states); |mu| in e a0 and D;
@@ -804,10 +792,10 @@ Scratch directory: /tmp/
 
       Transition         p_x         p_y         p_z         m_x         m_y         m_z       f_vel         R_vel
       ------------------------------------------------------------------------------------------------------------
-      S0->S1        0.000000    0.000000   -0.484796    0.000000    0.000000    0.000000    0.337661      0.000000
+      S0->S1        0.000000    0.000000   -0.484771    0.000000    0.000000    0.000000    0.337626      0.000000
       S0->S2        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
 
-      S1->S2        0.000000    0.000000   -0.484728    0.000000    0.000000    0.000000    0.213656      0.000000
+      S1->S2        0.000000    0.000000   -0.484703    0.000000    0.000000    0.000000    0.213629      0.000000
       ------------------------------------------------------------------------------------------------------------
       p = <I|nabla|J> (momentum operator = -i nabla); m = -(1/2) <I|r x nabla|J> = magnetic transition moment (a.u.).
       f_vel = 2/(3 dE) |p|^2 = velocity-form oscillator strength; f_len is the reported oscillator strength.
@@ -817,9 +805,9 @@ Scratch directory: /tmp/
 
       State           E [Eh]  E-E(S0) [eV]  E-E(S0) [kcal/mol]  lambda [nm]    f_len     Main configurations (w_j in %)
       -----------------------------------------------------------------------------------------------------------------------
-      S0     -1.156616938231         0.000                0.00            -        -     PPS1(100.0)
-      S1     -0.692585783936        12.627              291.18         98.2  0.31059     OSS1(100.0) 1A(a)->2A(b)
-      S2      0.040557612894        32.577              751.24         38.1  0.00000     DES1(100.0) 1A(a),1A(a)->2A(b),2A(b)
+      S0     -1.156616959587         0.000                0.00            -        -     PPS1(100.0)
+      S1     -0.692585763035        12.627              291.18         98.2  0.31056     OSS1(100.0) 1A(a)->2A(b)
+      S2      0.040575644750        32.577              751.25         38.1  0.00000     DES1(100.0) 1A(a),1A(a)->2A(b),2A(b)
       -----------------------------------------------------------------------------------------------------------------------
       Printed states of the first cassette of each spin multiplicity, ordered by energy.
       lambda, f_len: - for a spin multiplicity other than S0's (no spin-orbit coupling).
@@ -827,13 +815,13 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sun Dec 13 00:12:48 2026
+*** tstop() called on constlike at Mon Dec 14 13:35:30 2026
 Module time:
-	user time   =       0.25 seconds =       0.00 minutes
+	user time   =       0.09 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.25 seconds =       0.00 minutes
+	user time   =       0.09 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
     Nmo < Nso (rank-reduced basis exercised)..............................................PASSED
@@ -850,7 +838,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sun Dec 13 00:12:48 2026
+*** at Mon Dec 14 13:35:30 2026
 
    => Loading Basis Set <=
 
@@ -1274,15 +1262,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sun Dec 13 00:12:49 2026
+*** tstop() called on constlike at Mon Dec 14 13:35:30 2026
 Module time:
-	user time   =       0.07 seconds =       0.00 minutes
+	user time   =       0.06 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.34 seconds =       0.01 minutes
+	user time   =       0.18 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
     gate units: SCF Dnorm == ||g_orb||_F / nmo............................................PASSED
     latch: accepted rms below D_CONVERGENCE...............................................PASSED
 
@@ -1295,7 +1283,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sun Dec 13 00:12:49 2026
+*** at Mon Dec 14 13:35:30 2026
 
    => Loading Basis Set <=
 
@@ -1718,15 +1706,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sun Dec 13 00:12:49 2026
+*** tstop() called on constlike at Mon Dec 14 13:35:30 2026
 Module time:
 	user time   =       0.06 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.42 seconds =       0.01 minutes
+	user time   =       0.27 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
     CFM vs ORBITAL SA energy..............................................................PASSED
     gate units (ORBITAL): SCF Dnorm == ||g_orb||_F / nmo..................................PASSED
 
@@ -1739,7 +1727,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sun Dec 13 00:12:49 2026
+*** at Mon Dec 14 13:35:30 2026
 
    => Loading Basis Set <=
 
@@ -1908,15 +1896,15 @@ Properties computed using the SCF density matrix
 
  ------------------------------------------------------------------------------------
 
-*** tstop() called on constlike at Sun Dec 13 00:12:49 2026
+*** tstop() called on constlike at Mon Dec 14 13:35:30 2026
 Module time:
 	user time   =       0.22 seconds =       0.00 minutes
 	system time =       0.04 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.66 seconds =       0.01 minutes
+	user time   =       0.51 seconds =       0.01 minutes
 	system time =       0.05 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
 
 Scratch directory: /tmp/
    => Libint2 <=
@@ -1927,7 +1915,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sun Dec 13 00:12:49 2026
+*** at Mon Dec 14 13:35:30 2026
 
    => Loading Basis Set <=
 
@@ -2010,7 +1998,7 @@ Scratch directory: /tmp/
       SI cassettes          2S = 0 (SI pools)
       Active space          2 electrons in 2 orbitals, 0 doubly occupied core orbitals
       Active MO indices     1A(a), 2A(b)
-      Orbital solver        TRAH warmup + GVB-DIIS (ORBITAL), level shift 0.60 Eh, adaptive (decreases as the SCF stabilizes)
+      Orbital solver        TRAH (second order, FONs relaxed), level shift 0.60 Eh, adaptive (decreases as the SCF stabilizes)
       FON solver            projected Newton, interpolation delta 0.40
 
    => Pairing schemes (geminal orbitals) <=
@@ -2102,7 +2090,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-2 entry H          line    44 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
 
-  Reading orbitals from file /tmp/output.h2_reorder.74970.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h2_reorder.26445.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -2156,16 +2144,10 @@ Scratch directory: /tmp/
 
                         Total Energy        Delta E       |g|_F/nmo
 
-   @REKS iter   1:    -0.79629144620617   -7.96291e-01   3.34435e-02 TRAH/SHIFT
-   @REKS iter   2:    -0.80707023577605   -1.07788e-02   2.38776e-02 TRAH/SHIFT
-   @REKS iter   3:    -0.82276739330459   -1.56972e-02   3.78634e-03 ORB-GVB-DIIS
-   @REKS iter   4:    -0.83636814473221   -1.36008e-02   7.03718e-03 ORB-GVB-DIIS
-   @REKS iter   5:    -0.83649905599652   -1.30911e-04   3.50046e-03 ORB-GVB-DIIS
-   @REKS iter   6:    -0.83655489186910   -5.58359e-05   4.00875e-04 ORB-GVB-DIIS
-   @REKS iter   7:    -0.83655572693223   -8.35063e-07   1.55847e-04 ORB-GVB-DIIS
-   @REKS iter   8:    -0.83655585988783   -1.32956e-07   9.59893e-07 ORB-GVB-DIIS
-   @REKS iter   9:    -0.83655585989309   -5.26290e-12   2.36068e-07 ORB-GVB-DIIS
-   @REKS iter  10:    -0.83655585989347   -3.81584e-13   3.66491e-08 ORB-GVB-DIIS
+   @REKS iter   1:    -0.83596420077413   -8.35964e-01   9.69086e-03 TRAH
+   @REKS iter   2:    -0.83655449648592   -5.90296e-04   6.30342e-04 TRAH
+   @REKS iter   3:    -0.83655585989310   -1.36341e-06   2.34853e-07 TRAH
+   @REKS iter   4:    -0.83655585989310    0.00000e+00   2.34853e-07 TRAH
 
   Energy and wave function converged.
 
@@ -2179,30 +2161,32 @@ Scratch directory: /tmp/
 
         Pairing scheme 0: (a,b) = (1A,2A)
 
-         1A     -0.417413  (a)    n0_a =  1.663706
-         2A     -0.215182  (b)    n0_b =  0.336294
+         1A     -0.417287  (a)    n0_a =  1.663706
+         2A     -0.215128  (b)    n0_b =  0.336294
 
       Virtual (2):
 
-         3A      0.995546     4A      1.035823
+         3A      0.995719     4A      1.036040
 
-  @REKS Final Energy:    -0.83655585989347
+  @REKS Final Energy:    -0.83655585989310
 
    => Energetics <=
 
     Nuclear Repulsion Energy =              0.3307357566687500
-    One-Electron Energy =                  -1.6348776091149293
-    Two-Electron Energy =                   0.4675859925527077
-    Total Energy =                         -0.8365558598934717
+    One-Electron Energy =                  -1.6348776782570236
+    Two-Electron Energy =                   0.4675860616951696
+    Total Energy =                         -0.8365558598931041
 
    => SA-REKS energy decomposition <=
 
       Config       SA weight       E(config) [Eh]  w_SA * E(config) [Eh]
       ------------------------------------------------------------------
-      PPS1          0.500000      -1.018313121567        -0.509156560783
-      OSS1          0.500000      -0.654798598220        -0.327399299110
+      PPS1          0.500000      -1.018313187193        -0.509156593597
+      OSS1          0.500000      -0.654798532593        -0.327399266296
       ------------------------------------------------------------------
       E[SA-REKS]                                         -0.836555859893
+
+  TRAH: 4 points evaluated, 0 of them rejected, 3 products of the orbital Hessian.
 
   ==> State interaction: setup over the union of the SI cassettes <==
 
@@ -2228,9 +2212,9 @@ Scratch directory: /tmp/
 
       State           E [Eh]  E-E(S0) [eV]   Leading configurations (w_j in %)
       ---------------------------------------------------------------------------
-      S0     -1.018313121567         0.000   PPS1(100.0)
-      S1     -0.654798598220         9.892   OSS1(100.0) 1A(a)->2A(b)
-      S2     -0.566497076788        12.295   DES1(100.0) 1A(a),1A(a)->2A(b),2A(b)
+      S0     -1.018313187193         0.000   PPS1(100.0)
+      S1     -0.654798532593         9.892   OSS1(100.0) 1A(a)->2A(b)
+      S2     -0.566497078774        12.295   DES1(100.0) 1A(a),1A(a)->2A(b),2A(b)
       ---------------------------------------------------------------------------
       w_j = c_j (S c)_j = Chirgwin-Coulson weight of configuration j in the state, sum_j w_j = 100 %;
       listed: the 3 largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
@@ -2261,7 +2245,7 @@ Scratch directory: /tmp/
 
       Transition   dE [eV]  lambda [nm]  mu_x [e a0]  mu_y [e a0]  mu_z [e a0]  |mu| [e a0]   |mu| [D]      f_len
       -----------------------------------------------------------------------------------------------------------
-      S0->S1         9.892        125.3     0.000000     0.000000     1.166472     1.166472   2.964875    0.32975
+      S0->S1         9.892        125.3     0.000000     0.000000     1.166471     1.166471   2.964873    0.32975
       S0->S2        12.295        100.8     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
 
       S1->S2         2.403        516.0     0.000000     0.000000     3.072118     3.072118   7.808545    0.55559
@@ -2287,9 +2271,9 @@ Scratch directory: /tmp/
 
       State           E [Eh]  E-E(S0) [eV]  E-E(S0) [kcal/mol]  lambda [nm]    f_len     Main configurations (w_j in %)
       -----------------------------------------------------------------------------------------------------------------------
-      S0     -1.018313121567         0.000                0.00            -        -     PPS1(100.0)
-      S1     -0.654798598220         9.892              228.11        125.3  0.32975     OSS1(100.0) 1A(a)->2A(b)
-      S2     -0.566497076788        12.295              283.52        100.8  0.00000     DES1(100.0) 1A(a),1A(a)->2A(b),2A(b)
+      S0     -1.018313187193         0.000                0.00            -        -     PPS1(100.0)
+      S1     -0.654798532593         9.892              228.11        125.3  0.32975     OSS1(100.0) 1A(a)->2A(b)
+      S2     -0.566497078774        12.295              283.52        100.8  0.00000     DES1(100.0) 1A(a),1A(a)->2A(b),2A(b)
       -----------------------------------------------------------------------------------------------------------------------
       Printed states of the first cassette of each spin multiplicity, ordered by energy.
       lambda, f_len: - for a spin multiplicity other than S0's (no spin-orbit coupling).
@@ -2297,15 +2281,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sun Dec 13 00:12:49 2026
+*** tstop() called on constlike at Mon Dec 14 13:35:30 2026
 Module time:
 	user time   =       0.02 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.70 seconds =       0.01 minutes
+	user time   =       0.55 seconds =       0.01 minutes
 	system time =       0.05 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
     REKS baseline SA energy...............................................................PASSED
 
 Scratch directory: /tmp/
@@ -2317,7 +2301,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sun Dec 13 00:12:49 2026
+*** at Mon Dec 14 13:35:30 2026
 
    => Loading Basis Set <=
 
@@ -2490,15 +2474,15 @@ Properties computed using the SCF density matrix
 
  ------------------------------------------------------------------------------------
 
-*** tstop() called on constlike at Sun Dec 13 00:12:49 2026
+*** tstop() called on constlike at Mon Dec 14 13:35:30 2026
 Module time:
-	user time   =       0.04 seconds =       0.00 minutes
+	user time   =       0.03 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.76 seconds =       0.01 minutes
+	user time   =       0.60 seconds =       0.01 minutes
 	system time =       0.05 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
 
 Scratch directory: /tmp/
    => Libint2 <=
@@ -2509,7 +2493,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sun Dec 13 00:12:49 2026
+*** at Mon Dec 14 13:35:30 2026
 
    => Loading Basis Set <=
 
@@ -2592,7 +2576,7 @@ Scratch directory: /tmp/
       SI cassettes          2S = 0 (SI pools)
       Active space          2 electrons in 2 orbitals, 0 doubly occupied core orbitals
       Active MO indices     1A(a), 2A(b)
-      Orbital solver        TRAH warmup + GVB-DIIS (ORBITAL), level shift 0.60 Eh, adaptive (decreases as the SCF stabilizes)
+      Orbital solver        TRAH (second order, FONs relaxed), level shift 0.60 Eh, adaptive (decreases as the SCF stabilizes)
       FON solver            projected Newton, interpolation delta 0.40
 
    => Pairing schemes (geminal orbitals) <=
@@ -2685,7 +2669,7 @@ Scratch directory: /tmp/
     atoms 1-2 entry H          line    44 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
 
   GUESS READ: active window ['HOMO', 'LUMO'] -> MO columns [0, 1] (swaps [])
-  Reading orbitals from file /tmp/output.h2_reorder.74970.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h2_reorder.26445.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -2739,16 +2723,10 @@ Scratch directory: /tmp/
 
                         Total Energy        Delta E       |g|_F/nmo
 
-   @REKS iter   1:    -0.79629144438726   -7.96291e-01   3.34436e-02 TRAH/SHIFT
-   @REKS iter   2:    -0.80707023807099   -1.07788e-02   2.38776e-02 TRAH/SHIFT
-   @REKS iter   3:    -0.82276739605165   -1.56972e-02   3.78628e-03 ORB-GVB-DIIS
-   @REKS iter   4:    -0.83636814527444   -1.36007e-02   7.03716e-03 ORB-GVB-DIIS
-   @REKS iter   5:    -0.83649905600214   -1.30911e-04   3.50045e-03 ORB-GVB-DIIS
-   @REKS iter   6:    -0.83655489185437   -5.58359e-05   4.00876e-04 ORB-GVB-DIIS
-   @REKS iter   7:    -0.83655572693253   -8.35078e-07   1.55846e-04 ORB-GVB-DIIS
-   @REKS iter   8:    -0.83655585988783   -1.32955e-07   9.59902e-07 ORB-GVB-DIIS
-   @REKS iter   9:    -0.83655585989309   -5.26346e-12   2.36071e-07 ORB-GVB-DIIS
-   @REKS iter  10:    -0.83655585989347   -3.81362e-13   3.66495e-08 ORB-GVB-DIIS
+   @REKS iter   1:    -0.83596421272968   -8.35964e-01   9.69065e-03 TRAH
+   @REKS iter   2:    -0.83655449613743   -5.90283e-04   6.30444e-04 TRAH
+   @REKS iter   3:    -0.83655585989310   -1.36376e-06   2.34879e-07 TRAH
+   @REKS iter   4:    -0.83655585989310    0.00000e+00   2.34879e-07 TRAH
 
   Energy and wave function converged.
 
@@ -2762,30 +2740,32 @@ Scratch directory: /tmp/
 
         Pairing scheme 0: (a,b) = (1A,2A)
 
-         1A     -0.417413  (a)    n0_a =  1.663706
-         2A     -0.215182  (b)    n0_b =  0.336294
+         1A     -0.417287  (a)    n0_a =  1.663706
+         2A     -0.215128  (b)    n0_b =  0.336294
 
       Virtual (2):
 
-         3A      0.995546     4A      1.035823
+         3A      0.995719     4A      1.036040
 
-  @REKS Final Energy:    -0.83655585989347
+  @REKS Final Energy:    -0.83655585989310
 
    => Energetics <=
 
     Nuclear Repulsion Energy =              0.3307357566687500
-    One-Electron Energy =                  -1.6348776091148691
-    Two-Electron Energy =                   0.4675859925526475
-    Total Energy =                         -0.8365558598934715
+    One-Electron Energy =                  -1.6348776782552148
+    Two-Electron Energy =                   0.4675860616933610
+    Total Energy =                         -0.8365558598931040
 
    => SA-REKS energy decomposition <=
 
       Config       SA weight       E(config) [Eh]  w_SA * E(config) [Eh]
       ------------------------------------------------------------------
-      PPS1          0.500000      -1.018313121567        -0.509156560783
-      OSS1          0.500000      -0.654798598220        -0.327399299110
+      PPS1          0.500000      -1.018313187194        -0.509156593597
+      OSS1          0.500000      -0.654798532592        -0.327399266296
       ------------------------------------------------------------------
       E[SA-REKS]                                         -0.836555859893
+
+  TRAH: 4 points evaluated, 0 of them rejected, 3 products of the orbital Hessian.
 
   ==> State interaction: setup over the union of the SI cassettes <==
 
@@ -2811,9 +2791,9 @@ Scratch directory: /tmp/
 
       State           E [Eh]  E-E(S0) [eV]   Leading configurations (w_j in %)
       ---------------------------------------------------------------------------
-      S0     -1.018313121567         0.000   PPS1(100.0)
-      S1     -0.654798598220         9.892   OSS1(100.0) 1A(a)->2A(b)
-      S2     -0.566497076788        12.295   DES1(100.0) 1A(a),1A(a)->2A(b),2A(b)
+      S0     -1.018313187194         0.000   PPS1(100.0)
+      S1     -0.654798532592         9.892   OSS1(100.0) 1A(a)->2A(b)
+      S2     -0.566497078778        12.295   DES1(100.0) 1A(a),1A(a)->2A(b),2A(b)
       ---------------------------------------------------------------------------
       w_j = c_j (S c)_j = Chirgwin-Coulson weight of configuration j in the state, sum_j w_j = 100 %;
       listed: the 3 largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
@@ -2844,7 +2824,7 @@ Scratch directory: /tmp/
 
       Transition   dE [eV]  lambda [nm]  mu_x [e a0]  mu_y [e a0]  mu_z [e a0]  |mu| [e a0]   |mu| [D]      f_len
       -----------------------------------------------------------------------------------------------------------
-      S0->S1         9.892        125.3     0.000000     0.000000     1.166472     1.166472   2.964875    0.32975
+      S0->S1         9.892        125.3     0.000000     0.000000     1.166471     1.166471   2.964873    0.32975
       S0->S2        12.295        100.8     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
 
       S1->S2         2.403        516.0     0.000000     0.000000     3.072118     3.072118   7.808545    0.55559
@@ -2870,9 +2850,9 @@ Scratch directory: /tmp/
 
       State           E [Eh]  E-E(S0) [eV]  E-E(S0) [kcal/mol]  lambda [nm]    f_len     Main configurations (w_j in %)
       -----------------------------------------------------------------------------------------------------------------------
-      S0     -1.018313121567         0.000                0.00            -        -     PPS1(100.0)
-      S1     -0.654798598220         9.892              228.11        125.3  0.32975     OSS1(100.0) 1A(a)->2A(b)
-      S2     -0.566497076788        12.295              283.52        100.8  0.00000     DES1(100.0) 1A(a),1A(a)->2A(b),2A(b)
+      S0     -1.018313187194         0.000                0.00            -        -     PPS1(100.0)
+      S1     -0.654798532592         9.892              228.11        125.3  0.32975     OSS1(100.0) 1A(a)->2A(b)
+      S2     -0.566497078778        12.295              283.52        100.8  0.00000     DES1(100.0) 1A(a),1A(a)->2A(b),2A(b)
       -----------------------------------------------------------------------------------------------------------------------
       Printed states of the first cassette of each spin multiplicity, ordered by energy.
       lambda, f_len: - for a spin multiplicity other than S0's (no spin-orbit coupling).
@@ -2880,15 +2860,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sun Dec 13 00:12:49 2026
+*** tstop() called on constlike at Mon Dec 14 13:35:30 2026
 Module time:
-	user time   =       0.03 seconds =       0.00 minutes
+	user time   =       0.02 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.81 seconds =       0.01 minutes
+	user time   =       0.64 seconds =       0.01 minutes
 	system time =       0.05 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
     identity window is a no-op............................................................PASSED
 
 Scratch directory: /tmp/
@@ -2900,7 +2880,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sun Dec 13 00:12:49 2026
+*** at Mon Dec 14 13:35:30 2026
 
    => Loading Basis Set <=
 
@@ -3073,15 +3053,15 @@ Properties computed using the SCF density matrix
 
  ------------------------------------------------------------------------------------
 
-*** tstop() called on constlike at Sun Dec 13 00:12:49 2026
+*** tstop() called on constlike at Mon Dec 14 13:35:30 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.87 seconds =       0.01 minutes
+	user time   =       0.70 seconds =       0.01 minutes
 	system time =       0.06 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
 
 Scratch directory: /tmp/
    => Libint2 <=
@@ -3092,7 +3072,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sun Dec 13 00:12:49 2026
+*** at Mon Dec 14 13:35:30 2026
 
    => Loading Basis Set <=
 
@@ -3175,7 +3155,7 @@ Scratch directory: /tmp/
       SI cassettes          2S = 0 (SI pools)
       Active space          2 electrons in 2 orbitals, 0 doubly occupied core orbitals
       Active MO indices     1A(a), 2A(b)
-      Orbital solver        TRAH warmup + GVB-DIIS (ORBITAL), level shift 0.60 Eh, adaptive (decreases as the SCF stabilizes)
+      Orbital solver        GVB-DIIS (ORBITAL), level shift 0.60 Eh, adaptive (decreases as the SCF stabilizes)
       FON solver            projected Newton, interpolation delta 0.40
 
    => Pairing schemes (geminal orbitals) <=
@@ -3268,7 +3248,7 @@ Scratch directory: /tmp/
     atoms 1-2 entry H          line    44 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
 
   GUESS READ: active window ['HOMO', 'LUMO+1'] -> MO columns [0, 1] (swaps [(1, 2)])
-  Reading orbitals from file /tmp/output.h2_reorder.74970.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h2_reorder.26445.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -3322,18 +3302,19 @@ Scratch directory: /tmp/
 
                         Total Energy        Delta E       |g|_F/nmo
 
-   @REKS iter   1:     0.09158942107453    9.15894e-02   1.36488e-01 TRAH/SHIFT
-   @REKS iter   2:    -0.28813111765348   -3.79721e-01   2.28312e-01 TRAH/SHIFT
-   @REKS iter   3:    -0.69400201333915   -4.05871e-01   1.46632e-01 ORB-GVB-DIIS
-   @REKS iter   4:    -0.82999394324763   -1.35992e-01   3.13527e-02 ORB-GVB-DIIS
-   @REKS iter   5:    -0.83369179797239   -3.69785e-03   2.07743e-02 ORB-GVB-DIIS
-   @REKS iter   6:    -0.83043943468522    3.25236e-03   2.77482e-02 ORB-GVB-DIIS
-   @REKS iter   7:    -0.83654143959852   -6.10200e-03   1.73627e-03 ORB-GVB-DIIS
-   @REKS iter   8:    -0.83655580587781   -1.43663e-05   9.83862e-05 ORB-GVB-DIIS
-   @REKS iter   9:    -0.83655585952858   -5.36508e-08   8.24176e-06 ORB-GVB-DIIS
-   @REKS iter  10:    -0.83655585987882   -3.50247e-10   2.08048e-06 ORB-GVB-DIIS
-   @REKS iter  11:    -0.83655585989348   -1.46542e-11   1.78137e-09 ORB-GVB-DIIS
-   @REKS iter  12:    -0.83655585989348    0.00000e+00   5.87424e-10 ORB-GVB-DIIS
+   @REKS iter   1:    -0.41323959992419   -4.13240e-01   3.67179e-02 SHIFT
+   @REKS iter   2:    -0.47293095198065   -5.96914e-02   8.74967e-02 SHIFT
+   @REKS iter   3:    -0.69902138358088   -2.26090e-01   1.00986e-01 ORB-GVB-DIIS
+   @REKS iter   4:    -0.79380566526039   -9.47843e-02   7.43758e-02 ORB-GVB-DIIS
+   @REKS iter   5:    -0.83598320730443   -4.21775e-02   9.25993e-03 ORB-GVB-DIIS
+   @REKS iter   6:    -0.83600026441831   -1.70571e-05   9.07834e-03 ORB-GVB-DIIS
+   @REKS iter   7:    -0.83600001359468    2.50824e-07   9.09493e-03 ORB-GVB-DIIS
+   @REKS iter   8:    -0.83637875895363   -3.78745e-04   5.08111e-03 ORB-GVB-DIIS
+   @REKS iter   9:    -0.83655539017163   -1.76631e-04   3.43786e-04 ORB-GVB-DIIS
+   @REKS iter  10:    -0.83655584819150   -4.58020e-07   6.17913e-05 ORB-GVB-DIIS
+   @REKS iter  11:    -0.83655585984179   -1.16503e-08   4.47153e-06 ORB-GVB-DIIS
+   @REKS iter  12:    -0.83655585989282   -5.10273e-11   4.07332e-07 ORB-GVB-DIIS
+   @REKS iter  13:    -0.83655585989348   -6.60361e-13   2.55729e-11 ORB-GVB-DIIS
 
   Energy and wave function converged.
 
@@ -3359,16 +3340,16 @@ Scratch directory: /tmp/
    => Energetics <=
 
     Nuclear Repulsion Energy =              0.3307357566687500
-    One-Electron Energy =                  -1.6348776138857208
-    Two-Electron Energy =                   0.4675859973234942
-    Total Energy =                         -0.8365558598934766
+    One-Electron Energy =                  -1.6348776137971344
+    Two-Electron Energy =                   0.4675859972349078
+    Total Energy =                         -0.8365558598934764
 
    => SA-REKS energy decomposition <=
 
       Config       SA weight       E(config) [Eh]  w_SA * E(config) [Eh]
       ------------------------------------------------------------------
-      PPS1          0.500000      -1.018313123118        -0.509156561559
-      OSS1          0.500000      -0.654798596668        -0.327399298334
+      PPS1          0.500000      -1.018313123011        -0.509156561505
+      OSS1          0.500000      -0.654798596776        -0.327399298388
       ------------------------------------------------------------------
       E[SA-REKS]                                         -0.836555859893
 
@@ -3396,9 +3377,9 @@ Scratch directory: /tmp/
 
       State           E [Eh]  E-E(S0) [eV]   Leading configurations (w_j in %)
       ---------------------------------------------------------------------------
-      S0     -1.018313123118         0.000   PPS1(100.0)
-      S1     -0.654798596668         9.892   OSS1(100.0) 1A(a)->2A(b)
-      S2     -0.566497072629        12.295   DES1(100.0) 1A(a),1A(a)->2A(b),2A(b)
+      S0     -1.018313123011         0.000   PPS1(100.0)
+      S1     -0.654798596776         9.892   OSS1(100.0) 1A(a)->2A(b)
+      S2     -0.566497072592        12.295   DES1(100.0) 1A(a),1A(a)->2A(b),2A(b)
       ---------------------------------------------------------------------------
       w_j = c_j (S c)_j = Chirgwin-Coulson weight of configuration j in the state, sum_j w_j = 100 %;
       listed: the 3 largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
@@ -3455,9 +3436,9 @@ Scratch directory: /tmp/
 
       State           E [Eh]  E-E(S0) [eV]  E-E(S0) [kcal/mol]  lambda [nm]    f_len     Main configurations (w_j in %)
       -----------------------------------------------------------------------------------------------------------------------
-      S0     -1.018313123118         0.000                0.00            -        -     PPS1(100.0)
-      S1     -0.654798596668         9.892              228.11        125.3  0.32975     OSS1(100.0) 1A(a)->2A(b)
-      S2     -0.566497072629        12.295              283.52        100.8  0.00000     DES1(100.0) 1A(a),1A(a)->2A(b),2A(b)
+      S0     -1.018313123011         0.000                0.00            -        -     PPS1(100.0)
+      S1     -0.654798596776         9.892              228.11        125.3  0.32975     OSS1(100.0) 1A(a)->2A(b)
+      S2     -0.566497072592        12.295              283.52        100.8  0.00000     DES1(100.0) 1A(a),1A(a)->2A(b),2A(b)
       -----------------------------------------------------------------------------------------------------------------------
       Printed states of the first cassette of each spin multiplicity, ordered by energy.
       lambda, f_len: - for a spin multiplicity other than S0's (no spin-orbit coupling).
@@ -3465,15 +3446,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sun Dec 13 00:12:49 2026
+*** tstop() called on constlike at Mon Dec 14 13:35:30 2026
 Module time:
 	user time   =       0.03 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.92 seconds =       0.02 minutes
+	user time   =       0.75 seconds =       0.01 minutes
 	system time =       0.06 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
     HOMO/LUMO+1 window changes the starting orbitals......................................PASSED
     HOMO/LUMO+1 window: same SA minimum as the baseline...................................PASSED
 
@@ -3487,7 +3468,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sun Dec 13 00:12:49 2026
+*** at Mon Dec 14 13:35:30 2026
 
    => Loading Basis Set <=
 
@@ -3675,18 +3656,18 @@ Properties computed using the SCF density matrix
 
  ------------------------------------------------------------------------------------
 
-*** tstop() called on constlike at Sun Dec 13 00:12:49 2026
+*** tstop() called on constlike at Mon Dec 14 13:35:30 2026
 Module time:
 	user time   =       0.08 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       1.02 seconds =       0.02 minutes
+	user time   =       0.85 seconds =       0.01 minutes
 	system time =       0.06 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
 
 *** tstart() called on constlike
-*** at Sun Dec 13 00:12:49 2026
+*** at Mon Dec 14 13:35:30 2026
 
 
          ------------------------------------------------------------
@@ -3744,15 +3725,15 @@ Total time:
        6        0.000000000000    -0.003880232279     0.000026727837
 
 
-*** tstop() called on constlike at Sun Dec 13 00:12:49 2026
+*** tstop() called on constlike at Mon Dec 14 13:35:30 2026
 Module time:
-	user time   =       0.03 seconds =       0.00 minutes
+	user time   =       0.02 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       1.05 seconds =       0.02 minutes
+	user time   =       0.87 seconds =       0.01 minutes
 	system time =       0.06 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
 
 Scratch directory: /tmp/
 gradient() will perform analytic gradient computation.
@@ -3764,7 +3745,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sun Dec 13 00:12:49 2026
+*** at Mon Dec 14 13:35:30 2026
 
    => Loading Basis Set <=
 
@@ -3988,18 +3969,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Sun Dec 13 00:12:49 2026
+*** tstop() called on constlike at Mon Dec 14 13:35:31 2026
 Module time:
 	user time   =       0.08 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       1.15 seconds =       0.02 minutes
+	user time   =       0.97 seconds =       0.02 minutes
 	system time =       0.07 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
 
 *** tstart() called on constlike
-*** at Sun Dec 13 00:12:49 2026
+*** at Mon Dec 14 13:35:31 2026
 
 
   ==> SA-REKS analytic gradient: targets <==
@@ -4050,13 +4031,13 @@ Total time:
 
       Returned gradient of the SA-REKS ensemble.
 
-*** tstop() called on constlike at Sun Dec 13 00:12:49 2026
+*** tstop() called on constlike at Mon Dec 14 13:35:31 2026
 Module time:
 	user time   =       0.03 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       1.18 seconds =       0.02 minutes
+	user time   =       1.00 seconds =       0.02 minutes
 	system time =       0.07 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
     closed: extras-only REKS energy = RHF.................................................PASSED
@@ -4072,7 +4053,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sun Dec 13 00:12:49 2026
+*** at Mon Dec 14 13:35:31 2026
 
    => Loading Basis Set <=
 
@@ -4264,18 +4245,18 @@ Properties computed using the SCF density matrix
 
  ------------------------------------------------------------------------------------
 
-*** tstop() called on constlike at Sun Dec 13 00:12:50 2026
+*** tstop() called on constlike at Mon Dec 14 13:35:31 2026
 Module time:
 	user time   =       0.07 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       1.27 seconds =       0.02 minutes
+	user time   =       1.09 seconds =       0.02 minutes
 	system time =       0.07 seconds =       0.00 minutes
-	total time  =          2 seconds =       0.03 minutes
+	total time  =          1 seconds =       0.02 minutes
 
 *** tstart() called on constlike
-*** at Sun Dec 13 00:12:50 2026
+*** at Mon Dec 14 13:35:31 2026
 
 
          ------------------------------------------------------------
@@ -4333,15 +4314,15 @@ Total time:
        6       -0.000000000000    -0.006329503871     0.001252679687
 
 
-*** tstop() called on constlike at Sun Dec 13 00:12:50 2026
+*** tstop() called on constlike at Mon Dec 14 13:35:31 2026
 Module time:
-	user time   =       0.03 seconds =       0.00 minutes
+	user time   =       0.02 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       1.30 seconds =       0.02 minutes
+	user time   =       1.11 seconds =       0.02 minutes
 	system time =       0.07 seconds =       0.00 minutes
-	total time  =          2 seconds =       0.03 minutes
+	total time  =          1 seconds =       0.02 minutes
 
 Scratch directory: /tmp/
 gradient() will perform analytic gradient computation.
@@ -4353,7 +4334,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sun Dec 13 00:12:50 2026
+*** at Mon Dec 14 13:35:31 2026
 
    => Loading Basis Set <=
 
@@ -4577,18 +4558,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Sun Dec 13 00:12:50 2026
+*** tstop() called on constlike at Mon Dec 14 13:35:31 2026
 Module time:
 	user time   =       0.08 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       1.40 seconds =       0.02 minutes
+	user time   =       1.22 seconds =       0.02 minutes
 	system time =       0.08 seconds =       0.00 minutes
-	total time  =          2 seconds =       0.03 minutes
+	total time  =          1 seconds =       0.02 minutes
 
 *** tstart() called on constlike
-*** at Sun Dec 13 00:12:50 2026
+*** at Mon Dec 14 13:35:31 2026
 
 
   ==> SA-REKS analytic gradient: targets <==
@@ -4639,15 +4620,15 @@ Total time:
 
       Returned gradient of the SA-REKS ensemble.
 
-*** tstop() called on constlike at Sun Dec 13 00:12:50 2026
+*** tstop() called on constlike at Mon Dec 14 13:35:31 2026
 Module time:
 	user time   =       0.02 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       1.42 seconds =       0.02 minutes
+	user time   =       1.24 seconds =       0.02 minutes
 	system time =       0.08 seconds =       0.00 minutes
-	total time  =          2 seconds =       0.03 minutes
+	total time  =          1 seconds =       0.02 minutes
     triplet: extras-only REKS energy = ROHF...............................................PASSED
     triplet: extras-only REKS gradient = ROHF.............................................PASSED
 
@@ -4660,7 +4641,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sun Dec 13 00:12:50 2026
+*** at Mon Dec 14 13:35:31 2026
 
    => Loading Basis Set <=
 
@@ -4801,8 +4782,8 @@ Scratch directory: /tmp/
       SI cassettes          2S = 0 (SI pools)
       Active space          6 electrons in 6 orbitals, 0 doubly occupied core orbitals
       Active MO indices     1A(a), 2A(b), 3A(c), 4A(d), 5A(e), 6A(f)
-      Orbital solver        TRAH (orbitals and FON jointly), level shift 0.60 Eh, adaptive (decreases as the SCF stabilizes)
-      FON solver            joint with the orbitals (TRAH), interpolation delta 0.40
+      Orbital solver        TRAH (second order, FONs relaxed), level shift 0.60 Eh, adaptive (decreases as the SCF stabilizes)
+      FON solver            projected Newton, interpolation delta 0.40
       XC evaluation         exchange {GGA_X_B88 x 0.5}, correlation {GGA_C_LYP x 1.0}, exact exchange x 0.50
 
    => Pairing schemes (geminal orbitals) <=
@@ -4963,31 +4944,18 @@ Scratch directory: /tmp/
                            Total Energy        Delta E       |g|_F/nmo
 
    @DF-REKS iter SAD:    -2.63101082084083   -2.63101e+00   0.00000e+00 
-   @DF-REKS iter   1:    -2.53615316920124    9.48577e-02   1.61310e-02 TRAH/SHIFT
-   @DF-REKS iter   2:    -2.55197179958670   -1.58186e-02   1.40772e-02 TRAH/SHIFT
-   @DF-REKS iter   3:    -2.56524396956075   -1.32722e-02   1.30874e-02 TRAH/SHIFT
-   @DF-REKS iter   4:    -2.56454490779431    6.99062e-04   1.18825e-02 TRAH/SHIFT
-   @DF-REKS iter   5:    -2.57682358224007   -1.22787e-02   8.14417e-03 TRAH/SHIFT
-   @DF-REKS iter   6:    -2.59595886194554   -1.91353e-02   1.20970e-02 TRAH/SHIFT
-   @DF-REKS iter   7:    -2.65538671427111   -5.94279e-02   1.15930e-02 TRAH/SHIFT
-   @DF-REKS iter   8:    -2.76511065120665   -1.09724e-01   1.07919e-02 TRAH/SHIFT
-   @DF-REKS iter   9:    -2.86723954871455   -1.02129e-01   2.79039e-02 TRAH/SHIFT
-   @DF-REKS iter  10:    -2.86912447934445   -1.88493e-03   1.74306e-02 TRAH/SHIFT
-   @DF-REKS iter  11:    -2.86917238506752   -4.79057e-05   1.11961e-02 TRAH/SHIFT
-   @DF-REKS iter  12:    -2.86916940564754    2.97942e-06   6.85769e-03 TRAH/SHIFT
-   @DF-REKS iter  13:    -2.86916880218372    6.03464e-07   3.88829e-03 TRAH/SHIFT
-   @DF-REKS iter  14:    -2.86916931982298   -5.17639e-07   1.97009e-03 TRAH/SHIFT
-   @DF-REKS iter  15:    -2.86917020610928   -8.86286e-07   8.28617e-04 TRAH/SHIFT
-   @DF-REKS iter  16:    -2.86917067407300   -4.67964e-07   2.35639e-04 TRAH/SHIFT
-   @DF-REKS iter  17:    -2.86917075428511   -8.02121e-08   2.91718e-05 TRAH/SHIFT
-   @DF-REKS iter  18:    -2.86917077278116   -1.84961e-08   7.04363e-07 TRAH/SHIFT
+   @DF-REKS iter   1:    -2.86743365457479   -2.36423e-01   5.80561e-03 TRAH
+   @DF-REKS iter   2:    -2.86909171397510   -1.65806e-03   1.26753e-03 TRAH
+   @DF-REKS iter   3:    -2.86932858058857   -2.36867e-04   6.07709e-05 TRAH
+   @DF-REKS iter   4:    -2.86932957394391   -9.93355e-07   3.13144e-06 TRAH
+   @DF-REKS iter   5:    -2.86932957394391    0.00000e+00   3.13144e-06 TRAH
 
   Energy and wave function converged.
 
   ==> Post-Iterations <==
 
    Electrons on quadrature grid:
-      Ntotal   =    5.9997179334 ; deviation = -2.821e-04 
+      Ntotal   =    5.9997171095 ; deviation = -2.829e-04 
 
       Orbital energies [Eh] = diagonal of the SA-REKS coupling Fock matrix in the MO basis.
 
@@ -4997,41 +4965,43 @@ Scratch directory: /tmp/
 
         Pairing scheme 0: (a,f) & (b,e) & (c,d) = (1A,6A) & (2A,5A) & (3A,4A)
 
-         1A     -0.435593  (a)    n0_a =  1.999996    m0_a =  1.999994
-         2A     -0.389748  (b)    n0_b =  1.999907    m0_b =  1.999803
-         3A     -0.332555  (c)    n0_c =  1.805769    m0_c =  1.775413
-         4A     -0.284860  (d)    n0_d =  0.194231    m0_d =  0.224587
-         5A     -0.179736  (e)    n0_e =  0.000093    m0_e =  0.000197
-         6A     -0.095439  (f)    n0_f =  0.000004    m0_f =  0.000006
+         1A     -0.434162  (a)    n0_a =  1.999998    m0_a =  1.999996
+         2A     -0.389803  (b)    n0_b =  1.999906    m0_b =  1.999781
+         3A     -0.333712  (c)    n0_c =  1.790820    m0_c =  1.754402
+         4A     -0.285518  (d)    n0_d =  0.209180    m0_d =  0.245598
+         5A     -0.179403  (e)    n0_e =  0.000094    m0_e =  0.000219
+         6A     -0.094950  (f)    n0_f =  0.000002    m0_f =  0.000004
 
       Virtual (6):
 
-         7A      0.883075     8A      0.884109     9A      0.921002
-        10A      0.929927    11A      0.948606    12A      1.073373
+         7A      0.882634     8A      0.883710     9A      0.921898
+        10A      0.930396    11A      0.949046    12A      1.073994
 
-  @DF-REKS Final Energy:    -2.86917077278116
+  @DF-REKS Final Energy:    -2.86932957394391
 
    => Energetics <=
 
     Nuclear Repulsion Energy =              2.8774010830181251
-    One-Electron Energy =                  -8.7871826246591667
-    Two-Electron Energy =                   3.9268430838763924
-    DFT Exchange-Correlation Energy =      -0.8862323150165179
+    One-Electron Energy =                  -8.7879663996284041
+    Two-Electron Energy =                   3.9279577638628735
+    DFT Exchange-Correlation Energy =      -0.8867220211965033
     Empirical Dispersion Energy =           0.0000000000000000
     VV10 Nonlocal Energy =                  0.0000000000000000
-    Total Energy =                         -2.8691707727811675
+    Total Energy =                         -2.8693295739439093
 
    => SA-REKS energy decomposition <=
 
       Config          SA weight       E(config) [Eh]  w_SA * E(config) [Eh]
       ---------------------------------------------------------------------
-      PPS1             0.200000      -3.106163983005        -0.621232796601
-      OSS1             0.200000      -2.680465412473        -0.536093082495
-      OSS2             0.200000      -2.804276848693        -0.560855369739
-      OSS3             0.200000      -2.956012973146        -0.591202594629
-      |a,b,c,d,e,f|    0.200000      -2.798934646589        -0.559786929318
+      PPS1             0.200000      -3.107172385624        -0.621434477125
+      OSS1             0.200000      -2.681008759307        -0.536201751861
+      OSS2             0.200000      -2.804388321526        -0.560877664305
+      OSS3             0.200000      -2.955067745920        -0.591013549184
+      |a,b,c,d,e,f|    0.200000      -2.799010657342        -0.559802131468
       ---------------------------------------------------------------------
-      E[SA-REKS]                                            -2.869170772781
+      E[SA-REKS]                                            -2.869329573944
+
+  TRAH: 5 points evaluated, 0 of them rejected, 11 products of the orbital Hessian.
 
   ==> State interaction: setup over the union of the SI cassettes <==
 
@@ -5046,20 +5016,20 @@ Scratch directory: /tmp/
 
       Set     Geminals  Iterations   Last change      Residual
       --------------------------------------------------------
-      n              6           2       0.0e+00       5.3e-10
+      n              6           2       0.0e+00       2.3e-11
       --------------------------------------------------------
 
       Scheme  Geminal     n
       --------------------------------------
-           0  (a,f)       1.999996/0.000004*
-           0  (b,e)       1.999907/0.000093*
-           0  (c,d)       1.805769/0.194231*
-           1  (a,f)       1.999996/0.000004
-           1  (b,d)       1.999206/0.000794
-           1  (c,e)       1.999806/0.000194
+           0  (a,f)       1.999998/0.000002*
+           0  (b,e)       1.999906/0.000094*
+           0  (c,d)       1.790820/0.209180*
+           1  (a,f)       1.999998/0.000002
+           1  (b,d)       1.999614/0.000386
+           1  (c,e)       1.999875/0.000125
            2  (a,e)       1.999999/0.000001
            2  (b,f)       2.000000/0.000000
-           2  (c,d)       1.805773/0.194227
+           2  (c,d)       1.790823/0.209177
       --------------------------------------
       Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
       Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
@@ -5083,11 +5053,11 @@ Scratch directory: /tmp/
 
       State           E [Eh]  E-E(S0) [eV]   Leading configurations (w_j in %)
       --------------------------------------------------------------------------------------------------------------
-      S0     -3.112582240258         0.000   PPS1(34.5); PPS3(33.1); PPS2(32.5)
-      S1     -2.957752816384         4.213   OSS3(98.9) 3A(c)->4A(d); OSS2(1.0) 2A(b)->5A(e); OSS1(0.1) 1A(a)->6A(f)
-      S2     -2.846036583822         7.253   PPS2(67.5); PPS3(16.9); PPS1(15.5)
-      S3     -2.806992463035         8.316   OSS2(95.7) 2A(b)->5A(e); OSS1(3.2) 1A(a)->6A(f); OSS3(1.1) 3A(c)->4A(d)
-      S4     -2.676009954893        11.880   OSS1(96.7) 1A(a)->6A(f); OSS2(3.3) 2A(b)->5A(e)
+      S0     -3.113486298153         0.000   PPS1(34.8); PPS3(33.5); PPS2(31.6)
+      S1     -2.956669895562         4.267   OSS3(99.0) 3A(c)->4A(d); OSS2(0.9) 2A(b)->5A(e); OSS1(0.1) 1A(a)->6A(f)
+      S2     -2.854622211302         7.044   PPS2(68.4); PPS3(16.5); PPS1(15.2)
+      S3     -2.807274241966         8.332   OSS2(95.9) 2A(b)->5A(e); OSS1(3.1) 1A(a)->6A(f); OSS3(1.0) 3A(c)->4A(d)
+      S4     -2.676520689225        11.890   OSS1(96.7) 1A(a)->6A(f); OSS2(3.2) 2A(b)->5A(e)
       --------------------------------------------------------------------------------------------------------------
       w_j = c_j (S c)_j = Chirgwin-Coulson weight of configuration j in the state, sum_j w_j = 100 %;
       listed: the 3 largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
@@ -5095,7 +5065,7 @@ Scratch directory: /tmp/
    => Natural occupation numbers and natural orbitals of the active space [NO_OCCUPATIONS] <=
 
       S0
-        occ         1.999998    1.999901    1.910416    0.089651    0.000033    0.000002
+        occ         1.999999    1.999948    1.901171    0.098856    0.000025    0.000001
         --------------------------------------------------------------------------------
         NO 1        1.0000 a    0.0000 b    0.0000 c    0.0000 d    0.0000 e    0.0000 f
         NO 2        0.0000 a    1.0000 b    0.0000 c    0.0000 d    0.0000 e    0.0000 f
@@ -5105,7 +5075,7 @@ Scratch directory: /tmp/
         NO 6        0.0000 a    0.0000 b    0.0000 c    0.0000 d    0.0000 e    1.0000 f
 
       S1
-        occ         1.998935    1.989568    1.008593    0.991407    0.010432    0.001065
+        occ         1.998609    1.990892    1.007830    0.992170    0.009108    0.001391
         --------------------------------------------------------------------------------
         NO 1        1.0000 a    0.0000 b    0.0000 c    0.0000 d    0.0000 e    0.0000 f
         NO 2        0.0000 a    1.0000 b    0.0000 c    0.0000 d    0.0000 e    0.0000 f
@@ -5115,7 +5085,7 @@ Scratch directory: /tmp/
         NO 6        0.0000 a    0.0000 b    0.0000 c    0.0000 d    0.0000 e    1.0000 f
 
       S2
-        occ         1.999986    1.991746    0.096950    1.909137    0.002169    0.000012
+        occ         1.999991    1.996162    0.102199    1.900270    0.001371    0.000007
         --------------------------------------------------------------------------------
         NO 1        1.0000 a    0.0000 b    0.0000 c    0.0000 d    0.0000 e    0.0000 f
         NO 2        0.0000 a    1.0000 b    0.0000 c    0.0000 d    0.0000 e    0.0000 f
@@ -5125,7 +5095,7 @@ Scratch directory: /tmp/
         NO 6        0.0000 a    0.0000 b    0.0000 c    0.0000 d    0.0000 e    1.0000 f
 
       S3
-        occ         1.968261    1.042911    1.745603    0.254397    0.957089    0.031739
+        occ         1.968647    1.041339    1.746419    0.253581    0.958661    0.031353
         --------------------------------------------------------------------------------
         NO 1        1.0000 a    0.0000 b    0.0000 c    0.0000 d    0.0000 e    0.0000 f
         NO 3        0.0000 a    1.0000 b    0.0000 c    0.0000 d    0.0000 e    0.0000 f
@@ -5135,7 +5105,7 @@ Scratch directory: /tmp/
         NO 6        0.0000 a    0.0000 b    0.0000 c    0.0000 d    0.0000 e    1.0000 f
 
       S4
-        occ         1.032794    1.967205    1.774546    0.225454    0.032795    0.967206
+        occ         1.032738    1.967437    1.754095    0.245905    0.032563    0.967262
         --------------------------------------------------------------------------------
         NO 3        1.0000 a    0.0000 b    0.0000 c    0.0000 d    0.0000 e    0.0000 f
         NO 1        0.0000 a    1.0000 b    0.0000 c    0.0000 d    0.0000 e    0.0000 f
@@ -5150,19 +5120,19 @@ Scratch directory: /tmp/
 
       Transition   dE [eV]  lambda [nm]  mu_x [e a0]  mu_y [e a0]  mu_z [e a0]  |mu| [e a0]   |mu| [D]      f_len
       -------------------------------------------------------------------------------------------------------------
-      S0->S1         4.213        294.3     0.000000     0.000000    -4.235927     4.235927  10.766653    1.85208
-      S0->S2         7.253        170.9     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
-      S0->S3         8.316        149.1     0.000000     0.000000    -0.608719     0.608719   1.547210    0.07549 *
-      S0->S4        11.880        104.4     0.000000     0.000000    -0.172531     0.172531   0.438529    0.00866 *
+      S0->S1         4.267        290.6     0.000000     0.000000    -4.113327     4.113327  10.455035    1.76883
+      S0->S2         7.044        176.0     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+      S0->S3         8.332        148.8     0.000000     0.000000    -0.653662     0.653662   1.661443    0.08722 *
+      S0->S4        11.890        104.3     0.000000     0.000000    -0.116797     0.116797   0.296870    0.00397 *
 
-      S1->S2         3.040        407.8     0.000000     0.000000    -6.373023     6.373023  16.198608    3.02493 *
-      S1->S3         4.102        302.2     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
-      S1->S4         7.667        161.7     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+      S1->S2         2.777        446.5     0.000000     0.000000    -6.352542     6.352542  16.146550    2.74541 *
+      S1->S3         4.065        305.0     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+      S1->S4         7.623        162.6     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
 
-      S2->S3         1.062       1167.0     0.000000     0.000000     0.822936     0.822936   2.091695    0.01763 *
-      S2->S4         4.627        268.0     0.000000     0.000000    -0.072325     0.072325   0.183833    0.00059
+      S2->S3         1.288        962.3     0.000000     0.000000     0.772746     0.772746   1.964124    0.01885 *
+      S2->S4         4.846        255.8     0.000000     0.000000    -0.122921     0.122921   0.312433    0.00179 *
 
-      S3->S4         3.564        347.9     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+      S3->S4         3.558        348.5     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
       -------------------------------------------------------------------------------------------------------------
       Absorption between the printed states. dE = E_J - E_I, lambda = hc/dE; mu = <I|mu|J>, mu = -sum_i r_i,
       from the unrelaxed transition densities of the model wavefunction (adiabatic states); |mu| in e a0 and D;
@@ -5174,17 +5144,17 @@ Scratch directory: /tmp/
 
       Transition         p_x         p_y         p_z         m_x         m_y         m_z       f_vel         R_vel
       ------------------------------------------------------------------------------------------------------------
-      S0->S1        0.000000    0.000000    0.513296    0.000000    0.000000    0.000000    1.134463      0.000000
+      S0->S1        0.000000    0.000000    0.505536    0.000000    0.000000    0.000000    1.086477      0.000000
       S0->S2        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
-      S0->S3        0.000000    0.000000    0.073369    0.000000    0.000000    0.000000    0.011744 *    0.000000
-      S0->S4        0.000000    0.000000    0.009577    0.000000    0.000000    0.000000    0.000140 *    0.000000
+      S0->S3        0.000000    0.000000    0.081106    0.000000    0.000000    0.000000    0.014322 *    0.000000
+      S0->S4        0.000000    0.000000    0.001785    0.000000    0.000000    0.000000    0.000005 *    0.000000
 
-      S1->S2        0.000000    0.000000    0.323480    0.000000    0.000000    0.000000    0.624435 *    0.000000
+      S1->S2        0.000000    0.000000    0.311142    0.000000    0.000000    0.000000    0.632443 *    0.000000
       S1->S3        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
       S1->S4        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
 
-      S2->S3        0.000000    0.000000    0.014489    0.000000    0.000000    0.000000    0.003584 *    0.000000
-      S2->S4        0.000000    0.000000   -0.005453    0.000000    0.000000    0.000000    0.000117      0.000000
+      S2->S3        0.000000    0.000000    0.012259    0.000000    0.000000    0.000000    0.002116 *    0.000000
+      S2->S4        0.000000    0.000000   -0.005317    0.000000    0.000000    0.000000    0.000106 *    0.000000
 
       S3->S4        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
       ------------------------------------------------------------------------------------------------------------
@@ -5198,11 +5168,11 @@ Scratch directory: /tmp/
 
       State           E [Eh]  E-E(S0) [eV]  E-E(S0) [kcal/mol]  lambda [nm]    f_len     Main configurations (w_j in %)
       ----------------------------------------------------------------------------------------------------------------------------------------------------------
-      S0     -3.112582240258         0.000                0.00            -        -     PPS1(34.5); PPS3(33.1); PPS2(32.5)
-      S1     -2.957752816384         4.213               97.16        294.3  1.85208     OSS3(98.9) 3A(c)->4A(d); OSS2(1.0) 2A(b)->5A(e); OSS1(0.1) 1A(a)->6A(f)
-      S2     -2.846036583822         7.253              167.26        170.9  0.00000     PPS2(67.5); PPS3(16.9); PPS1(15.5)
-      S3     -2.806992463035         8.316              191.76        149.1  0.07549 *   OSS2(95.7) 2A(b)->5A(e); OSS1(3.2) 1A(a)->6A(f); OSS3(1.1) 3A(c)->4A(d)
-      S4     -2.676009954893        11.880              273.95        104.4  0.00866 *   OSS1(96.7) 1A(a)->6A(f); OSS2(3.3) 2A(b)->5A(e); OSS3(0.0) 3A(c)->4A(d)
+      S0     -3.113486298153         0.000                0.00            -        -     PPS1(34.8); PPS3(33.5); PPS2(31.6)
+      S1     -2.956669895562         4.267               98.40        290.6  1.76883     OSS3(99.0) 3A(c)->4A(d); OSS2(0.9) 2A(b)->5A(e); OSS1(0.1) 1A(a)->6A(f)
+      S2     -2.854622211302         7.044              162.44        176.0  0.00000     PPS2(68.4); PPS3(16.5); PPS1(15.2)
+      S3     -2.807274241966         8.332              192.15        148.8  0.08722 *   OSS2(95.9) 2A(b)->5A(e); OSS1(3.1) 1A(a)->6A(f); OSS3(1.0) 3A(c)->4A(d)
+      S4     -2.676520689225        11.890              274.20        104.3  0.00397 *   OSS1(96.7) 1A(a)->6A(f); OSS2(3.2) 2A(b)->5A(e); OSS3(0.0) 3A(c)->4A(d)
       ----------------------------------------------------------------------------------------------------------------------------------------------------------
       Printed states of the first cassette of each spin multiplicity, ordered by energy.
       lambda, f_len: - for a spin multiplicity other than S0's (no spin-orbit coupling).
@@ -5212,21 +5182,21 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sun Dec 13 00:12:53 2026
+*** tstop() called on constlike at Mon Dec 14 13:35:32 2026
 Module time:
-	user time   =       3.01 seconds =       0.05 minutes
+	user time   =       0.68 seconds =       0.01 minutes
 	system time =       0.02 seconds =       0.00 minutes
-	total time  =          3 seconds =       0.05 minutes
+	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       4.46 seconds =       0.07 minutes
+	user time   =       1.94 seconds =       0.03 minutes
 	system time =       0.10 seconds =       0.00 minutes
-	total time  =          5 seconds =       0.08 minutes
-    gate units: rms >= ||g_orb||_F / nmo..................................................PASSED
+	total time  =          2 seconds =       0.03 minutes
+    gate units: rms == |gt|_F / nmo.......................................................PASSED
     TRAH gate below D_CONVERGENCE at exit.................................................PASSED
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <reks_misc_det_guess.npy> to </tmp/output.h6.74970.180.npy> for internal processing
+ Copying restart file <reks_misc_det_guess.npy> to </tmp/output.h6.26445.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -5235,7 +5205,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sun Dec 13 00:12:53 2026
+*** at Mon Dec 14 13:35:32 2026
 
    => Loading Basis Set <=
 
@@ -5370,7 +5340,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-6 entry H          line    44 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
 
-  Reading orbitals from file /tmp/output.h6.74970.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h6.26445.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -5422,8 +5392,8 @@ Scratch directory: /tmp/
 
                            Total Energy        Delta E     RMS |[F,P]|
 
-   @DF-UKS iter   0:    -3.10055240072722   -3.10055e+00   1.63717e-03 SHIFT
-   @DF-UKS iter   1:    -3.10123024149860   -6.77841e-04   3.26281e-04 SHIFT
+   @DF-UKS iter   0:    -3.10064460166693   -3.10064e+00   1.59331e-03 SHIFT
+   @DF-UKS iter   1:    -3.10123478193237   -5.90180e-04   3.32177e-04 SHIFT
 
 PsiException: Could not converge SCF iterations in 1 iterations.
 
@@ -5433,13 +5403,13 @@ PsiException: Could not converge SCF iterations in 1 iterations.
   ==> Post-Iterations <==
 
    Electrons on quadrature grid:
-      Nalpha   =    2.9998074987 ; deviation = -1.925e-04
-      Nbeta    =    2.9998074987 ; deviation = -1.925e-04
-      Ntotal   =    5.9996149975 ; deviation = -3.850e-04 
+      Nalpha   =    2.9998075325 ; deviation = -1.925e-04
+      Nbeta    =    2.9998075325 ; deviation = -1.925e-04
+      Ntotal   =    5.9996150650 ; deviation = -3.849e-04 
 
-   @Spin Contamination Metric:  -1.776356839E-15
+   @Spin Contamination Metric:  -8.881784197E-16
    @S^2 Expected:                0.000000000E+00
-   @S^2 Observed:               -1.776356839E-15
+   @S^2 Observed:               -8.881784197E-16
    @S   Expected:                0.000000000E+00
    @S   Observed:                0.000000000E+00
 
@@ -5448,23 +5418,23 @@ PsiException: Could not converge SCF iterations in 1 iterations.
 
     Alpha Occupied:                                                       
 
-       1A     -0.434853     2A     -0.389401     3A     -0.317522  
+       1A     -0.435014     2A     -0.389410     3A     -0.317605  
 
     Alpha Virtual:                                                        
 
-       4A      0.458352     5A      0.567932     6A      0.677097  
-       7A      1.472383     8A      1.473807     9A      1.510509  
-      10A      1.521176    11A      1.541493    12A      1.665981  
+       4A      0.458356     5A      0.567910     6A      0.676930  
+       7A      1.472622     8A      1.474038     9A      1.510251  
+      10A      1.520965    11A      1.541301    12A      1.665789  
 
     Beta Occupied:                                                        
 
-       1A     -0.434853     2A     -0.389401     3A     -0.317522  
+       1A     -0.435014     2A     -0.389410     3A     -0.317605  
 
     Beta Virtual:                                                         
 
-       4A      0.458352     5A      0.567932     6A      0.677097  
-       7A      1.472383     8A      1.473807     9A      1.510509  
-      10A      1.521176    11A      1.541493    12A      1.665981  
+       4A      0.458356     5A      0.567910     6A      0.676930  
+       7A      1.472622     8A      1.474038     9A      1.510251  
+      10A      1.520965    11A      1.541301    12A      1.665789  
 
     Final Occupation by Irrep:
               A 
@@ -5473,17 +5443,17 @@ PsiException: Could not converge SCF iterations in 1 iterations.
     NA   [     3 ]
     NB   [     3 ]
 
-  @DF-UKS Final Energy:    -3.10123024149860
+  @DF-UKS Final Energy:    -3.10123478193237
 
    => Energetics <=
 
     Nuclear Repulsion Energy =              2.8774010830181251
-    One-Electron Energy =                  -9.0570987959296811
-    Two-Electron Energy =                   3.9402937212018934
-    DFT Exchange-Correlation Energy =      -0.8618262497889391
+    One-Electron Energy =                  -9.0565972534974648
+    Two-Electron Energy =                   3.9397976993072064
+    DFT Exchange-Correlation Energy =      -0.8618363107602345
     Empirical Dispersion Energy =           0.0000000000000000
     VV10 Nonlocal Energy =                  0.0000000000000000
-    Total Energy =                         -3.1012302414986022
+    Total Energy =                         -3.1012347819323685
 
   UHF NO Occupations:
   HONO-2 :    1  A 2.0000000
@@ -5517,20 +5487,20 @@ Properties computed using the SCF density matrix
 
  ------------------------------------------------------------------------------------
 
-*** tstop() called on constlike at Sun Dec 13 00:12:53 2026
+*** tstop() called on constlike at Mon Dec 14 13:35:32 2026
 Module time:
-	user time   =       0.05 seconds =       0.00 minutes
+	user time   =       0.06 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       4.53 seconds =       0.08 minutes
+	user time   =       2.02 seconds =       0.03 minutes
 	system time =       0.10 seconds =       0.00 minutes
-	total time  =          5 seconds =       0.08 minutes
+	total time  =          2 seconds =       0.03 minutes
     E_L |a,b,c,a_,b_,c_| == UKS determinant energy........................................PASSED
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <reks_misc_det_guess.npy> to </tmp/output.h6.74970.180.npy> for internal processing
+ Copying restart file <reks_misc_det_guess.npy> to </tmp/output.h6.26445.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -5539,7 +5509,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sun Dec 13 00:12:53 2026
+*** at Mon Dec 14 13:35:32 2026
 
    => Loading Basis Set <=
 
@@ -5674,7 +5644,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-6 entry H          line    44 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
 
-  Reading orbitals from file /tmp/output.h6.74970.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h6.26445.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -5726,8 +5696,8 @@ Scratch directory: /tmp/
 
                            Total Energy        Delta E     RMS |[F,P]|
 
-   @DF-UKS iter   0:    -3.00856027603735   -3.00856e+00   3.51950e-03 SHIFT
-   @DF-UKS iter   1:    -3.08996123110044   -8.14010e-02   3.54753e-03 SHIFT
+   @DF-UKS iter   0:    -3.00921061660412   -3.00921e+00   3.29956e-03 SHIFT
+   @DF-UKS iter   1:    -3.09068258147229   -8.14720e-02   3.38441e-03 SHIFT
 
 PsiException: Could not converge SCF iterations in 1 iterations.
 
@@ -5737,13 +5707,13 @@ PsiException: Could not converge SCF iterations in 1 iterations.
   ==> Post-Iterations <==
 
    Electrons on quadrature grid:
-      Nalpha   =    2.9998097967 ; deviation = -1.902e-04
-      Nbeta    =    2.9998099420 ; deviation = -1.901e-04
-      Ntotal   =    5.9996197387 ; deviation = -3.803e-04 
+      Nalpha   =    2.9998107888 ; deviation = -1.892e-04
+      Nbeta    =    2.9998107270 ; deviation = -1.893e-04
+      Ntotal   =    5.9996215157 ; deviation = -3.785e-04 
 
-   @Spin Contamination Metric:   5.272961869E-02
+   @Spin Contamination Metric:   5.101346311E-02
    @S^2 Expected:                0.000000000E+00
-   @S^2 Observed:                5.272961869E-02
+   @S^2 Observed:                5.101346311E-02
    @S   Expected:                0.000000000E+00
    @S   Observed:                0.000000000E+00
 
@@ -5752,23 +5722,23 @@ PsiException: Could not converge SCF iterations in 1 iterations.
 
     Alpha Occupied:                                                       
 
-       1A     -0.429761     2A     -0.390491     3A     -0.319575  
+       1A     -0.433071     2A     -0.390781     3A     -0.321011  
 
     Alpha Virtual:                                                        
 
-       4A      0.461719     5A      0.567182     6A      0.681687  
-       7A      1.464654     8A      1.466281     9A      1.518273  
-      10A      1.526450    11A      1.545901    12A      1.671575  
+       4A      0.460761     5A      0.566923     6A      0.678360  
+       7A      1.468934     8A      1.470436     9A      1.513307  
+      10A      1.522457    11A      1.541915    12A      1.667615  
 
     Beta Occupied:                                                        
 
-       1A     -0.431450     2A     -0.386224     3A     -0.301949  
+       1A     -0.435053     2A     -0.388043     3A     -0.302288  
 
     Beta Virtual:                                                         
 
-       4A      0.441336     5A      0.566108     6A      0.681916  
-       7A      1.464080     8A      1.465747     9A      1.517894  
-      10A      1.525878    11A      1.546322    12A      1.671490  
+       4A      0.442194     5A      0.564989     6A      0.678238  
+       7A      1.468787     8A      1.470309     9A      1.512509  
+      10A      1.521794    11A      1.542277    12A      1.667231  
 
     Final Occupation by Irrep:
               A 
@@ -5777,25 +5747,25 @@ PsiException: Could not converge SCF iterations in 1 iterations.
     NA   [     3 ]
     NB   [     3 ]
 
-  @DF-UKS Final Energy:    -3.08996123110044
+  @DF-UKS Final Energy:    -3.09068258147229
 
    => Energetics <=
 
     Nuclear Repulsion Energy =              2.8774010830181251
-    One-Electron Energy =                  -9.0617793945762362
-    Two-Electron Energy =                   3.9546696449448033
-    DFT Exchange-Correlation Energy =      -0.8602525644871338
+    One-Electron Energy =                  -9.0524484890379995
+    Two-Electron Energy =                   3.9442899547639190
+    DFT Exchange-Correlation Energy =      -0.8599251302163301
     Empirical Dispersion Energy =           0.0000000000000000
     VV10 Nonlocal Energy =                  0.0000000000000000
-    Total Energy =                         -3.0899612311004421
+    Total Energy =                         -3.0906825814722860
 
   UHF NO Occupations:
-  HONO-2 :    1  A 1.9999977
-  HONO-1 :    2  A 1.9881464
-  HONO-0 :    3  A 1.9853130
-  LUNO+0 :    4  A 0.0146870
-  LUNO+1 :    5  A 0.0118536
-  LUNO+2 :    6  A 0.0000023
+  HONO-2 :    1  A 1.9999970
+  HONO-1 :    2  A 1.9888112
+  HONO-0 :    3  A 1.9855176
+  LUNO+0 :    4  A 0.0144824
+  LUNO+1 :    5  A 0.0111888
+  LUNO+2 :    6  A 0.0000030
   LUNO+3 :    7  A 0.0000000
 
 
@@ -5816,331 +5786,25 @@ Properties computed using the SCF density matrix
  L = 1.  Multiply by 2.5417464519 to convert [e a0] to [Debye]
  Dipole X            :          0.0000000            0.0000000            0.0000000
  Dipole Y            :          0.0000000            0.0000000            0.0000000
- Dipole Z            :        -45.3534270           45.3534270            0.0000000
+ Dipole Z            :        -45.3534270           45.3534270           -0.0000000
  Magnitude           :                                                    0.0000000
 
  ------------------------------------------------------------------------------------
 
-*** tstop() called on constlike at Sun Dec 13 00:12:53 2026
-Module time:
-	user time   =       0.05 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
-	total time  =          0 seconds =       0.00 minutes
-Total time:
-	user time   =       4.60 seconds =       0.08 minutes
-	system time =       0.10 seconds =       0.00 minutes
-	total time  =          5 seconds =       0.08 minutes
-    E_L |a,b,c,a_,b_,d_| == UKS determinant energy........................................PASSED
-
-Scratch directory: /tmp/
- Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <reks_misc_det_guess.npy> to </tmp/output.h6.74970.180.npy> for internal processing
-   => Libint2 <=
-
-    Primary   basis highest AM E, G, H:  6, 6, 3
-    Auxiliary basis highest AM E, G, H:  7, 7, 4
-    Onebody   basis highest AM E, G, H:  -, -, -
-    Solid Harmonics ordering:            Gaussian
-
-*** tstart() called on constlike
-*** at Sun Dec 13 00:12:53 2026
-
-   => Loading Basis Set <=
-
-    Name: 6-31G(D)
-    Role: ORBITAL
-    Keyword: BASIS
-    atoms 1-6 entry H          line    44 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
-
-
-         ---------------------------------------------------------
-                                   SCF
-               by Justin Turney, Rob Parrish, Andy Simmonett
-                          and Daniel G. A. Smith
-                              UKS Reference
-                        1 Threads,    500 MiB Core
-         ---------------------------------------------------------
-
-  ==> Geometry <==
-
-    Molecular point group: c1
-    Full point group: C_inf_v
-
-    Geometry (in Angstrom), charge = 0, multiplicity = 3:
-
-       Center              X                  Y                   Z               Mass       
-    ------------   -----------------  -----------------  -----------------  -----------------
-         H            0.000000000000     0.000000000000     0.000000000000     1.007825032230
-         H            0.000000000000     0.000000000000     1.600000000000     1.007825032230
-         H            0.000000000000     0.000000000000     3.200000000000     1.007825032230
-         H            0.000000000000     0.000000000000     4.800000000000     1.007825032230
-         H            0.000000000000     0.000000000000     6.400000000000     1.007825032230
-         H            0.000000000000     0.000000000000     8.000000000000     1.007825032230
-
-  Running in c1 symmetry.
-
-  Rotational constants: A = ************  B =      0.11880  C =      0.11880 [cm^-1]
-  Rotational constants: A = ************  B =   3561.47093  C =   3561.47093 [MHz]
-  Nuclear repulsion =    2.877401083018125
-
-  Charge       = 0
-  Multiplicity = 3
-  Electrons    = 6
-  Nalpha       = 4
-  Nbeta        = 2
-
-  ==> Algorithm <==
-
-  SCF Algorithm Type is DF.
-  DIIS disabled.
-  MOM disabled.
-  Fractional occupation disabled.
-  Guess Type is READ.
-  Energy threshold   = 1.00e-07
-  Density threshold  = 1.00e-05
-  Integral threshold = 1.00e-12
-
-  ==> Primary Basis <==
-
-  Basis Set: 6-31G(D)
-    Blend: 6-31G(D)
-    Number of shells: 12
-    Number of basis functions: 12
-    Number of Cartesian functions: 12
-    Spherical Harmonics?: false
-    Max angular momentum: 0
-
-  ==> DFT Potential <==
-
-   => LibXC <=
-
-    Version 7.0.0
-    S. Lehtola, C. Steigemann, M. J.T. Oliveira, and M. A.L. Marques.,  SoftwareX 7, 1–5 (2018) (10.1016/j.softx.2017.11.002)
-
-   => Composite Functional: BHANDHLYP <= 
-
-    BHandHLYP Hyb-GGA Exchange-Correlation Functional
-
-    A. D. Becke.,  J. Chem. Phys. 98, 1372 (1993) (10.1063/1.464304)
-    Defined through Gaussian implementation.
-
-    Deriv               =              1
-    GGA                 =           TRUE
-    Meta                =          FALSE
-
-    Exchange Hybrid     =           TRUE
-    MP2 Hybrid          =          FALSE
-
-   => Exchange Functionals <=
-
-    0.5000         Becke 88
-
-   => Exact (HF) Exchange <=
-
-    0.5000               HF 
-
-   => Correlation Functionals <=
-
-    1.0000   Lee, Yang & Parr
-
-   => LibXC Density Thresholds  <==
-
-    XC_HYB_GGA_XC_BHANDHLYP:  1.00E-15 
-
-   => Molecular Quadrature <=
-
-    Radial Scheme          =       TREUTLER
-    Pruning Scheme         =           NONE
-    Nuclear Scheme         =       TREUTLER
-
-    Blocking Scheme        =         OCTREE
-    BS radius alpha        =              1
-    Pruning alpha          =              1
-    Radial Points          =             15
-    Spherical Points       =             50
-    Total Points           =           4470
-    Total Blocks           =             52
-    Max Points             =            250
-    Max Functions          =             11
-    Weights Tolerance      =       1.00E-15
-
-   => Loading Basis Set <=
-
-    Name: (6-31G(D) AUX)
-    Role: JKFIT
-    Keyword: DF_BASIS_SCF
-    atoms 1-6 entry H          line    51 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/cc-pvdz-jkfit.gbs 
-
-   => Loading Basis Set <=
-
-    Name: 6-31G(D)
-    Role: ORBITAL
-    Keyword: BASIS
-    atoms 1-6 entry H          line    44 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
-
-  Reading orbitals from file /tmp/output.h6.74970.180.npy, no projection.
-
-  ==> Integral Setup <==
-
-  DFHelper Memory: AOs need 0.000 GiB; user supplied 0.365 GiB. 
-  SCF_SUBTYPE=INCORE selected. In-core MEM_DF algorithm will be used.
-  Using in-core AOs.
-
-  ==> MemDFJK: Density-Fitted J/K Matrices <==
-
-    J tasked:                   Yes
-    K tasked:                   Yes
-    wK tasked:                   No
-    OpenMP threads:               1
-    Memory [MiB]:               373
-    Algorithm:                 Core
-    Schwarz Cutoff:           1E-12
-    Mask sparsity (%):       6.9444
-    Fitting Condition:        1E-10
-
-   => Auxiliary Basis Set <=
-
-  Basis Set: (6-31G(D) AUX)
-    Blend: CC-PVDZ-JKFIT
-    Number of shells: 54
-    Number of basis functions: 150
-    Number of Cartesian functions: 150
-    Spherical Harmonics?: false
-    Max angular momentum: 2
-
-  Cached 100.0% of DFT collocation blocks in 0.001 [GiB].
-
-  Minimum eigenvalue in the overlap matrix is 9.3684059831E-02.
-  Reciprocal condition number of the overlap matrix is 3.5863132529E-02.
-    Using symmetric orthogonalization.
-
-  ==> Pre-Iterations <==
-
-  SCF Guess: Orbitals guess was supplied from a previous computation.
-
-   -------------------------------------------------------
-    Irrep   Nso     Nmo     Nalpha   Nbeta   Ndocc  Nsocc
-   -------------------------------------------------------
-     A         12      12       4       2       2       2
-   -------------------------------------------------------
-    Total      12      12       4       2       2       2
-   -------------------------------------------------------
-
-  ==> Iterations <==
-
-                           Total Energy        Delta E     RMS |[F,P]|
-
-   @DF-UKS iter   0:    -3.06111278889467   -3.06111e+00   6.33625e-03 SHIFT
-   @DF-UKS iter   1:    -3.08099574343469   -1.98830e-02   4.09223e-03 SHIFT
-
-PsiException: Could not converge SCF iterations in 1 iterations.
-
-  Energy and/or wave function did not converge, but proceeding anyway.
-
-
-  ==> Post-Iterations <==
-
-   Electrons on quadrature grid:
-      Nalpha   =    3.9997495130 ; deviation = -2.505e-04
-      Nbeta    =    1.9998728988 ; deviation = -1.271e-04
-      Ntotal   =    5.9996224119 ; deviation = -3.776e-04 
-
-   @Spin Contamination Metric:   3.197821912E-02
-   @S^2 Expected:                2.000000000E+00
-   @S^2 Observed:                2.031978219E+00
-   @S   Expected:                1.000000000E+00
-   @S   Observed:                1.000000000E+00
-
-    Orbital Energies [Eh]
-    ---------------------
-
-    Alpha Occupied:                                                       
-
-       1A     -0.468721     2A     -0.430790     3A     -0.382049  
-       4A     -0.283134  
-
-    Alpha Virtual:                                                        
-
-       5A      0.531579     6A      0.640140     7A      1.427387  
-       8A      1.429022     9A      1.492109    10A      1.513904  
-      11A      1.538383    12A      1.653511  
-
-    Beta Occupied:                                                        
-
-       1A     -0.387592     2A     -0.347836  
-
-    Beta Virtual:                                                         
-
-       3A      0.430842     4A      0.524738     5A      0.609645  
-       6A      0.720498     7A      1.520114     8A      1.521501  
-       9A      1.531637    10A      1.537483    11A      1.568473  
-      12A      1.694179  
-
-    Final Occupation by Irrep:
-              A 
-    DOCC [     2 ]
-    SOCC [     2 ]
-    NA   [     4 ]
-    NB   [     2 ]
-
-  @DF-UKS Final Energy:    -3.08099574343469
-
-   => Energetics <=
-
-    Nuclear Repulsion Energy =              2.8774010830181251
-    One-Electron Energy =                  -8.9851810792545788
-    Two-Electron Energy =                   3.9099058779021023
-    DFT Exchange-Correlation Energy =      -0.8831216251003368
-    Empirical Dispersion Energy =           0.0000000000000000
-    VV10 Nonlocal Energy =                  0.0000000000000000
-    Total Energy =                         -3.0809957434346886
-
-  UHF NO Occupations:
-  HONO-2 :    2  A 1.9911101
-  HONO-1 :    3  A 1.0000000
-  HONO-0 :    4  A 1.0000000
-  LUNO+0 :    5  A 0.0088899
-  LUNO+1 :    6  A 0.0071643
-  LUNO+2 :    7  A 0.0000000
-  LUNO+3 :    8  A 0.0000000
-
-
-Computation Completed
-
-
-Properties will be evaluated at   0.000000,   0.000000,   0.000000 [a0]
-
-Properties computed using the SCF density matrix
-
-
- Multipole Moments:
-
- ------------------------------------------------------------------------------------
-     Multipole            Electronic (a.u.)      Nuclear  (a.u.)        Total (a.u.)
- ------------------------------------------------------------------------------------
-
- L = 1.  Multiply by 2.5417464519 to convert [e a0] to [Debye]
- Dipole X            :          0.0000000            0.0000000            0.0000000
- Dipole Y            :          0.0000000            0.0000000            0.0000000
- Dipole Z            :        -45.3534270           45.3534270            0.0000000
- Magnitude           :                                                    0.0000000
-
- ------------------------------------------------------------------------------------
-
-*** tstop() called on constlike at Sun Dec 13 00:12:53 2026
+*** tstop() called on constlike at Mon Dec 14 13:35:32 2026
 Module time:
 	user time   =       0.05 seconds =       0.00 minutes
 	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       4.67 seconds =       0.08 minutes
+	user time   =       2.09 seconds =       0.03 minutes
 	system time =       0.11 seconds =       0.00 minutes
-	total time  =          5 seconds =       0.08 minutes
-    E_L |a,b,c,d,a_,b_| == UKS determinant energy.........................................PASSED
+	total time  =          2 seconds =       0.03 minutes
+    E_L |a,b,c,a_,b_,d_| == UKS determinant energy........................................PASSED
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <reks_misc_det_guess.npy> to </tmp/output.h6.74970.180.npy> for internal processing
+ Copying restart file <reks_misc_det_guess.npy> to </tmp/output.h6.26445.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -6149,7 +5813,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sun Dec 13 00:12:53 2026
+*** at Mon Dec 14 13:35:32 2026
 
    => Loading Basis Set <=
 
@@ -6284,7 +5948,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-6 entry H          line    44 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
 
-  Reading orbitals from file /tmp/output.h6.74970.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h6.26445.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -6336,8 +6000,8 @@ Scratch directory: /tmp/
 
                            Total Energy        Delta E     RMS |[F,P]|
 
-   @DF-UKS iter   0:    -2.85625952678549   -2.85626e+00   7.27010e-03 SHIFT
-   @DF-UKS iter   1:    -3.06734508457482   -2.11086e-01   7.39471e-03 SHIFT
+   @DF-UKS iter   0:    -3.06335835357391   -3.06336e+00   6.22723e-03 SHIFT
+   @DF-UKS iter   1:    -3.08217231175255   -1.88140e-02   4.05953e-03 SHIFT
 
 PsiException: Could not converge SCF iterations in 1 iterations.
 
@@ -6347,13 +6011,13 @@ PsiException: Could not converge SCF iterations in 1 iterations.
   ==> Post-Iterations <==
 
    Electrons on quadrature grid:
-      Nalpha   =    3.9997533854 ; deviation = -2.466e-04
-      Nbeta    =    1.9998751586 ; deviation = -1.248e-04
-      Ntotal   =    5.9996285440 ; deviation = -3.715e-04 
+      Nalpha   =    3.9997478014 ; deviation = -2.522e-04
+      Nbeta    =    1.9998747797 ; deviation = -1.252e-04
+      Ntotal   =    5.9996225811 ; deviation = -3.774e-04 
 
-   @Spin Contamination Metric:   5.867128628E-03
+   @Spin Contamination Metric:   4.262634998E-02
    @S^2 Expected:                2.000000000E+00
-   @S^2 Observed:                2.005867129E+00
+   @S^2 Observed:                2.042626350E+00
    @S   Expected:                1.000000000E+00
    @S   Observed:                1.000000000E+00
 
@@ -6362,25 +6026,25 @@ PsiException: Could not converge SCF iterations in 1 iterations.
 
     Alpha Occupied:                                                       
 
-       1A     -0.467048     2A     -0.445788     3A     -0.373838  
-       4A     -0.284834  
+       1A     -0.475861     2A     -0.426777     3A     -0.381368  
+       4A     -0.287435  
 
     Alpha Virtual:                                                        
 
-       5A      0.516837     6A      0.643870     7A      1.428551  
-       8A      1.430139     9A      1.491172    10A      1.496305  
-      11A      1.531139    12A      1.656874  
+       5A      0.535293     6A      0.635255     7A      1.433585  
+       8A      1.434976     9A      1.480222    10A      1.510050  
+      11A      1.540207    12A      1.649582  
 
     Beta Occupied:                                                        
 
-       1A     -0.389412     2A     -0.344190  
+       1A     -0.388970     2A     -0.351475  
 
     Beta Virtual:                                                         
 
-       3A      0.421498     4A      0.524960     5A      0.605830  
-       6A      0.711669     7A      1.512791     8A      1.521057  
-       9A      1.528955    10A      1.530392    11A      1.572804  
-      12A      1.692917  
+       3A      0.431142     4A      0.524647     5A      0.608960  
+       6A      0.718688     7A      1.522971     8A      1.524352  
+       9A      1.529282    10A      1.534824    11A      1.564056  
+      12A      1.691175  
 
     Final Occupation by Irrep:
               A 
@@ -6389,24 +6053,24 @@ PsiException: Could not converge SCF iterations in 1 iterations.
     NA   [     4 ]
     NB   [     2 ]
 
-  @DF-UKS Final Energy:    -3.06734508457482
+  @DF-UKS Final Energy:    -3.08217231175255
 
    => Energetics <=
 
     Nuclear Repulsion Energy =              2.8774010830181251
-    One-Electron Energy =                  -8.9575607869983127
-    Two-Electron Energy =                   3.8960932953316032
-    DFT Exchange-Correlation Energy =      -0.8832786759262381
+    One-Electron Energy =                  -8.9750587782815252
+    Two-Electron Energy =                   3.8995094237098176
+    DFT Exchange-Correlation Energy =      -0.8840240401989689
     Empirical Dispersion Energy =           0.0000000000000000
     VV10 Nonlocal Energy =                  0.0000000000000000
-    Total Energy =                         -3.0673450845748231
+    Total Energy =                         -3.0821723117525517
 
   UHF NO Occupations:
-  HONO-2 :    2  A 1.9977264
+  HONO-2 :    2  A 1.9881012
   HONO-1 :    3  A 1.0000000
   HONO-0 :    4  A 1.0000000
-  LUNO+0 :    5  A 0.0022736
-  LUNO+1 :    6  A 0.0006628
+  LUNO+0 :    5  A 0.0118988
+  LUNO+1 :    6  A 0.0095305
   LUNO+2 :    7  A 0.0000000
   LUNO+3 :    8  A 0.0000000
 
@@ -6428,23 +6092,329 @@ Properties computed using the SCF density matrix
  L = 1.  Multiply by 2.5417464519 to convert [e a0] to [Debye]
  Dipole X            :          0.0000000            0.0000000            0.0000000
  Dipole Y            :          0.0000000            0.0000000            0.0000000
- Dipole Z            :        -45.3534270           45.3534270            0.0000000
+ Dipole Z            :        -45.3534270           45.3534270           -0.0000000
  Magnitude           :                                                    0.0000000
 
  ------------------------------------------------------------------------------------
 
-*** tstop() called on constlike at Sun Dec 13 00:12:53 2026
+*** tstop() called on constlike at Mon Dec 14 13:35:32 2026
 Module time:
 	user time   =       0.05 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       4.74 seconds =       0.08 minutes
+	user time   =       2.16 seconds =       0.04 minutes
 	system time =       0.11 seconds =       0.00 minutes
-	total time  =          5 seconds =       0.08 minutes
+	total time  =          2 seconds =       0.03 minutes
+    E_L |a,b,c,d,a_,b_| == UKS determinant energy.........................................PASSED
+
+Scratch directory: /tmp/
+ Found user provided orbital data. Setting orbital guess to READ 
+ Copying restart file <reks_misc_det_guess.npy> to </tmp/output.h6.26445.180.npy> for internal processing
+   => Libint2 <=
+
+    Primary   basis highest AM E, G, H:  6, 6, 3
+    Auxiliary basis highest AM E, G, H:  7, 7, 4
+    Onebody   basis highest AM E, G, H:  -, -, -
+    Solid Harmonics ordering:            Gaussian
+
+*** tstart() called on constlike
+*** at Mon Dec 14 13:35:32 2026
+
+   => Loading Basis Set <=
+
+    Name: 6-31G(D)
+    Role: ORBITAL
+    Keyword: BASIS
+    atoms 1-6 entry H          line    44 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
+
+
+         ---------------------------------------------------------
+                                   SCF
+               by Justin Turney, Rob Parrish, Andy Simmonett
+                          and Daniel G. A. Smith
+                              UKS Reference
+                        1 Threads,    500 MiB Core
+         ---------------------------------------------------------
+
+  ==> Geometry <==
+
+    Molecular point group: c1
+    Full point group: C_inf_v
+
+    Geometry (in Angstrom), charge = 0, multiplicity = 3:
+
+       Center              X                  Y                   Z               Mass       
+    ------------   -----------------  -----------------  -----------------  -----------------
+         H            0.000000000000     0.000000000000     0.000000000000     1.007825032230
+         H            0.000000000000     0.000000000000     1.600000000000     1.007825032230
+         H            0.000000000000     0.000000000000     3.200000000000     1.007825032230
+         H            0.000000000000     0.000000000000     4.800000000000     1.007825032230
+         H            0.000000000000     0.000000000000     6.400000000000     1.007825032230
+         H            0.000000000000     0.000000000000     8.000000000000     1.007825032230
+
+  Running in c1 symmetry.
+
+  Rotational constants: A = ************  B =      0.11880  C =      0.11880 [cm^-1]
+  Rotational constants: A = ************  B =   3561.47093  C =   3561.47093 [MHz]
+  Nuclear repulsion =    2.877401083018125
+
+  Charge       = 0
+  Multiplicity = 3
+  Electrons    = 6
+  Nalpha       = 4
+  Nbeta        = 2
+
+  ==> Algorithm <==
+
+  SCF Algorithm Type is DF.
+  DIIS disabled.
+  MOM disabled.
+  Fractional occupation disabled.
+  Guess Type is READ.
+  Energy threshold   = 1.00e-07
+  Density threshold  = 1.00e-05
+  Integral threshold = 1.00e-12
+
+  ==> Primary Basis <==
+
+  Basis Set: 6-31G(D)
+    Blend: 6-31G(D)
+    Number of shells: 12
+    Number of basis functions: 12
+    Number of Cartesian functions: 12
+    Spherical Harmonics?: false
+    Max angular momentum: 0
+
+  ==> DFT Potential <==
+
+   => LibXC <=
+
+    Version 7.0.0
+    S. Lehtola, C. Steigemann, M. J.T. Oliveira, and M. A.L. Marques.,  SoftwareX 7, 1–5 (2018) (10.1016/j.softx.2017.11.002)
+
+   => Composite Functional: BHANDHLYP <= 
+
+    BHandHLYP Hyb-GGA Exchange-Correlation Functional
+
+    A. D. Becke.,  J. Chem. Phys. 98, 1372 (1993) (10.1063/1.464304)
+    Defined through Gaussian implementation.
+
+    Deriv               =              1
+    GGA                 =           TRUE
+    Meta                =          FALSE
+
+    Exchange Hybrid     =           TRUE
+    MP2 Hybrid          =          FALSE
+
+   => Exchange Functionals <=
+
+    0.5000         Becke 88
+
+   => Exact (HF) Exchange <=
+
+    0.5000               HF 
+
+   => Correlation Functionals <=
+
+    1.0000   Lee, Yang & Parr
+
+   => LibXC Density Thresholds  <==
+
+    XC_HYB_GGA_XC_BHANDHLYP:  1.00E-15 
+
+   => Molecular Quadrature <=
+
+    Radial Scheme          =       TREUTLER
+    Pruning Scheme         =           NONE
+    Nuclear Scheme         =       TREUTLER
+
+    Blocking Scheme        =         OCTREE
+    BS radius alpha        =              1
+    Pruning alpha          =              1
+    Radial Points          =             15
+    Spherical Points       =             50
+    Total Points           =           4470
+    Total Blocks           =             52
+    Max Points             =            250
+    Max Functions          =             11
+    Weights Tolerance      =       1.00E-15
+
+   => Loading Basis Set <=
+
+    Name: (6-31G(D) AUX)
+    Role: JKFIT
+    Keyword: DF_BASIS_SCF
+    atoms 1-6 entry H          line    51 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/cc-pvdz-jkfit.gbs 
+
+   => Loading Basis Set <=
+
+    Name: 6-31G(D)
+    Role: ORBITAL
+    Keyword: BASIS
+    atoms 1-6 entry H          line    44 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
+
+  Reading orbitals from file /tmp/output.h6.26445.180.npy, no projection.
+
+  ==> Integral Setup <==
+
+  DFHelper Memory: AOs need 0.000 GiB; user supplied 0.365 GiB. 
+  SCF_SUBTYPE=INCORE selected. In-core MEM_DF algorithm will be used.
+  Using in-core AOs.
+
+  ==> MemDFJK: Density-Fitted J/K Matrices <==
+
+    J tasked:                   Yes
+    K tasked:                   Yes
+    wK tasked:                   No
+    OpenMP threads:               1
+    Memory [MiB]:               373
+    Algorithm:                 Core
+    Schwarz Cutoff:           1E-12
+    Mask sparsity (%):       6.9444
+    Fitting Condition:        1E-10
+
+   => Auxiliary Basis Set <=
+
+  Basis Set: (6-31G(D) AUX)
+    Blend: CC-PVDZ-JKFIT
+    Number of shells: 54
+    Number of basis functions: 150
+    Number of Cartesian functions: 150
+    Spherical Harmonics?: false
+    Max angular momentum: 2
+
+  Cached 100.0% of DFT collocation blocks in 0.001 [GiB].
+
+  Minimum eigenvalue in the overlap matrix is 9.3684059831E-02.
+  Reciprocal condition number of the overlap matrix is 3.5863132529E-02.
+    Using symmetric orthogonalization.
+
+  ==> Pre-Iterations <==
+
+  SCF Guess: Orbitals guess was supplied from a previous computation.
+
+   -------------------------------------------------------
+    Irrep   Nso     Nmo     Nalpha   Nbeta   Ndocc  Nsocc
+   -------------------------------------------------------
+     A         12      12       4       2       2       2
+   -------------------------------------------------------
+    Total      12      12       4       2       2       2
+   -------------------------------------------------------
+
+  ==> Iterations <==
+
+                           Total Energy        Delta E     RMS |[F,P]|
+
+   @DF-UKS iter   0:    -2.84975794711187   -2.84976e+00   7.61349e-03 SHIFT
+   @DF-UKS iter   1:    -3.06621245108939   -2.16455e-01   8.15180e-03 SHIFT
+
+PsiException: Could not converge SCF iterations in 1 iterations.
+
+  Energy and/or wave function did not converge, but proceeding anyway.
+
+
+  ==> Post-Iterations <==
+
+   Electrons on quadrature grid:
+      Nalpha   =    3.9997472108 ; deviation = -2.528e-04
+      Nbeta    =    1.9998763706 ; deviation = -1.236e-04
+      Ntotal   =    5.9996235814 ; deviation = -3.764e-04 
+
+   @Spin Contamination Metric:   8.916991858E-03
+   @S^2 Expected:                2.000000000E+00
+   @S^2 Observed:                2.008916992E+00
+   @S   Expected:                1.000000000E+00
+   @S   Observed:                1.000000000E+00
+
+    Orbital Energies [Eh]
+    ---------------------
+
+    Alpha Occupied:                                                       
+
+       1A     -0.464695     2A     -0.445943     3A     -0.371721  
+       4A     -0.280417  
+
+    Alpha Virtual:                                                        
+
+       5A      0.520972     6A      0.644543     7A      1.424020  
+       8A      1.425699     9A      1.494847    10A      1.500479  
+      11A      1.538890    12A      1.662374  
+
+    Beta Occupied:                                                        
+
+       1A     -0.380504     2A     -0.344870  
+
+    Beta Virtual:                                                         
+
+       3A      0.424804     4A      0.524523     5A      0.603275  
+       6A      0.719644     7A      1.513570     8A      1.519703  
+       9A      1.520543    10A      1.526726    11A      1.588797  
+      12A      1.704165  
+
+    Final Occupation by Irrep:
+              A 
+    DOCC [     2 ]
+    SOCC [     2 ]
+    NA   [     4 ]
+    NB   [     2 ]
+
+  @DF-UKS Final Energy:    -3.06621245108939
+
+   => Energetics <=
+
+    Nuclear Repulsion Energy =              2.8774010830181251
+    One-Electron Energy =                  -8.9735219314626633
+    Two-Electron Energy =                   3.9137374990376763
+    DFT Exchange-Correlation Energy =      -0.8838291016825269
+    Empirical Dispersion Energy =           0.0000000000000000
+    VV10 Nonlocal Energy =                  0.0000000000000000
+    Total Energy =                         -3.0662124510893891
+
+  UHF NO Occupations:
+  HONO-2 :    2  A 1.9967809
+  HONO-1 :    3  A 1.0000000
+  HONO-0 :    4  A 1.0000000
+  LUNO+0 :    5  A 0.0032191
+  LUNO+1 :    6  A 0.0012453
+  LUNO+2 :    7  A 0.0000000
+  LUNO+3 :    8  A 0.0000000
+
+
+Computation Completed
+
+
+Properties will be evaluated at   0.000000,   0.000000,   0.000000 [a0]
+
+Properties computed using the SCF density matrix
+
+
+ Multipole Moments:
+
+ ------------------------------------------------------------------------------------
+     Multipole            Electronic (a.u.)      Nuclear  (a.u.)        Total (a.u.)
+ ------------------------------------------------------------------------------------
+
+ L = 1.  Multiply by 2.5417464519 to convert [e a0] to [Debye]
+ Dipole X            :          0.0000000            0.0000000            0.0000000
+ Dipole Y            :          0.0000000            0.0000000            0.0000000
+ Dipole Z            :        -45.3534270           45.3534270           -0.0000000
+ Magnitude           :                                                    0.0000000
+
+ ------------------------------------------------------------------------------------
+
+*** tstop() called on constlike at Mon Dec 14 13:35:32 2026
+Module time:
+	user time   =       0.06 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
+Total time:
+	user time   =       2.24 seconds =       0.04 minutes
+	system time =       0.11 seconds =       0.00 minutes
+	total time  =          2 seconds =       0.03 minutes
     E_L |a,b,d,e,a_,b_| == UKS determinant energy.........................................PASSED
 
-    Psi4 stopped on: Sunday, 13 December 2026 12:12AM
-    Psi4 wall time for execution: 0:00:04.88
+    Psi4 stopped on: Monday, 14 December 2026 01:35PM
+    Psi4 wall time for execution: 0:00:02.38
 
 *** Psi4 exiting successfully. Buy a developer a beer!

@@ -1,9 +1,9 @@
 
     -----------------------------------------------------------------------
           Psi4: An Open-Source Ab Initio Electronic Structure Package
-                               Psi4 1.12a1.dev724 
+                               Psi4 1.12a1.dev734 
 
-                         Git: Rev {kk/reks.v42} b9bba3d 
+                         Git: Rev {kk/reks.v42} be9beb9 
 
 
     D. G. A. Smith, L. A. Burns, A. C. Simmonett, R. M. Parrish,
@@ -32,9 +32,9 @@
     -----------------------------------------------------------------------
 
 
-    Psi4 started on: Saturday, 12 December 2026 01:59AM
+    Psi4 started on: Monday, 14 December 2026 01:35PM
 
-    Process ID: 78200
+    Process ID: 26974
     Host:       constlike
     PSIDATADIR: /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4
     Memory:     500.0 MiB
@@ -65,8 +65,6 @@ ref = {                                                                         
     "uh3 sqrt d01.v": -0.583872940598,                                                     #TEST
     "u4 E_SA": -1.396711390085,                                                            #TEST
     "u4 n": [1.599011808417, 0.388517395769, 0.012470749095],                              #TEST
-    "uh3 TRAH E_SA": -1.737157433234,                                                      #TEST
-    "u4 TRAH E_SA": -1.457659748203,                                                       #TEST
 }                                                                                          #TEST
 
 d = 2.0 * np.cos(np.radians(45.0))
@@ -215,15 +213,13 @@ compare_values(ref["u4 n"], n, 6, "u4 GVB-DIIS: FONs n_a, n_b, n_c")  #TEST
 compare_values([1.0, -1.0, 1.0], s[:3], 12, "u4 GVB-DIIS: root signs of the interior slots (+-+)")  #TEST
 compare_values(1, int(abs(s[3]) == 1.0), "u4 GVB-DIIS: bound slot sign is +-1")  #TEST
 
-# TRAH from the RHF orbitals reaches a lower-E_SA orbital solution; its pattern is the anchored optimum there
-# (h3: (--+), anchor slot 2; u4: (+-?-) with slots 1 and 3 on their bounds).
+# TRAH from the RHF orbitals: the solutions and patterns of GVB-DIIS.
 _, wfn = run({**uh3, **trah}, "h4_rhf.npy")
-compare_values(ref["uh3 TRAH E_SA"], wfn.variable("SCF TOTAL ENERGY"), 9, "h3 TRAH: E_SA")  #TEST
-compare_values([-1.0, -1.0, 1.0], signs(wfn), 12, "h3 TRAH: root signs (--+)")  #TEST
+compare_values(ref["uh3 E_SA"], wfn.variable("SCF TOTAL ENERGY"), 9, "h3 TRAH: E_SA")  #TEST
+compare_values([1.0, -1.0, 1.0], signs(wfn), 12, "h3 TRAH: root signs (+-+)")  #TEST
 _, wfn = run({**u4, **trah}, "h4_rhf.npy")
-s = signs(wfn)
-compare_values(ref["u4 TRAH E_SA"], wfn.variable("SCF TOTAL ENERGY"), 9, "u4 TRAH: E_SA")  #TEST
-compare_values([1.0, -1.0], s[[0, 2]], 12, "u4 TRAH: root signs of the interior slots a, c")  #TEST
+compare_values(ref["u4 E_SA"], wfn.variable("SCF TOTAL ENERGY"), 9, "u4 TRAH: E_SA")  #TEST
+compare_values([1.0, -1.0, 1.0], signs(wfn)[:3], 12, "u4 TRAH: root signs of the interior slots (+-+)")  #TEST
 --------------------------------------------------------------------------
 
 Scratch directory: /tmp/
@@ -235,7 +231,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:51 2026
+*** at Mon Dec 14 13:35:45 2026
 
    => Loading Basis Set <=
 
@@ -349,8 +345,8 @@ Scratch directory: /tmp/
                         Total Energy        Delta E     RMS |[F,P]|
 
    @RHF iter SAD:    -1.50242722534179   -1.50243e+00   0.00000e+00 
-   @RHF iter   1:    -1.75095077940540   -2.48524e-01   4.11702e-03 DIIS/ADIIS
-   @RHF iter   2:    -1.75945921654677   -8.50844e-03   3.98651e-04 DIIS/ADIIS
+   @RHF iter   1:    -1.75095077940540   -2.48524e-01   4.11702e-03 ADIIS/DIIS
+   @RHF iter   2:    -1.75945921654677   -8.50844e-03   3.98651e-04 ADIIS/DIIS
    @RHF iter   3:    -1.75958126968523   -1.22053e-04   6.61739e-05 DIIS
    @RHF iter   4:    -1.75958521504578   -3.94536e-06   6.80217e-06 DIIS
    @RHF iter   5:    -1.75958525630833   -4.12626e-08   3.10136e-07 DIIS
@@ -415,19 +411,19 @@ Properties computed using the SCF density matrix
 
  ------------------------------------------------------------------------------------
 
-*** tstop() called on constlike at Sat Dec 12 01:59:51 2026
+*** tstop() called on constlike at Mon Dec 14 13:35:45 2026
 Module time:
-	user time   =       0.23 seconds =       0.00 minutes
+	user time   =       0.22 seconds =       0.00 minutes
 	system time =       0.03 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.23 seconds =       0.00 minutes
+	user time   =       0.22 seconds =       0.00 minutes
 	system time =       0.03 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4r_rhf.npy> to </tmp/output.h4.78200.180.npy> for internal processing
+ Copying restart file <h4r_rhf.npy> to </tmp/output.h4.26974.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -436,7 +432,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:51 2026
+*** at Mon Dec 14 13:35:45 2026
 
    => Loading Basis Set <=
 
@@ -508,7 +504,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    22 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/cc-pvdz.gbs 
 
-  Reading orbitals from file /tmp/output.h4.78200.180.npy, projecting to new geometry.
+  Reading orbitals from file /tmp/output.h4.26974.180.npy, projecting to new geometry.
   Same basis name but atoms moved; cross-geometry basis_projection
   (Polly et al., Mol. Phys. 102, 2311 (2004)).
 
@@ -625,14 +621,14 @@ Properties computed using the SCF density matrix
 
  ------------------------------------------------------------------------------------
 
-*** tstop() called on constlike at Sat Dec 12 01:59:51 2026
+*** tstop() called on constlike at Mon Dec 14 13:35:45 2026
 Module time:
 	user time   =       0.04 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.29 seconds =       0.00 minutes
-	system time =       0.03 seconds =       0.00 minutes
+	user time   =       0.28 seconds =       0.00 minutes
+	system time =       0.04 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 
 Scratch directory: /tmp/
@@ -646,7 +642,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:51 2026
+*** at Mon Dec 14 13:35:45 2026
 
    => Loading Basis Set <=
 
@@ -858,7 +854,7 @@ gradient() will perform analytic gradient computation.
     Keyword: BASIS
     atoms 1-4 entry H          line    22 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/cc-pvdz.gbs 
 
-  Reading orbitals from file /tmp/output.h4.78200.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4.26974.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -1259,18 +1255,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:51 2026
+*** tstop() called on constlike at Mon Dec 14 13:35:45 2026
 Module time:
-	user time   =       0.06 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.05 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.37 seconds =       0.01 minutes
+	user time   =       0.36 seconds =       0.01 minutes
 	system time =       0.04 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:51 2026
+*** at Mon Dec 14 13:35:45 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -1306,7 +1302,7 @@ Total time:
       H3       0.000000000000     0.033386197254     0.000000000000
       H4       0.000000000000    -0.033386197254     0.000000000000
       -------------------------------------------------------------
-      max |g| = 3.655e-02 Eh/a0   rms |g| = 2.021e-02 Eh/a0   |sum over atoms| = 2.8e-16 Eh/a0
+      max |g| = 3.655e-02 Eh/a0   rms |g| = 2.021e-02 Eh/a0   |sum over atoms| = 3.1e-16 Eh/a0
       g = dE/dR of the state per atom (Eh/a0); force = -g.
 
   ==> Gradient of S1, cassette 0 <==
@@ -1321,7 +1317,7 @@ Total time:
       H3       0.000000000000     0.046891346042     0.000000000000
       H4       0.000000000000    -0.046891346042     0.000000000000
       -------------------------------------------------------------
-      max |g| = 4.689e-02 Eh/a0   rms |g| = 1.945e-02 Eh/a0   |sum over atoms| = 4.8e-16 Eh/a0
+      max |g| = 4.689e-02 Eh/a0   rms |g| = 1.945e-02 Eh/a0   |sum over atoms| = 3.4e-16 Eh/a0
       g = dE/dR of the state per atom (Eh/a0); force = -g.
 
   ==> Gradient of S0[1], cassette 1 <==
@@ -1336,7 +1332,7 @@ Total time:
       H3       0.000000000000     0.033386197254     0.000000000000
       H4       0.000000000000    -0.033386197254     0.000000000000
       -------------------------------------------------------------
-      max |g| = 3.655e-02 Eh/a0   rms |g| = 2.021e-02 Eh/a0   |sum over atoms| = 3.1e-16 Eh/a0
+      max |g| = 3.655e-02 Eh/a0   rms |g| = 2.021e-02 Eh/a0   |sum over atoms| = 2.3e-16 Eh/a0
       g = dE/dR of the state per atom (Eh/a0); force = -g.
 
   ==> Gradient of S1[1], cassette 1 <==
@@ -1351,7 +1347,7 @@ Total time:
       H3       0.000000000000     0.046891346042     0.000000000000
       H4       0.000000000000    -0.046891346042     0.000000000000
       -------------------------------------------------------------
-      max |g| = 4.689e-02 Eh/a0   rms |g| = 1.945e-02 Eh/a0   |sum over atoms| = 3.8e-16 Eh/a0
+      max |g| = 4.689e-02 Eh/a0   rms |g| = 1.945e-02 Eh/a0   |sum over atoms| = 2.5e-16 Eh/a0
       g = dE/dR of the state per atom (Eh/a0); force = -g.
 
   ==> NAC S0/S1, cassette 0 <==
@@ -1367,8 +1363,8 @@ Total time:
       H4      -0.633264352562     0.000000000000     0.000000000000
       -------------------------------------------------------------
       |d_01| = 1.131e+00 1/a0   |E(S1) - E(S0)| |d_01| = 8.486e-02 Eh/a0
-      sum over atoms of d_01       = ( 5.551e-16, -3.809e-13,  4.126e-17) 1/a0
-      -p from the velocity moments = (-1.852e-16, -3.800e-13,  4.126e-17) 1/a0   consistent (deviation 1.2e-15)
+      sum over atoms of d_01       = ( 3.886e-15, -3.807e-13,  4.126e-17) 1/a0
+      -p from the velocity moments = (-1.852e-16, -3.800e-13,  4.126e-17) 1/a0   consistent (deviation 4.1e-15)
       d_01 = <S0|d/dR S1> of the SI states,  d_10 = -d_01.
       sum_A d_01(A) = <S0| sum_A d/dR_A |S1> = -<S0| sum_i nabla_i |S1> = -p_01; A = atoms, i = electrons.
 
@@ -1386,15 +1382,15 @@ Total time:
 
       Returned gradient of S0 (cassette 0).
 
-*** tstop() called on constlike at Sat Dec 12 01:59:52 2026
+*** tstop() called on constlike at Mon Dec 14 13:35:45 2026
 Module time:
-	user time   =       0.02 seconds =       0.00 minutes
+	user time   =       0.03 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
 Total time:
 	user time   =       0.39 seconds =       0.01 minutes
 	system time =       0.04 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
     h3 GVB-DIIS: E_SA.....................................................................PASSED
     h3 GVB-DIIS: hole FONs h_a, h_b.......................................................PASSED
     h3 GVB-DIIS: root signs (+-+).........................................................PASSED
@@ -1405,7 +1401,7 @@ Total time:
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_uh3.npy> to </tmp/output.h4.78200.180.npy> for internal processing
+ Copying restart file <h4_uh3.npy> to </tmp/output.h4.26974.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -1414,7 +1410,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:52 2026
+*** at Mon Dec 14 13:35:45 2026
 
    => Loading Basis Set <=
 
@@ -1607,7 +1603,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    22 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/cc-pvdz.gbs 
 
-  Reading orbitals from file /tmp/output.h4.78200.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4.26974.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -1853,15 +1849,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:52 2026
+*** tstop() called on constlike at Mon Dec 14 13:35:45 2026
 Module time:
-	user time   =       0.04 seconds =       0.00 minutes
+	user time   =       0.03 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.45 seconds =       0.01 minutes
+	user time   =       0.44 seconds =       0.01 minutes
 	system time =       0.04 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
     h3 GVB-DIIS restart: E_SA.............................................................PASSED
     h3 GVB-DIIS restart: root signs (+-+).................................................PASSED
 
@@ -1876,7 +1872,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:52 2026
+*** at Mon Dec 14 13:35:45 2026
 
    => Loading Basis Set <=
 
@@ -2077,7 +2073,7 @@ gradient() will perform analytic gradient computation.
     Keyword: BASIS
     atoms 1-4 entry H          line    22 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/cc-pvdz.gbs 
 
-  Reading orbitals from file /tmp/output.h4.78200.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4.26974.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -2368,18 +2364,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:52 2026
+*** tstop() called on constlike at Mon Dec 14 13:35:45 2026
 Module time:
-	user time   =       0.06 seconds =       0.00 minutes
+	user time   =       0.05 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.53 seconds =       0.01 minutes
+	user time   =       0.52 seconds =       0.01 minutes
 	system time =       0.04 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:52 2026
+*** at Mon Dec 14 13:35:45 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -2428,7 +2424,7 @@ Total time:
       H3       0.000000000000     0.032001655289     0.000000000000
       H4       0.000000000000    -0.032001655289     0.000000000000
       -------------------------------------------------------------
-      max |g| = 3.200e-02 Eh/a0   rms |g| = 1.848e-02 Eh/a0   |sum over atoms| = 7.6e-16 Eh/a0
+      max |g| = 3.200e-02 Eh/a0   rms |g| = 1.848e-02 Eh/a0   |sum over atoms| = 7.3e-16 Eh/a0
       g = dE/dR of the state per atom (Eh/a0); force = -g.
 
   ==> NAC S0/S1, cassette 0 <==
@@ -2444,8 +2440,8 @@ Total time:
       H4       0.905128803135    -0.000000000002     0.000000000000
       -------------------------------------------------------------
       |d_01| = 1.810e+00 1/a0   |E(S1) - E(S0)| |d_01| = 1.064e-01 Eh/a0
-      sum over atoms of d_01       = ( 2.842e-14,  2.079e-14,  3.166e-26) 1/a0
-      -p from the velocity moments = ( 1.392e-14,  2.792e-14,  3.166e-26) 1/a0   consistent (deviation 1.6e-14)
+      sum over atoms of d_01       = ( 2.087e-14,  2.072e-14,  3.166e-26) 1/a0
+      -p from the velocity moments = ( 1.392e-14,  2.792e-14,  3.166e-26) 1/a0   consistent (deviation 1.0e-14)
       d_01 = <S0|d/dR S1> of the SI states,  d_10 = -d_01.
       sum_A d_01(A) = <S0| sum_A d/dR_A |S1> = -<S0| sum_i nabla_i |S1> = -p_01; A = atoms, i = electrons.
 
@@ -2463,7 +2459,7 @@ Total time:
 
       Returned gradient of S0 (cassette 0).
 
-*** tstop() called on constlike at Sat Dec 12 01:59:52 2026
+*** tstop() called on constlike at Mon Dec 14 13:35:45 2026
 Module time:
 	user time   =       0.01 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
@@ -2471,14 +2467,14 @@ Module time:
 Total time:
 	user time   =       0.54 seconds =       0.01 minutes
 	system time =       0.04 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
     h3 delta 1e12: E_SA...................................................................PASSED
     h3 delta 1e12: root signs (-++).......................................................PASSED
     h3 delta 1e12: NAC d_01 . v...........................................................PASSED
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_rhf.npy> to </tmp/output.h4.78200.180.npy> for internal processing
+ Copying restart file <h4_rhf.npy> to </tmp/output.h4.26974.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -2487,7 +2483,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:52 2026
+*** at Mon Dec 14 13:35:45 2026
 
    => Loading Basis Set <=
 
@@ -2624,7 +2620,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    22 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/cc-pvdz.gbs 
 
-  Reading orbitals from file /tmp/output.h4.78200.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4.26974.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -2740,22 +2736,22 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:52 2026
+*** tstop() called on constlike at Mon Dec 14 13:35:45 2026
 Module time:
-	user time   =       0.04 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	user time   =       0.05 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
 	user time   =       0.61 seconds =       0.01 minutes
-	system time =       0.04 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	system time =       0.05 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
     h3 PPS1, sqrt limit: E_SA = lowest root of the closed-shell hole block................PASSED
     h3 PPS1, sqrt limit: root signs = signs of the lowest eigenvector.....................PASSED
     h3 PPS1, sqrt limit: h_a, h_b = 2 c^2.................................................PASSED
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_rhf.npy> to </tmp/output.h4.78200.180.npy> for internal processing
+ Copying restart file <h4_rhf.npy> to </tmp/output.h4.26974.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -2764,7 +2760,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:52 2026
+*** at Mon Dec 14 13:35:45 2026
 
    => Loading Basis Set <=
 
@@ -2992,7 +2988,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    22 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/cc-pvdz.gbs 
 
-  Reading orbitals from file /tmp/output.h4.78200.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4.26974.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -3400,15 +3396,15 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:52 2026
+*** tstop() called on constlike at Mon Dec 14 13:35:45 2026
 Module time:
 	user time   =       0.09 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
 	user time   =       0.73 seconds =       0.01 minutes
-	system time =       0.04 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	system time =       0.05 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
     u4 GVB-DIIS: E_SA.....................................................................PASSED
     u4 GVB-DIIS: FONs n_a, n_b, n_c.......................................................PASSED
     u4 GVB-DIIS: root signs of the interior slots (+-+)...................................PASSED
@@ -3416,7 +3412,7 @@ Total time:
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_rhf.npy> to </tmp/output.h4.78200.180.npy> for internal processing
+ Copying restart file <h4_rhf.npy> to </tmp/output.h4.26974.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -3425,7 +3421,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:52 2026
+*** at Mon Dec 14 13:35:45 2026
 
    => Loading Basis Set <=
 
@@ -3510,8 +3506,8 @@ Scratch directory: /tmp/
       SI cassettes          2S = 0 (SI pools)
       Active space          4 electrons in 3 orbitals, 0 doubly occupied core orbitals
       Active MO indices     1A(a), 2A(b), 3A(c)
-      Orbital solver        TRAH (orbitals and FON jointly), level shift 0.60 Eh, adaptive (decreases as the SCF stabilizes)
-      FON solver            joint with the orbitals (TRAH), interpolation delta 0.40
+      Orbital solver        TRAH (second order, FONs relaxed), level shift 0.60 Eh, adaptive (decreases as the SCF stabilizes)
+      FON solver            projected Newton, interpolation delta 0.40
 
    => Pairing schemes (geminal orbitals) <=
 
@@ -3618,7 +3614,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    22 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/cc-pvdz.gbs 
 
-  Reading orbitals from file /tmp/output.h4.78200.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4.26974.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -3672,113 +3668,11 @@ Scratch directory: /tmp/
 
                         Total Energy        Delta E       |g|_F/nmo
 
-   @REKS iter   1:    -1.69592569034708   -1.69593e+00   6.98745e-03 TRAH/SHIFT
-   @REKS iter   2:    -1.69551629876409    4.09392e-04   5.55301e-03 TRAH/SHIFT
-   @REKS iter   3:    -1.69820029428847   -2.68400e-03   2.53581e-03 TRAH/SHIFT
-   @REKS iter   4:    -1.70108933329124   -2.88904e-03   2.44318e-03 TRAH/SHIFT
-   @REKS iter   5:    -1.71654352543657   -1.54542e-02   5.73254e-03 TRAH/SHIFT
-   @REKS iter   6:    -1.72945184960916   -1.29083e-02   6.15086e-03 TRAH/SHIFT
-   @REKS iter   7:    -1.73320240750979   -3.75056e-03   4.00392e-03 TRAH/SHIFT
-   @REKS iter   8:    -1.73516440239695   -1.96199e-03   2.73218e-03 TRAH/SHIFT
-   @REKS iter   9:    -1.73616759926215   -1.00320e-03   1.82829e-03 TRAH/SHIFT
-   @REKS iter  10:    -1.73665839958036   -4.90800e-04   1.22823e-03 TRAH/SHIFT
-   @REKS iter  11:    -1.73689462131513   -2.36222e-04   8.36135e-04 TRAH/SHIFT
-   @REKS iter  12:    -1.73701951273049   -1.24891e-04   5.54321e-04 TRAH/SHIFT
-   @REKS iter  13:    -1.73708354488072   -6.40322e-05   3.75875e-04 TRAH/SHIFT
-   @REKS iter  14:    -1.73711688616098   -3.33413e-05   2.63340e-04 TRAH/SHIFT
-   @REKS iter  15:    -1.73713486809217   -1.79819e-05   1.90046e-04 TRAH/SHIFT
-   @REKS iter  16:    -1.73714483309517   -9.96500e-06   1.39605e-04 TRAH/SHIFT
-   @REKS iter  17:    -1.73715041726383   -5.58417e-06   1.03354e-04 TRAH/SHIFT
-   @REKS iter  18:    -1.73715354623043   -3.12897e-06   7.66729e-05 TRAH/SHIFT
-   @REKS iter  19:    -1.73715527487190   -1.72864e-06   5.71921e-05 TRAH/SHIFT
-   @REKS iter  20:    -1.73715623192175   -9.57050e-07   4.26333e-05 TRAH/SHIFT
-   @REKS iter  21:    -1.73715676354753   -5.31626e-07   3.18050e-05 TRAH/SHIFT
-   @REKS iter  22:    -1.73715705940586   -2.95858e-07   2.37333e-05 TRAH/SHIFT
-   @REKS iter  23:    -1.73715722425875   -1.64853e-07   1.77143e-05 TRAH/SHIFT
-   @REKS iter  24:    -1.73715731620829   -9.19495e-08   1.32276e-05 TRAH/SHIFT
-   @REKS iter  25:    -1.73715736754692   -5.13386e-08   9.87875e-06 TRAH/SHIFT
-   @REKS iter  26:    -1.73715739624530   -2.86984e-08   7.38217e-06 TRAH/SHIFT
-   @REKS iter  27:    -1.73715741231249   -1.60672e-08   5.51791e-06 TRAH/SHIFT
-   @REKS iter  28:    -1.73715742132680   -9.01431e-09   4.12836e-06 TRAH/SHIFT
-   @REKS iter  29:    -1.73715742639893   -5.07212e-09   3.09055e-06 TRAH/SHIFT
-   @REKS iter  30:    -1.73715742926455   -2.86562e-09   2.31747e-06 TRAH/SHIFT
-   @REKS iter  31:    -1.73715743089282   -1.62827e-09   1.74017e-06 TRAH/SHIFT
-   @REKS iter  32:    -1.73715743182535   -9.32538e-10   1.31063e-06 TRAH/SHIFT
-   @REKS iter  33:    -1.73715743236524   -5.39883e-10   9.90059e-07 TRAH/SHIFT
-   @REKS iter  34:    -1.73715743268235   -3.17115e-10   7.51994e-07 TRAH/SHIFT
-   @REKS iter  35:    -1.73715743287215   -1.89799e-10   5.74537e-07 TRAH/SHIFT
-   @REKS iter  36:    -1.73715743298846   -1.16307e-10   4.43076e-07 TRAH/SHIFT
-   @REKS iter  37:    -1.73715743306176   -7.33007e-11   3.45177e-07 TRAH/SHIFT
-   @REKS iter  38:    -1.73715743310945   -4.76925e-11   2.72733e-07 TRAH/SHIFT
-   @REKS iter  39:    -1.73715743314154   -3.20910e-11   2.18636e-07 TRAH/SHIFT
-   @REKS iter  40:    -1.73715743316387   -2.23319e-11   1.78360e-07 TRAH/SHIFT
-   @REKS iter  41:    -1.73715743317991   -1.60323e-11   1.47867e-07 TRAH/SHIFT
-   @REKS iter  42:    -1.73715743319173   -1.18263e-11   1.24670e-07 TRAH/SHIFT
-   @REKS iter  43:    -1.73715743320065   -8.92109e-12   1.06561e-07 TRAH/SHIFT
-   @REKS iter  44:    -1.73715743320751   -6.85429e-12   9.22487e-08 TRAH/SHIFT
-   @REKS iter  45:    -1.73715743321285   -5.33729e-12   8.05990e-08 TRAH/SHIFT
-   @REKS iter  46:    -1.73715743321705   -4.19909e-12   7.09830e-08 TRAH/SHIFT
-   @REKS iter  47:    -1.73715743322037   -3.32734e-12   6.28457e-08 TRAH/SHIFT
-   @REKS iter  48:    -1.73715743322302   -2.65010e-12   5.58879e-08 TRAH/SHIFT
-   @REKS iter  49:    -1.73715743322514   -2.12008e-12   4.98369e-08 TRAH/SHIFT
-   @REKS iter  50:    -1.73715743322684   -1.69731e-12   4.45438e-08 TRAH/SHIFT
-   @REKS iter  51:    -1.73715743322820   -1.36402e-12   3.98663e-08 TRAH/SHIFT
-   @REKS iter  52:    -1.73715743322930   -1.09712e-12   3.57218e-08 TRAH/SHIFT
-   @REKS iter  53:    -1.73715743323018   -8.82627e-13   3.20284e-08 TRAH/SHIFT
-   @REKS iter  54:    -1.73715743323090   -7.14317e-13   2.87338e-08 TRAH/SHIFT
-   @REKS iter  55:    -1.73715743323147   -5.73985e-13   2.57855e-08 TRAH/SHIFT
-   @REKS iter  56:    -1.73715743323193   -4.61853e-13   2.31466e-08 TRAH/SHIFT
-   @REKS iter  57:    -1.73715743323231   -3.75255e-13   2.07805e-08 TRAH/SHIFT
-   @REKS iter  58:    -1.73715743323261   -3.00648e-13   1.86590e-08 TRAH/SHIFT
-   @REKS iter  59:    -1.73715743323285   -2.43139e-13   1.67551e-08 TRAH/SHIFT
-   @REKS iter  60:    -1.73715743323305   -1.96732e-13   1.50466e-08 TRAH/SHIFT
-   @REKS iter  61:    -1.73715743323321   -1.57652e-13   1.35126e-08 TRAH/SHIFT
-   @REKS iter  62:    -1.73715743323333   -1.27232e-13   1.21354e-08 TRAH/SHIFT
-   @REKS iter  63:    -1.73715743323343   -1.00364e-13   1.08988e-08 TRAH/SHIFT
-   @REKS iter  64:    -1.73715743323352   -8.21565e-14   9.78831e-09 TRAH/SHIFT
-   @REKS iter  65:    -1.73715743323358   -6.70575e-14   8.79103e-09 TRAH/SHIFT
-   @REKS iter  66:    -1.73715743323364   -5.39568e-14   7.89544e-09 TRAH/SHIFT
-   @REKS iter  67:    -1.73715743323368   -4.32987e-14   7.09109e-09 TRAH/SHIFT
-   @REKS iter  68:    -1.73715743323372   -3.68594e-14   6.36872e-09 TRAH/SHIFT
-   @REKS iter  69:    -1.73715743323375   -3.06422e-14   5.71994e-09 TRAH/SHIFT
-   @REKS iter  70:    -1.73715743323377   -2.22045e-14   5.13726e-09 TRAH/SHIFT
-   @REKS iter  71:    -1.73715743323379   -1.73195e-14   4.61394e-09 TRAH/SHIFT
-   @REKS iter  72:    -1.73715743323381   -1.93179e-14   4.14394e-09 TRAH/SHIFT
-   @REKS iter  73:    -1.73715743323382   -1.19904e-14   3.72181e-09 TRAH/SHIFT
-   @REKS iter  74:    -1.73715743323383   -9.32587e-15   3.34269e-09 TRAH/SHIFT
-   @REKS iter  75:    -1.73715743323384   -9.99201e-15   3.00218e-09 TRAH/SHIFT
-   @REKS iter  76:    -1.73715743323385   -6.43929e-15   2.69636e-09 TRAH/SHIFT
-   @REKS iter  77:    -1.73715743323385   -4.44089e-15   2.42170e-09 TRAH/SHIFT
-   @REKS iter  78:    -1.73715743323385   -3.99680e-15   2.17501e-09 TRAH/SHIFT
-   @REKS iter  79:    -1.73715743323386   -3.55271e-15   1.95345e-09 TRAH/SHIFT
-   @REKS iter  80:    -1.73715743323386   -3.55271e-15   1.75446e-09 TRAH/SHIFT
-   @REKS iter  81:    -1.73715743323386   -1.77636e-15   1.57574e-09 TRAH/SHIFT
-   @REKS iter  82:    -1.73715743323386   -1.77636e-15   1.41523e-09 TRAH/SHIFT
-   @REKS iter  83:    -1.73715743323387   -2.44249e-15   1.27107e-09 TRAH/SHIFT
-   @REKS iter  84:    -1.73715743323387   -2.66454e-15   1.14159e-09 TRAH/SHIFT
-   @REKS iter  85:    -1.73715743323387   -8.88178e-16   1.02530e-09 TRAH/SHIFT
-   @REKS iter  86:    -1.73715743323387   -4.44089e-16   9.20859e-10 TRAH/SHIFT
-   @REKS iter  87:    -1.73715743323387    2.22045e-16   8.27056e-10 TRAH/SHIFT
-   @REKS iter  88:    -1.73715743323387   -4.44089e-16   7.42808e-10 TRAH/SHIFT
-   @REKS iter  89:    -1.73715743323387   -1.77636e-15   6.67141e-10 TRAH/SHIFT
-   @REKS iter  90:    -1.73715743323387   -4.44089e-16   5.99183e-10 TRAH/SHIFT
-   @REKS iter  91:    -1.73715743323388   -1.77636e-15   5.38147e-10 TRAH/SHIFT
-   @REKS iter  92:    -1.73715743323388   -4.44089e-16   4.83329e-10 TRAH/SHIFT
-   @REKS iter  93:    -1.73715743323387    1.77636e-15   4.34094e-10 TRAH/SHIFT
-   @REKS iter  94:    -1.73715743323387    1.55431e-15   3.89875e-10 TRAH/SHIFT
-   @REKS iter  95:    -1.73715743323387    6.66134e-16   3.50160e-10 TRAH/SHIFT
-   @REKS iter  96:    -1.73715743323387   -6.66134e-16   3.14491e-10 TRAH/SHIFT
-   @REKS iter  97:    -1.73715743323387    2.88658e-15   2.82456e-10 TRAH/SHIFT
-   @REKS iter  98:    -1.73715743323387   -1.11022e-15   2.53683e-10 TRAH/SHIFT
-   @REKS iter  99:    -1.73715743323387    0.00000e+00   2.27842e-10 TRAH/SHIFT
-   @REKS iter 100:    -1.73715743323387   -1.77636e-15   2.04633e-10 TRAH/SHIFT
-   @REKS iter 101:    -1.73715743323387    6.66134e-16   1.83788e-10 TRAH/SHIFT
-   @REKS iter 102:    -1.73715743323387   -8.88178e-16   1.65066e-10 TRAH/SHIFT
-   @REKS iter 103:    -1.73715743323387    6.66134e-16   1.48252e-10 TRAH/SHIFT
-   @REKS iter 104:    -1.73715743323387   -2.66454e-15   1.33150e-10 TRAH/SHIFT
-   @REKS iter 105:    -1.73715743323388   -4.44089e-16   1.19587e-10 TRAH/SHIFT
-   @REKS iter 106:    -1.73715743323387    4.44089e-16   1.07405e-10 TRAH/SHIFT
-   @REKS iter 107:    -1.73715743323388   -8.88178e-16   9.64639e-11 TRAH/SHIFT
+   @REKS iter   1:    -1.69592569034708   -1.69593e+00   6.98745e-03 TRAH
+   @REKS iter   2:    -1.69919345292717   -3.26776e-03   4.90338e-04 TRAH
+   @REKS iter   3:    -1.69921247137851   -1.90185e-05   2.89793e-06 TRAH
+   @REKS iter   4:    -1.69921247271516   -1.33665e-09   6.91493e-10 TRAH
+   @REKS iter   5:    -1.69921247271516    0.00000e+00   1.66599e-11 TRAH
 
   Energy and wave function converged.
 
@@ -3790,40 +3684,42 @@ Scratch directory: /tmp/
 
       Active, fractionally occupied (3):
 
-        Pairing scheme 0: (a,b,c) = (2A,1A,3A)
+        Pairing scheme 0: (a,b,c) = (3A,1A,2A)
 
-         2A     -0.382011  (a)    n0_a =  1.945651
-         1A     -0.382011  (b)    n0_b =  1.945651
-         3A     -0.314890  (c)    n0_c =  0.108698
+         3A     -0.299657  (a)    n0_a =  1.971473
+         1A     -0.427551  (b)    n0_b =  1.598710
+         2A     -0.315269  (c)    n0_c =  0.429817
 
       Virtual (17):
 
-         4A      0.006634     5A      0.644338     6A      0.653837
-         7A      0.703432     8A      0.726192     9A      1.294718
-        10A      1.334022    11A      1.343950    12A      1.361834
-        13A      1.410688    14A      1.428165    15A      1.516515
-        16A      1.535123    17A      1.659303    18A      1.694161
-        19A      1.706965    20A      1.789948
+         4A      0.009774     5A      0.665298     6A      0.675230
+         7A      0.680993     8A      0.702399     9A      1.313144
+        10A      1.347348    11A      1.366476    12A      1.375770
+        13A      1.442956    14A      1.459602    15A      1.481786
+        16A      1.499823    17A      1.637645    18A      1.673814
+        19A      1.683030    20A      1.771490
 
-  @REKS Final Energy:    -1.73715743323388
+  @REKS Final Energy:    -1.69921247271516
 
    => Energetics <=
 
     Nuclear Repulsion Energy =              1.4325392154541392
-    One-Electron Energy =                  -4.8802947809788844
-    Two-Electron Energy =                   1.7105981322908692
-    Total Energy =                         -1.7371574332338759
+    One-Electron Energy =                  -4.8685756820464041
+    Two-Electron Energy =                   1.7368239938771051
+    Total Energy =                         -1.6992124727151598
 
    => SA-REKS energy decomposition <=
 
       Config       SA weight       E(config) [Eh]  w_SA * E(config) [Eh]
       ------------------------------------------------------------------
-      PPS1          0.250000      -1.736991758558        -0.434247939640
-      OSSc1         0.250000      -1.729045491179        -0.432261372795
-      OSSb1         0.250000      -1.729045491179        -0.432261372795
-      OSSa1         0.250000      -1.753546992019        -0.438386748005
+      PPS1          0.250000      -1.793693169833        -0.448423292458
+      OSSc1         0.250000      -1.550218716191        -0.387554679048
+      OSSb1         0.250000      -1.868746780377        -0.467186695094
+      OSSa1         0.250000      -1.584191224460        -0.396047806115
       ------------------------------------------------------------------
-      E[SA-REKS]                                         -1.737157433234
+      E[SA-REKS]                                         -1.699212472715
+
+  TRAH: 5 points evaluated, 0 of them rejected, 11 products of the orbital Hessian.
 
   ==> State interaction: setup over the union of the SI cassettes <==
 
@@ -3841,7 +3737,7 @@ Scratch directory: /tmp/
       Configurations        7
       Microstates           9        entering the matrix elements of this cassette
       Matrix elements       28       diagonal 7, off-diagonal 21
-      Overlap               S != I, max |S_ii - 1| = 9.46e-01
+      Overlap               S != I, max |S_ii - 1| = 7.85e-01
       Eigenproblem          H c = E S c, dimension 7
       Regularization        rank-revealing Lowdin, sigma = 1.00e-10: the 7 configurations
                             span 6 dimensions (1 overlap null mode removed)
@@ -3850,53 +3746,53 @@ Scratch directory: /tmp/
    => Adiabatic states <=
 
       State           E [Eh]  E-E(S0) [eV]   Leading configurations (w_j in %)
-      -------------------------------------------------------------------------------------
-      S0     -1.865689077659         0.000   OSSc1(50.0); OSSb1(50.0)
-      S1     -1.815433640292         1.368   OSSa1(78.0); PPS1(8.4); DESc1(6.8); DESb1(6.8)
-      S2     -1.730162343265         3.688   PPS1(91.4); OSSa1(6.4); DESc1(1.1)
-      S3     -1.592401904699         7.437   OSSb1(50.0); OSSc1(50.0)
-      S4     -1.545198440037         8.721   DESc1(47.3); DESb1(47.3); DESa1(5.4)
-      S5     -1.452473462148        11.244   DESb1(42.2); DESc1(42.2); OSSa1(15.5)
-      -------------------------------------------------------------------------------------
+      ---------------------------------------------------------------------------
+      S0     -1.868746780377         0.000   OSSb1(100.0)
+      S1     -1.793693169833         2.042   PPS1(100.0)
+      S2     -1.755767763051         3.074   DESb1(75.9); DESa1(16.2); DESc1(7.9)
+      S3     -1.584191224460         7.743   OSSa1(100.0)
+      S4     -1.550218716191         8.668   OSSc1(100.0)
+      S5     -1.455621027326        11.242   DESc1(90.6); DESa1(5.3); DESb1(4.1)
+      ---------------------------------------------------------------------------
       w_j = c_j (S c)_j = Chirgwin-Coulson weight of configuration j in the state, sum_j w_j = 100 %;
       listed: the 3 largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
 
    => Natural occupation numbers and natural orbitals of the active space [NO_OCCUPATIONS] <=
 
       S0
-        occ         2.000000    1.000000    1.000000
+        occ         1.000000    2.000000    1.000000
         --------------------------------------------
-        NO 1        0.7071 a   -0.7071 b    0.0000 c
-        NO 3        0.7071 a    0.7071 b    0.0000 c
+        NO 3        1.0000 a    0.0000 b    0.0000 c
+        NO 1        0.0000 a    1.0000 b    0.0000 c
         NO 2        0.0000 a    0.0000 b    1.0000 c
 
       S1
-        occ         1.648068    0.622823    1.729108
+        occ         1.971473    1.598710    0.429817
         --------------------------------------------
-        NO 2        0.7071 a   -0.7071 b    0.0000 c
-        NO 3        0.7071 a    0.7071 b    0.0000 c
-        NO 1        0.0000 a    0.0000 b    1.0000 c
-
-      S2
-        occ         1.617722    1.987570    0.394708
-        --------------------------------------------
-        NO 2        0.7071 a    0.7071 b    0.0000 c
-        NO 1        0.7071 a   -0.7071 b    0.0000 c
+        NO 1        1.0000 a    0.0000 b    0.0000 c
+        NO 2        0.0000 a    1.0000 b    0.0000 c
         NO 3        0.0000 a    0.0000 b    1.0000 c
 
-      S3
-        occ         1.000000    2.000000    1.000000
+      S2
+        occ         0.187388    1.918659    1.893952
         --------------------------------------------
-        NO 2        0.5000 a   -0.5000 b   -0.7071 c
-        NO 1        0.7071 a    0.7071 b    0.0000 c
-        NO 3        0.5000 a   -0.5000 b    0.7071 c
+        NO 3        1.0000 a    0.0000 b    0.0000 c
+        NO 1        0.0000 a    1.0000 b    0.0000 c
+        NO 2        0.0000 a    0.0000 b    1.0000 c
 
-      S4
+      S3
         occ         1.000000    1.000000    2.000000
         --------------------------------------------
         NO 3        1.0000 a    0.0000 b    0.0000 c
         NO 2        0.0000 a    1.0000 b    0.0000 c
         NO 1        0.0000 a    0.0000 b    1.0000 c
+
+      S4
+        occ         2.000000    1.000000    1.000000
+        --------------------------------------------
+        NO 1        1.0000 a    0.0000 b    0.0000 c
+        NO 3        0.0000 a    1.0000 b    0.0000 c
+        NO 2        0.0000 a    0.0000 b    1.0000 c
 
       occ = natural occupation; NO k = natural orbital k, expansion coefficients over the active MOs.
 
@@ -3904,19 +3800,19 @@ Scratch directory: /tmp/
 
       Transition   dE [eV]  lambda [nm]  mu_x [e a0]  mu_y [e a0]  mu_z [e a0]  |mu| [e a0]   |mu| [D]      f_len
       -------------------------------------------------------------------------------------------------------------
-      S0->S1         1.368        906.6     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
-      S0->S2         3.688        336.2     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
-      S0->S3         7.437        166.7    -2.142293     0.000000     0.000000     2.142293   5.445166    0.83615 *
-      S0->S4         8.721        142.2     0.000000     1.769461     0.000000     1.769461   4.497520    0.66897 *
+      S0->S1         2.042        607.1     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+      S0->S2         3.074        403.3     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+      S0->S3         7.743        160.1     0.000000    -2.081460     0.000000     2.081460   5.290543    0.82189 *
+      S0->S4         8.668        143.0    -1.838193     0.000000     0.000000     1.838193   4.672222    0.71753 *
 
-      S1->S2         2.320        534.3     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
-      S1->S3         6.069        204.3     0.000000     0.128756     0.000000     0.128756   0.327265    0.00246 *
-      S1->S4         7.353        168.6     1.243159     0.000000     0.000000     1.243159   3.159795    0.27842
+      S1->S2         1.032       1201.4     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+      S1->S3         5.701        217.5     0.853982     0.000000     0.000000     0.853982   2.170606    0.10186
+      S1->S4         6.625        187.1     0.000000    -1.289662     0.000000     1.289662   3.277993    0.26997
 
-      S2->S3         3.749        330.7     0.000000     2.044633     0.000000     2.044633   5.196940    0.38394
-      S2->S4         5.033        246.3     1.563393     0.000000     0.000000     1.563393   3.973749    0.30139 *
+      S2->S3         4.669        265.6    -1.950562     0.000000     0.000000     1.950562   4.957833    0.43520
+      S2->S4         5.593        221.7     0.000000     1.271465     0.000000     1.271465   3.231743    0.22153 *
 
-      S3->S4         1.284        965.3     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+      S3->S4         0.924       1341.2     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
       -------------------------------------------------------------------------------------------------------------
       Absorption between the printed states. dE = E_J - E_I, lambda = hc/dE; mu = <I|mu|J>, mu = -sum_i r_i,
       from the unrelaxed transition densities of the model wavefunction (adiabatic states); |mu| in e a0 and D;
@@ -3928,19 +3824,19 @@ Scratch directory: /tmp/
 
       Transition         p_x         p_y         p_z         m_x         m_y         m_z       f_vel         R_vel
       ------------------------------------------------------------------------------------------------------------
-      S0->S1        0.000000    0.000000    0.000000    0.000000    0.000000    0.235401    0.000000      0.000000
-      S0->S2        0.000000    0.000000    0.000000    0.000000    0.000000    0.679570    0.000000      0.000000
-      S0->S3        0.165906    0.000000    0.000000    0.000000    0.000000    0.000000    0.067145 *    0.000000
-      S0->S4        0.000000   -0.195121    0.000000    0.000000    0.000000    0.000000    0.079195 *    0.000000
+      S0->S1        0.000000    0.000000    0.000000    0.000000    0.000000   -0.388287    0.000000      0.000000
+      S0->S2        0.000000    0.000000    0.000000    0.000000    0.000000    0.598807    0.000000      0.000000
+      S0->S3        0.000000    0.172041    0.000000    0.000000    0.000000    0.000000    0.069344 *    0.000000
+      S0->S4        0.193855    0.000000    0.000000    0.000000    0.000000    0.000000    0.078653 *    0.000000
 
       S1->S2        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
-      S1->S3        0.000000    0.217308    0.000000    0.000000    0.000000    0.000000    0.141154 *    0.000000
-      S1->S4       -0.293118    0.000000    0.000000    0.000000    0.000000    0.000000    0.211959      0.000000
+      S1->S3        0.155544    0.000000    0.000000    0.000000    0.000000    0.000000    0.076989      0.000000
+      S1->S4        0.000000    0.324564    0.000000    0.000000    0.000000    0.000000    0.288440      0.000000
 
-      S2->S3        0.000000   -0.268972    0.000000    0.000000    0.000000    0.000000    0.350105      0.000000
-      S2->S4       -0.084081    0.000000    0.000000    0.000000    0.000000    0.000000    0.025481 *    0.000000
+      S2->S3        0.316282    0.000000    0.000000    0.000000    0.000000    0.000000    0.388687      0.000000
+      S2->S4        0.000000   -0.006959    0.000000    0.000000    0.000000    0.000000    0.000157 *    0.000000
 
-      S3->S4        0.000000    0.000000    0.000000    0.000000    0.000000   -0.360460    0.000000      0.000000
+      S3->S4        0.000000    0.000000    0.000000    0.000000    0.000000   -0.358142    0.000000      0.000000
       ------------------------------------------------------------------------------------------------------------
       p = <I|nabla|J> (momentum operator = -i nabla); m = -(1/2) <I|r x nabla|J> = magnetic transition moment (a.u.).
       f_vel = 2/(3 dE) |p|^2 = velocity-form oscillator strength; f_len is the reported oscillator strength.
@@ -3952,11 +3848,11 @@ Scratch directory: /tmp/
 
       State           E [Eh]  E-E(S0) [eV]  E-E(S0) [kcal/mol]  lambda [nm]    f_len     Main configurations (w_j in %)
       -----------------------------------------------------------------------------------------------------------------------
-      S0     -1.865689077659         0.000                0.00            -        -     OSSc1(50.0); OSSb1(50.0)
-      S1     -1.815433640292         1.368               31.54        906.6  0.00000     OSSa1(78.0); PPS1(8.4); DESc1(6.8)
-      S2     -1.730162343265         3.688               85.04        336.2  0.00000     PPS1(91.4); OSSa1(6.4); DESc1(1.1)
-      S3     -1.592401904699         7.437              171.49        166.7  0.83615 *   OSSb1(50.0); OSSc1(50.0)
-      S4     -1.545198440037         8.721              201.11        142.2  0.66897 *   DESc1(47.3); DESb1(47.3); DESa1(5.4)
+      S0     -1.868746780377         0.000                0.00            -        -     OSSb1(100.0)
+      S1     -1.793693169833         2.042               47.10        607.1  0.00000     PPS1(100.0)
+      S2     -1.755767763051         3.074               70.90        403.3  0.00000     DESb1(75.9); DESa1(16.2); DESc1(7.9)
+      S3     -1.584191224460         7.743              178.56        160.1  0.82189 *   OSSa1(100.0)
+      S4     -1.550218716191         8.668              199.88        143.0  0.71753 *   OSSc1(100.0)
       -----------------------------------------------------------------------------------------------------------------------
       Printed states of the first cassette of each spin multiplicity, ordered by energy.
       lambda, f_len: - for a spin multiplicity other than S0's (no spin-orbit coupling).
@@ -3966,21 +3862,21 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:52 2026
+*** tstop() called on constlike at Mon Dec 14 13:35:45 2026
 Module time:
-	user time   =       0.14 seconds =       0.00 minutes
+	user time   =       0.04 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.89 seconds =       0.01 minutes
+	user time   =       0.80 seconds =       0.01 minutes
 	system time =       0.05 seconds =       0.00 minutes
-	total time  =          1 seconds =       0.02 minutes
+	total time  =          0 seconds =       0.00 minutes
     h3 TRAH: E_SA.........................................................................PASSED
-    h3 TRAH: root signs (--+).............................................................PASSED
+    h3 TRAH: root signs (+-+).............................................................PASSED
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_rhf.npy> to </tmp/output.h4.78200.180.npy> for internal processing
+ Copying restart file <h4_rhf.npy> to </tmp/output.h4.26974.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -3989,7 +3885,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sat Dec 12 01:59:52 2026
+*** at Mon Dec 14 13:35:45 2026
 
    => Loading Basis Set <=
 
@@ -4074,8 +3970,8 @@ Scratch directory: /tmp/
       SI cassettes          2S = 0 (SI pools)
       Active space          2 electrons in 4 orbitals, 1 doubly occupied core orbitals
       Active MO indices     2A(a), 3A(b), 4A(c), 5A(d)
-      Orbital solver        TRAH (orbitals and FON jointly), level shift 0.60 Eh, adaptive (decreases as the SCF stabilizes)
-      FON solver            joint with the orbitals (TRAH), interpolation delta 0.40
+      Orbital solver        TRAH (second order, FONs relaxed), level shift 0.60 Eh, adaptive (decreases as the SCF stabilizes)
+      FON solver            projected Newton, interpolation delta 0.40
 
    => Pairing schemes (geminal orbitals) <=
 
@@ -4204,7 +4100,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    22 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/cc-pvdz.gbs 
 
-  Reading orbitals from file /tmp/output.h4.78200.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4.26974.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -4258,236 +4154,13 @@ Scratch directory: /tmp/
 
                         Total Energy        Delta E       |g|_F/nmo
 
-   @REKS iter   1:    -1.38303851192945   -1.38304e+00   8.80944e-03 TRAH/SHIFT
-   @REKS iter   2:    -1.34772713941219    3.53114e-02   1.23621e-02 TRAH/SHIFT
-   @REKS iter   3:    -1.36138585843280   -1.36587e-02   9.24530e-03 TRAH/SHIFT
-   @REKS iter   4:    -1.39276268840868   -3.13768e-02   3.82809e-03 TRAH/SHIFT
-   @REKS iter   5:    -1.39370177367728   -9.39085e-04   2.87881e-03 TRAH/SHIFT
-   @REKS iter   6:    -1.39437717130579   -6.75398e-04   2.16721e-03 TRAH/SHIFT
-   @REKS iter   7:    -1.39485050062193   -4.73329e-04   1.49829e-03 TRAH/SHIFT
-   @REKS iter   8:    -1.39512132599368   -2.70825e-04   9.55140e-04 TRAH/SHIFT
-   @REKS iter   9:    -1.39534863790222   -2.27312e-04   5.78792e-04 TRAH/SHIFT
-   @REKS iter  10:    -1.39545336283259   -1.04725e-04   3.75393e-04 TRAH/SHIFT
-   @REKS iter  11:    -1.39552026222052   -6.68994e-05   3.10814e-04 TRAH/SHIFT
-   @REKS iter  12:    -1.39561789938589   -9.76372e-05   1.05385e-03 TRAH/SHIFT
-   @REKS iter  13:    -1.39586936102386   -2.51462e-04   8.90747e-04 TRAH/SHIFT
-   @REKS iter  14:    -1.39624629873031   -3.76938e-04   9.68623e-04 TRAH/SHIFT
-   @REKS iter  15:    -1.39645340298905   -2.07104e-04   1.01740e-03 TRAH/SHIFT
-   @REKS iter  16:    -1.39689315402658   -4.39751e-04   1.11270e-03 TRAH/SHIFT
-   @REKS iter  17:    -1.39715630635507   -2.63152e-04   1.17912e-03 TRAH/SHIFT
-   @REKS iter  18:    -1.39770943485707   -5.53129e-04   1.30491e-03 TRAH/SHIFT
-   @REKS iter  19:    -1.39811260826741   -4.03173e-04   1.43069e-03 TRAH/SHIFT
-   @REKS iter  20:    -1.39865305693251   -5.40449e-04   1.60980e-03 TRAH/SHIFT
-   @REKS iter  21:    -1.39942652171628   -7.73465e-04   1.86646e-03 TRAH/SHIFT
-   @REKS iter  22:    -1.40094506016707   -1.51854e-03   2.25835e-03 TRAH/SHIFT
-   @REKS iter  23:    -1.40400702758394   -3.06197e-03   2.82083e-03 TRAH/SHIFT
-   @REKS iter  24:    -1.40720512600762   -3.19810e-03   3.29911e-03 TRAH/SHIFT
-   @REKS iter  25:    -1.41044711389638   -3.24199e-03   3.63316e-03 TRAH/SHIFT
-   @REKS iter  26:    -1.41373177822688   -3.28466e-03   3.81530e-03 TRAH/SHIFT
-   @REKS iter  27:    -1.41662311479243   -2.89134e-03   3.86753e-03 TRAH/SHIFT
-   @REKS iter  28:    -1.41963504843221   -3.01193e-03   3.81107e-03 TRAH/SHIFT
-   @REKS iter  29:    -1.42345324004085   -3.81819e-03   3.62809e-03 TRAH/SHIFT
-   @REKS iter  30:    -1.42688387166967   -3.43063e-03   3.41025e-03 TRAH/SHIFT
-   @REKS iter  31:    -1.43007313620404   -3.18926e-03   3.20060e-03 TRAH/SHIFT
-   @REKS iter  32:    -1.43744452324820   -7.37139e-03   3.14345e-03 TRAH/SHIFT
-   @REKS iter  33:    -1.44277031969656   -5.32580e-03   2.80749e-03 TRAH/SHIFT
-   @REKS iter  34:    -1.44742835973727   -4.65804e-03   2.47388e-03 TRAH/SHIFT
-   @REKS iter  35:    -1.45160578527621   -4.17743e-03   2.05085e-03 TRAH/SHIFT
-   @REKS iter  36:    -1.45493572154360   -3.32994e-03   1.46390e-03 TRAH/SHIFT
-   @REKS iter  37:    -1.45714181737676   -2.20610e-03   1.00462e-03 TRAH/SHIFT
-   @REKS iter  38:    -1.45743200450799   -2.90187e-04   5.00307e-04 TRAH/SHIFT
-   @REKS iter  39:    -1.45752444167253   -9.24372e-05   3.67296e-04 TRAH/SHIFT
-   @REKS iter  40:    -1.45756790182786   -4.34602e-05   2.77980e-04 TRAH/SHIFT
-   @REKS iter  41:    -1.45759230739258   -2.44056e-05   2.32957e-04 TRAH/SHIFT
-   @REKS iter  42:    -1.45760697312413   -1.46657e-05   2.03017e-04 TRAH/SHIFT
-   @REKS iter  43:    -1.45761615127970   -9.17816e-06   1.83578e-04 TRAH/SHIFT
-   @REKS iter  44:    -1.45762346218802   -7.31091e-06   1.65753e-04 TRAH/SHIFT
-   @REKS iter  45:    -1.45762948248017   -6.02029e-06   1.49912e-04 TRAH/SHIFT
-   @REKS iter  46:    -1.45763446002312   -4.97754e-06   1.35833e-04 TRAH/SHIFT
-   @REKS iter  47:    -1.45763858812910   -4.12811e-06   1.23289e-04 TRAH/SHIFT
-   @REKS iter  48:    -1.45764202035974   -3.43223e-06   1.12084e-04 TRAH/SHIFT
-   @REKS iter  49:    -1.45764488003020   -2.85967e-06   1.02045e-04 TRAH/SHIFT
-   @REKS iter  50:    -1.45764726692592   -2.38690e-06   9.30264e-05 TRAH/SHIFT
-   @REKS iter  51:    -1.45764926227457   -1.99535e-06   8.49027e-05 TRAH/SHIFT
-   @REKS iter  52:    -1.45765093252151   -1.67025e-06   7.75673e-05 TRAH/SHIFT
-   @REKS iter  53:    -1.45765233224467   -1.39972e-06   7.09288e-05 TRAH/SHIFT
-   @REKS iter  54:    -1.45765350643274   -1.17419e-06   6.49089e-05 TRAH/SHIFT
-   @REKS iter  55:    -1.45765449228340   -9.85851e-07   5.94403e-05 TRAH/SHIFT
-   @REKS iter  56:    -1.45765532063417   -8.28351e-07   5.44645e-05 TRAH/SHIFT
-   @REKS iter  57:    -1.45765601710904   -6.96475e-07   4.99307e-05 TRAH/SHIFT
-   @REKS iter  58:    -1.45765660304296   -5.85934e-07   4.57945e-05 TRAH/SHIFT
-   @REKS iter  59:    -1.45765709623113   -4.93188e-07   4.20170e-05 TRAH/SHIFT
-   @REKS iter  60:    -1.45765751153926   -4.15308e-07   3.85637e-05 TRAH/SHIFT
-   @REKS iter  61:    -1.45765786140266   -3.49863e-07   3.54043e-05 TRAH/SHIFT
-   @REKS iter  62:    -1.45765815623595   -2.94833e-07   3.25117e-05 TRAH/SHIFT
-   @REKS iter  63:    -1.45765840477047   -2.48535e-07   2.98616e-05 TRAH/SHIFT
-   @REKS iter  64:    -1.45765861433301   -2.09563e-07   2.74326e-05 TRAH/SHIFT
-   @REKS iter  65:    -1.45765879107672   -1.76744e-07   2.52049e-05 TRAH/SHIFT
-   @REKS iter  66:    -1.45765894017270   -1.49096e-07   2.31613e-05 TRAH/SHIFT
-   @REKS iter  67:    -1.45765906596941   -1.25797e-07   2.12858e-05 TRAH/SHIFT
-   @REKS iter  68:    -1.45765917212557   -1.06156e-07   1.95641e-05 TRAH/SHIFT
-   @REKS iter  69:    -1.45765926172101   -8.95954e-08   1.79831e-05 TRAH/SHIFT
-   @REKS iter  70:    -1.45765933734932   -7.56283e-08   1.65311e-05 TRAH/SHIFT
-   @REKS iter  71:    -1.45765940119551   -6.38462e-08   1.51973e-05 TRAH/SHIFT
-   @REKS iter  72:    -1.45765945510089   -5.39054e-08   1.39718e-05 TRAH/SHIFT
-   @REKS iter  73:    -1.45765950061766   -4.55168e-08   1.28458e-05 TRAH/SHIFT
-   @REKS iter  74:    -1.45765953905460   -3.84369e-08   1.18109e-05 TRAH/SHIFT
-   @REKS iter  75:    -1.45765957151550   -3.24609e-08   1.08599e-05 TRAH/SHIFT
-   @REKS iter  76:    -1.45765959893147   -2.74160e-08   9.98565e-06 TRAH/SHIFT
-   @REKS iter  77:    -1.45765962208809   -2.31566e-08   9.18206e-06 TRAH/SHIFT
-   @REKS iter  78:    -1.45765964164826   -1.95602e-08   8.44332e-06 TRAH/SHIFT
-   @REKS iter  79:    -1.45765965817145   -1.65232e-08   7.76417e-06 TRAH/SHIFT
-   @REKS iter  80:    -1.45765967212991   -1.39585e-08   7.13978e-06 TRAH/SHIFT
-   @REKS iter  81:    -1.45765968392226   -1.17924e-08   6.56570e-06 TRAH/SHIFT
-   @REKS iter  82:    -1.45765969388508   -9.96282e-09   6.03785e-06 TRAH/SHIFT
-   @REKS iter  83:    -1.45765970230254   -8.41746e-09   5.55251e-06 TRAH/SHIFT
-   @REKS iter  84:    -1.45765970941460   -7.11206e-09   5.10624e-06 TRAH/SHIFT
-   @REKS iter  85:    -1.45765971542392   -6.00932e-09   4.69588e-06 TRAH/SHIFT
-   @REKS iter  86:    -1.45765972050163   -5.07771e-09   4.31853e-06 TRAH/SHIFT
-   @REKS iter  87:    -1.45765972479228   -4.29066e-09   3.97154e-06 TRAH/SHIFT
-   @REKS iter  88:    -1.45765972841798   -3.62570e-09   3.65245e-06 TRAH/SHIFT
-   @REKS iter  89:    -1.45765973148185   -3.06387e-09   3.35902e-06 TRAH/SHIFT
-   @REKS iter  90:    -1.45765973407101   -2.58916e-09   3.08918e-06 TRAH/SHIFT
-   @REKS iter  91:    -1.45765973625906   -2.18806e-09   2.84103e-06 TRAH/SHIFT
-   @REKS iter  92:    -1.45765973810819   -1.84912e-09   2.61283e-06 TRAH/SHIFT
-   @REKS iter  93:    -1.45765973967091   -1.56273e-09   2.40297e-06 TRAH/SHIFT
-   @REKS iter  94:    -1.45765974099162   -1.32071e-09   2.20997e-06 TRAH/SHIFT
-   @REKS iter  95:    -1.45765974210782   -1.11620e-09   2.03248e-06 TRAH/SHIFT
-   @REKS iter  96:    -1.45765974305118   -9.43363e-10   1.86926e-06 TRAH/SHIFT
-   @REKS iter  97:    -1.45765974384849   -7.97308e-10   1.71914e-06 TRAH/SHIFT
-   @REKS iter  98:    -1.45765974452237   -6.73877e-10   1.58109e-06 TRAH/SHIFT
-   @REKS iter  99:    -1.45765974509193   -5.69558e-10   1.45413e-06 TRAH/SHIFT
-   @REKS iter 100:    -1.45765974557332   -4.81397e-10   1.33736e-06 TRAH/SHIFT
-   @REKS iter 101:    -1.45765974598021   -4.06888e-10   1.22998e-06 TRAH/SHIFT
-   @REKS iter 102:    -1.45765974632413   -3.43916e-10   1.13122e-06 TRAH/SHIFT
-   @REKS iter 103:    -1.45765974661482   -2.90691e-10   1.04039e-06 TRAH/SHIFT
-   @REKS iter 104:    -1.45765974686052   -2.45707e-10   9.56853e-07 TRAH/SHIFT
-   @REKS iter 105:    -1.45765974706821   -2.07685e-10   8.80028e-07 TRAH/SHIFT
-   @REKS iter 106:    -1.45765974724376   -1.75553e-10   8.09372e-07 TRAH/SHIFT
-   @REKS iter 107:    -1.45765974739215   -1.48389e-10   7.44390e-07 TRAH/SHIFT
-   @REKS iter 108:    -1.45765974751758   -1.25432e-10   6.84626e-07 TRAH/SHIFT
-   @REKS iter 109:    -1.45765974762361   -1.06025e-10   6.29660e-07 TRAH/SHIFT
-   @REKS iter 110:    -1.45765974771323   -8.96223e-11   5.79109e-07 TRAH/SHIFT
-   @REKS iter 111:    -1.45765974778899   -7.57618e-11   5.32616e-07 TRAH/SHIFT
-   @REKS iter 112:    -1.45765974785303   -6.40394e-11   4.89856e-07 TRAH/SHIFT
-   @REKS iter 113:    -1.45765974790717   -5.41363e-11   4.50529e-07 TRAH/SHIFT
-   @REKS iter 114:    -1.45765974795293   -4.57610e-11   4.14360e-07 TRAH/SHIFT
-   @REKS iter 115:    -1.45765974799161   -3.86826e-11   3.81095e-07 TRAH/SHIFT
-   @REKS iter 116:    -1.45765974802431   -3.27012e-11   3.50500e-07 TRAH/SHIFT
-   @REKS iter 117:    -1.45765974805195   -2.76419e-11   3.22362e-07 TRAH/SHIFT
-   @REKS iter 118:    -1.45765974807532   -2.33682e-11   2.96482e-07 TRAH/SHIFT
-   @REKS iter 119:    -1.45765974809508   -1.97551e-11   2.72680e-07 TRAH/SHIFT
-   @REKS iter 120:    -1.45765974811178   -1.67009e-11   2.50789e-07 TRAH/SHIFT
-   @REKS iter 121:    -1.45765974812590   -1.41167e-11   2.30656e-07 TRAH/SHIFT
-   @REKS iter 122:    -1.45765974813783   -1.19320e-11   2.12138e-07 TRAH/SHIFT
-   @REKS iter 123:    -1.45765974814792   -1.00890e-11   1.95107e-07 TRAH/SHIFT
-   @REKS iter 124:    -1.45765974815644   -8.52673e-12   1.79444e-07 TRAH/SHIFT
-   @REKS iter 125:    -1.45765974816365   -7.20957e-12   1.65038e-07 TRAH/SHIFT
-   @REKS iter 126:    -1.45765974816975   -6.09601e-12   1.51788e-07 TRAH/SHIFT
-   @REKS iter 127:    -1.45765974817490   -5.15277e-12   1.39602e-07 TRAH/SHIFT
-   @REKS iter 128:    -1.45765974817926   -4.35629e-12   1.28394e-07 TRAH/SHIFT
-   @REKS iter 129:    -1.45765974818294   -3.68416e-12   1.18086e-07 TRAH/SHIFT
-   @REKS iter 130:    -1.45765974818605   -3.11329e-12   1.08605e-07 TRAH/SHIFT
-   @REKS iter 131:    -1.45765974818869   -2.63189e-12   9.98857e-08 TRAH/SHIFT
-   @REKS iter 132:    -1.45765974819091   -2.22600e-12   9.18661e-08 TRAH/SHIFT
-   @REKS iter 133:    -1.45765974819279   -1.88161e-12   8.44903e-08 TRAH/SHIFT
-   @REKS iter 134:    -1.45765974819439   -1.59162e-12   7.77066e-08 TRAH/SHIFT
-   @REKS iter 135:    -1.45765974819573   -1.34315e-12   7.14675e-08 TRAH/SHIFT
-   @REKS iter 136:    -1.45765974819687   -1.13753e-12   6.57293e-08 TRAH/SHIFT
-   @REKS iter 137:    -1.45765974819783   -9.62341e-13   6.04517e-08 TRAH/SHIFT
-   @REKS iter 138:    -1.45765974819864   -8.12239e-13   5.55978e-08 TRAH/SHIFT
-   @REKS iter 139:    -1.45765974819933   -6.87894e-13   5.11336e-08 TRAH/SHIFT
-   @REKS iter 140:    -1.45765974819991   -5.77982e-13   4.70278e-08 TRAH/SHIFT
-   @REKS iter 141:    -1.45765974820040   -4.90719e-13   4.32516e-08 TRAH/SHIFT
-   @REKS iter 142:    -1.45765974820081   -4.14335e-13   3.97785e-08 TRAH/SHIFT
-   @REKS iter 143:    -1.45765974820116   -3.51719e-13   3.65843e-08 TRAH/SHIFT
-   @REKS iter 144:    -1.45765974820146   -2.96430e-13   3.36466e-08 TRAH/SHIFT
-   @REKS iter 145:    -1.45765974820171   -2.51577e-13   3.09447e-08 TRAH/SHIFT
-   @REKS iter 146:    -1.45765974820192   -2.12275e-13   2.84597e-08 TRAH/SHIFT
-   @REKS iter 147:    -1.45765974820210   -1.80078e-13   2.61743e-08 TRAH/SHIFT
-   @REKS iter 148:    -1.45765974820225   -1.50546e-13   2.40724e-08 TRAH/SHIFT
-   @REKS iter 149:    -1.45765974820238   -1.28120e-13   2.21392e-08 TRAH/SHIFT
-   @REKS iter 150:    -1.45765974820249   -1.08136e-13   2.03612e-08 TRAH/SHIFT
-   @REKS iter 151:    -1.45765974820258   -9.34808e-14   1.87260e-08 TRAH/SHIFT
-   @REKS iter 152:    -1.45765974820266   -7.81597e-14   1.72222e-08 TRAH/SHIFT
-   @REKS iter 153:    -1.45765974820273   -6.52811e-14   1.58390e-08 TRAH/SHIFT
-   @REKS iter 154:    -1.45765974820278   -5.50671e-14   1.45670e-08 TRAH/SHIFT
-   @REKS iter 155:    -1.45765974820283   -4.75175e-14   1.33971e-08 TRAH/SHIFT
-   @REKS iter 156:    -1.45765974820287   -4.01901e-14   1.23211e-08 TRAH/SHIFT
-   @REKS iter 157:    -1.45765974820290   -3.19744e-14   1.13315e-08 TRAH/SHIFT
-   @REKS iter 158:    -1.45765974820293   -2.95319e-14   1.04215e-08 TRAH/SHIFT
-   @REKS iter 159:    -1.45765974820296   -2.28706e-14   9.58447e-09 TRAH/SHIFT
-   @REKS iter 160:    -1.45765974820298   -2.02061e-14   8.81470e-09 TRAH/SHIFT
-   @REKS iter 161:    -1.45765974820299   -1.66533e-14   8.10675e-09 TRAH/SHIFT
-   @REKS iter 162:    -1.45765974820301   -1.64313e-14   7.45567e-09 TRAH/SHIFT
-   @REKS iter 163:    -1.45765974820302   -1.35447e-14   6.85689e-09 TRAH/SHIFT
-   @REKS iter 164:    -1.45765974820303   -1.04361e-14   6.30621e-09 TRAH/SHIFT
-   @REKS iter 165:    -1.45765974820304   -8.88178e-15   5.79977e-09 TRAH/SHIFT
-   @REKS iter 166:    -1.45765974820305   -8.43769e-15   5.33401e-09 TRAH/SHIFT
-   @REKS iter 167:    -1.45765974820306   -6.66134e-15   4.90567e-09 TRAH/SHIFT
-   @REKS iter 168:    -1.45765974820306   -7.32747e-15   4.51176e-09 TRAH/SHIFT
-   @REKS iter 169:    -1.45765974820307   -3.99680e-15   4.14949e-09 TRAH/SHIFT
-   @REKS iter 170:    -1.45765974820307   -1.99840e-15   3.81634e-09 TRAH/SHIFT
-   @REKS iter 171:    -1.45765974820308   -5.55112e-15   3.50997e-09 TRAH/SHIFT
-   @REKS iter 172:    -1.45765974820308   -2.88658e-15   3.22822e-09 TRAH/SHIFT
-   @REKS iter 173:    -1.45765974820308   -3.10862e-15   2.96913e-09 TRAH/SHIFT
-   @REKS iter 174:    -1.45765974820308   -1.55431e-15   2.73087e-09 TRAH/SHIFT
-   @REKS iter 175:    -1.45765974820308   -1.11022e-15   2.51177e-09 TRAH/SHIFT
-   @REKS iter 176:    -1.45765974820308    1.11022e-15   2.31030e-09 TRAH/SHIFT
-   @REKS iter 177:    -1.45765974820308   -1.77636e-15   2.12504e-09 TRAH/SHIFT
-   @REKS iter 178:    -1.45765974820309   -3.77476e-15   1.95470e-09 TRAH/SHIFT
-   @REKS iter 179:    -1.45765974820309   -4.44089e-16   1.79807e-09 TRAH/SHIFT
-   @REKS iter 180:    -1.45765974820309   -8.88178e-16   1.65406e-09 TRAH/SHIFT
-   @REKS iter 181:    -1.45765974820309   -2.66454e-15   1.52166e-09 TRAH/SHIFT
-   @REKS iter 182:    -1.45765974820309   -4.44089e-16   1.39993e-09 TRAH/SHIFT
-   @REKS iter 183:    -1.45765974820309   -8.88178e-16   1.28803e-09 TRAH/SHIFT
-   @REKS iter 184:    -1.45765974820309   -8.88178e-16   1.18517e-09 TRAH/SHIFT
-   @REKS iter 185:    -1.45765974820310   -1.33227e-15   1.09063e-09 TRAH/SHIFT
-   @REKS iter 186:    -1.45765974820310   -8.88178e-16   1.00374e-09 TRAH/SHIFT
-   @REKS iter 187:    -1.45765974820310   -1.77636e-15   9.23895e-10 TRAH/SHIFT
-   @REKS iter 188:    -1.45765974820310   -6.66134e-16   8.50532e-10 TRAH/SHIFT
-   @REKS iter 189:    -1.45765974820310   -4.44089e-16   7.83137e-10 TRAH/SHIFT
-   @REKS iter 190:    -1.45765974820310   -2.22045e-16   7.21235e-10 TRAH/SHIFT
-   @REKS iter 191:    -1.45765974820310   -2.22045e-16   6.64393e-10 TRAH/SHIFT
-   @REKS iter 192:    -1.45765974820310   -1.55431e-15   6.12211e-10 TRAH/SHIFT
-   @REKS iter 193:    -1.45765974820310   -4.44089e-16   5.64321e-10 TRAH/SHIFT
-   @REKS iter 194:    -1.45765974820310   -4.44089e-16   5.20387e-10 TRAH/SHIFT
-   @REKS iter 195:    -1.45765974820310    1.33227e-15   4.80099e-10 TRAH/SHIFT
-   @REKS iter 196:    -1.45765974820310    1.99840e-15   4.43174e-10 TRAH/SHIFT
-   @REKS iter 197:    -1.45765974820310   -2.22045e-15   4.09350e-10 TRAH/SHIFT
-   @REKS iter 198:    -1.45765974820310    6.66134e-16   3.78388e-10 TRAH/SHIFT
-   @REKS iter 199:    -1.45765974820310    1.55431e-15   3.50069e-10 TRAH/SHIFT
-   @REKS iter 200:    -1.45765974820310    1.11022e-15   3.24189e-10 TRAH/SHIFT
-   @REKS iter 201:    -1.45765974820310   -1.99840e-15   3.00565e-10 TRAH/SHIFT
-   @REKS iter 202:    -1.45765974820310   -2.22045e-15   2.79024e-10 TRAH/SHIFT
-   @REKS iter 203:    -1.45765974820310    1.33227e-15   2.59411e-10 TRAH/SHIFT
-   @REKS iter 204:    -1.45765974820310    6.66134e-16   2.41581e-10 TRAH/SHIFT
-   @REKS iter 205:    -1.45765974820310   -2.66454e-15   2.25400e-10 TRAH/SHIFT
-   @REKS iter 206:    -1.45765974820310    1.33227e-15   2.10744e-10 TRAH/SHIFT
-   @REKS iter 207:    -1.45765974820310    2.22045e-16   1.97499e-10 TRAH/SHIFT
-   @REKS iter 208:    -1.45765974820310    0.00000e+00   1.85557e-10 TRAH/SHIFT
-   @REKS iter 209:    -1.45765974820310    6.66134e-16   1.74819e-10 TRAH/SHIFT
-   @REKS iter 210:    -1.45765974820310    8.88178e-16   1.65191e-10 TRAH/SHIFT
-   @REKS iter 211:    -1.45765974820310    4.44089e-16   1.56583e-10 TRAH/SHIFT
-   @REKS iter 212:    -1.45765974820310   -1.77636e-15   1.48912e-10 TRAH/SHIFT
-   @REKS iter 213:    -1.45765974820310   -4.44089e-16   1.42099e-10 TRAH/SHIFT
-   @REKS iter 214:    -1.45765974820310   -1.11022e-15   1.36068e-10 TRAH/SHIFT
-   @REKS iter 215:    -1.45765974820310    0.00000e+00   1.30748e-10 TRAH/SHIFT
-   @REKS iter 216:    -1.45765974820310   -1.11022e-15   1.26070e-10 TRAH/SHIFT
-   @REKS iter 217:    -1.45765974820310    1.77636e-15   1.21972e-10 TRAH/SHIFT
-   @REKS iter 218:    -1.45765974820310   -8.88178e-16   1.18393e-10 TRAH/SHIFT
-   @REKS iter 219:    -1.45765974820310   -4.44089e-16   1.15277e-10 TRAH/SHIFT
-   @REKS iter 220:    -1.45765974820310   -2.22045e-16   1.12572e-10 TRAH/SHIFT
-   @REKS iter 221:    -1.45765974820310    4.44089e-16   1.10230e-10 TRAH/SHIFT
-   @REKS iter 222:    -1.45765974820310   -4.44089e-16   1.08208e-10 TRAH/SHIFT
-   @REKS iter 223:    -1.45765974820310    4.44089e-16   1.06467e-10 TRAH/SHIFT
-   @REKS iter 224:    -1.45765974820310    6.66134e-16   1.04969e-10 TRAH/SHIFT
-   @REKS iter 225:    -1.45765974820310    2.22045e-16   1.03684e-10 TRAH/SHIFT
-   @REKS iter 226:    -1.45765974820310    1.55431e-15   1.02584e-10 TRAH/SHIFT
-   @REKS iter 227:    -1.45765974820310   -2.22045e-16   1.01642e-10 TRAH/SHIFT
-   @REKS iter 228:    -1.45765974820310   -8.88178e-16   1.00837e-10 TRAH/SHIFT
-   @REKS iter 229:    -1.45765974820310    1.55431e-15   1.00151e-10 TRAH/SHIFT
-   @REKS iter 230:    -1.45765974820310   -1.77636e-15   9.95651e-11 TRAH/SHIFT
+   @REKS iter   1:    -1.38303851192945   -1.38304e+00   8.80944e-03 TRAH
+   @REKS iter   2:    -1.39478540033956   -1.17469e-02   2.08914e-03 TRAH
+   @REKS iter   3:    -1.39407438985616    7.11010e-04   2.08914e-03 TRAH
+   @REKS iter   4:    -1.39660890335425   -2.53451e-03   4.93578e-04 TRAH
+   @REKS iter   5:    -1.39671133952725   -1.02436e-04   2.22106e-05 TRAH
+   @REKS iter   6:    -1.39671139008526   -5.05580e-08   3.93581e-08 TRAH
+   @REKS iter   7:    -1.39671139008539   -1.28786e-13   2.62434e-11 TRAH
 
   Energy and wave function converged.
 
@@ -4497,47 +4170,49 @@ Scratch directory: /tmp/
 
       Core, doubly occupied (1):
 
-         1A     -0.435081
+         1A     -0.435004
 
       Active, fractionally occupied (4):
 
-        Pairing scheme 0: (a,b,c,d) = (2A,5A,3A,4A)
+        Pairing scheme 0: (a,b,c,d) = (3A,4A,2A,5A)
 
-         2A     -0.316568  (a)    n0_a =  1.859276
-         5A      0.039114  (b)    n0_b =  0.000000
-         3A     -0.265559  (c)    n0_c =  0.140724
-         4A     -0.045386  (d)    n0_d =  0.000000
+         3A     -0.292801  (a)    n0_a =  1.599012
+         4A     -0.144400  (b)    n0_b =  0.388517
+         2A     -0.341559  (c)    n0_c =  0.012471
+         5A      0.444008  (d)    n0_d =  0.000000
 
       Virtual (15):
 
-         6A      0.658877     7A      0.672726     8A      0.697453
-         9A      1.297026    10A      1.328611    11A      1.352175
-        12A      1.352743    13A      1.421783    14A      1.464173
-        15A      1.471551    16A      1.510757    17A      1.645938
-        18A      1.688175    19A      1.689066    20A      1.778932
+         6A      0.654481     7A      0.672923     8A      0.677248
+         9A      1.326078    10A      1.350887    11A      1.379690
+        12A      1.380515    13A      1.443899    14A      1.462368
+        15A      1.467974    16A      1.488796    17A      1.614689
+        18A      1.656203    19A      1.657906    20A      1.752630
 
-  @REKS Final Energy:    -1.45765974820310
+  @REKS Final Energy:    -1.39671139008539
 
    => Energetics <=
 
     Nuclear Repulsion Energy =              1.4325392154541392
-    One-Electron Energy =                  -4.5686420045898259
-    Two-Electron Energy =                   1.6784430409325850
-    Total Energy =                         -1.4576597482031017
+    One-Electron Energy =                  -4.5695209588105570
+    Two-Electron Energy =                   1.7402703532710273
+    Total Energy =                         -1.3967113900853905
 
    => SA-REKS energy decomposition <=
 
       Config       SA weight       E(config) [Eh]  w_SA * E(config) [Eh]
       ------------------------------------------------------------------
-      PPS1          0.142857      -1.725518606765        -0.246502658109
-      OSSf1         0.142857      -1.466614764722        -0.209516394960
-      OSSe1         0.142857      -1.016257432686        -0.145179633241
-      OSSd1         0.142857      -1.388685752437        -0.198383678920
-      OSSc1         0.142857      -1.526876354650        -0.218125193521
-      OSSb1         0.142857      -1.630061848637        -0.232865978377
-      OSSa1         0.142857      -1.449603477526        -0.207086211075
+      PPS1          0.142857      -1.792952714810        -0.256136102116
+      OSSf1         0.142857      -1.126079846397        -0.160868549485
+      OSSe1         0.142857      -0.885993265134        -0.126570466448
+      OSSd1         0.142857      -1.590174376392        -0.227167768056
+      OSSc1         0.142857      -0.957384066949        -0.136769152421
+      OSSb1         0.142857      -1.865008915268        -0.266429845038
+      OSSa1         0.142857      -1.559386545647        -0.222769506521
       ------------------------------------------------------------------
-      E[SA-REKS]                                         -1.457659748203
+      E[SA-REKS]                                         -1.396711390085
+
+  TRAH: 7 points evaluated, 1 of them rejected, 19 products of the orbital Hessian.
 
   ==> State interaction: setup over the union of the SI cassettes <==
 
@@ -4555,7 +4230,7 @@ Scratch directory: /tmp/
       Configurations        13
       Microstates           16       entering the matrix elements of this cassette
       Matrix elements       91       diagonal 13, off-diagonal 78
-      Overlap               S != I, max |S_ii - 1| = 1.00e+00
+      Overlap               S != I, max |S_ii - 1| = 9.94e-01
       Eigenproblem          H c = E S c, dimension 13
       Regularization        rank-revealing Lowdin, sigma = 1.00e-10: the 13 configurations
                             span 10 dimensions (3 overlap null modes removed)
@@ -4564,62 +4239,62 @@ Scratch directory: /tmp/
    => Adiabatic states <=
 
       State           E [Eh]  E-E(S0) [eV]   Leading configurations (w_j in %)
-      ---------------------------------------------------------------------------------------------------
-      S0     -1.875268408199         0.000   OSSc1(45.0); OSSa1(36.8); OSSb1(18.2)
-      S1     -1.817629642906         1.568   OSSf1(44.4); OSSd1(37.8); OSSe1(5.9)
-      S2     -1.723676713975         4.125   PPS1(95.8); OSSe1(1.3); OSSf1(1.0)
-      S3     -1.588126636283         7.814   OSSe1(46.3); DESa1(26.3); DESc1(8.6); DESb1(6.5); OSSf1(6.0)
-      S4     -1.576012046587         8.143   OSSb1(81.7); OSSc1(11.3); OSSa1(6.9)
-      S5     -1.422786260222        12.313   DESb1(89.3); OSSf1(5.9); OSSd1(1.8)
-      S6     -1.155261226026        19.592   OSSa1(56.2); OSSc1(43.7)
-      S7     -1.095100441345        21.229   OSSd1(55.2); OSSf1(41.3); DESc1(1.6)
-      S8     -0.793792847683        29.428   DESa1(49.6); DESc1(32.8); OSSe1(8.5)
-      S9     -0.150143562570        46.943   DESc1(48.3); OSSe1(35.7); DESa1(11.4)
-      ---------------------------------------------------------------------------------------------------
+      ---------------------------------------------------------------------------
+      S0     -1.869844756112         0.000   OSSb1(99.4); OSSf1(0.6)
+      S1     -1.793201388679         2.086   PPS1(100.0)
+      S2     -1.754546361713         3.137   DESb1(75.1); DESd1(16.1); DESa1(8.7)
+      S3     -1.590174376392         7.610   OSSd1(100.0)
+      S4     -1.560534312336         8.417   OSSa1(99.8); OSSe1(0.2)
+      S5     -1.478337742448        10.653   DESa1(89.0); DESb1(5.5); DESd1(3.9)
+      S6     -1.121244005553        20.370   OSSf1(99.4); OSSb1(0.6)
+      S7     -0.950822258909        25.008   OSSc1(98.3); DESa1(1.3); DESc1(0.2)
+      S8     -0.884845498445        26.803   OSSe1(99.8); OSSa1(0.2)
+      S9     -0.264212412176        43.691   DESc1(79.5); DESe1(19.3); DESf1(0.6)
+      ---------------------------------------------------------------------------
       w_j = c_j (S c)_j = Chirgwin-Coulson weight of configuration j in the state, sum_j w_j = 100 %;
       listed: the 3 largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
 
    => Natural occupation numbers and natural orbitals of the active space [NO_OCCUPATIONS] <=
 
       S0
-        occ         1.000000    0.000000    0.000000    1.000000
-        --------------------------------------------------------
-        NO 2        1.0000 a    0.0000 b    0.0000 c    0.0000 d
-        NO 4        0.0000 a    0.7947 b   -0.3256 c    0.5123 d
-        NO 3        0.0000 a    0.0000 b    0.8440 c    0.5364 d
-        NO 1        0.0000 a    0.6070 b    0.4263 c   -0.6707 d
-
-      S1
-        occ         0.103757    0.000575    0.354496    1.541172
-        --------------------------------------------------------
-        NO 3        1.0000 a    0.0000 b    0.0000 c    0.0000 d
-        NO 4        0.0000 a    0.7464 b   -0.0864 c    0.6599 d
-        NO 2        0.0000 a    0.3865 b   -0.7510 c   -0.5354 d
-        NO 1        0.0000 a    0.5418 b    0.6547 c   -0.5271 d
-
-      S2
-        occ         1.746560    0.020749    0.232148    0.000544
-        --------------------------------------------------------
-        NO 1        1.0000 a    0.0000 b    0.0000 c    0.0000 d
-        NO 3        0.0000 a    0.7198 b   -0.4440 c   -0.5335 d
-        NO 2        0.0000 a    0.3250 b    0.8948 c   -0.3062 d
-        NO 4        0.0000 a    0.6134 b    0.0471 c    0.7884 d
-
-      S3
-        occ         0.000769    1.788758    0.203192    0.007280
-        --------------------------------------------------------
-        NO 4        1.0000 a    0.0000 b    0.0000 c    0.0000 d
-        NO 1        0.0000 a    0.7676 b   -0.1632 c   -0.6198 d
-        NO 2        0.0000 a   -0.0301 b    0.9568 c   -0.2892 d
-        NO 3        0.0000 a    0.6402 b    0.2407 c    0.7295 d
-
-      S4
         occ         1.000000    0.000000    1.000000    0.000000
         --------------------------------------------------------
-        NO 2        1.0000 a    0.0000 b    0.0000 c    0.0000 d
-        NO 4        0.0000 a    0.9648 b    0.2463 c    0.0918 d
-        NO 1        0.0000 a   -0.2628 b    0.9041 c    0.3368 d
-        NO 3        0.0000 a    0.0000 b   -0.3491 c    0.9371 d
+        NO 2        0.9968 a    0.0000 b    0.0000 c   -0.0804 d
+        NO 4        0.0000 a    1.0000 b    0.0000 c    0.0000 d
+        NO 1        0.0000 a    0.0000 b    1.0000 c    0.0000 d
+        NO 3        0.0804 a    0.0000 b    0.0000 c    0.9968 d
+
+      S1
+        occ         1.587002    0.397590    0.015407    0.000000
+        --------------------------------------------------------
+        NO 1        0.9999 a    0.0000 b    0.0000 c   -0.0139 d
+        NO 2        0.0000 a    1.0000 b    0.0000 c    0.0000 d
+        NO 3        0.0000 a    0.0000 b    1.0000 c    0.0000 d
+        NO 4        0.0139 a    0.0000 b    0.0000 c    0.9999 d
+
+      S2
+        occ         0.088143    0.103239    1.808217    0.000402
+        --------------------------------------------------------
+        NO 3        0.9957 a    0.0000 b    0.0000 c    0.0924 d
+        NO 2        0.0000 a    1.0000 b    0.0000 c    0.0000 d
+        NO 1        0.0000 a    0.0000 b    1.0000 c    0.0000 d
+        NO 4       -0.0924 a    0.0000 b    0.0000 c    0.9957 d
+
+      S3
+        occ         0.000000    1.000000    1.000000    0.000000
+        --------------------------------------------------------
+        NO 4        1.0000 a    0.0000 b    0.0000 c    0.0000 d
+        NO 2        0.0000 a    1.0000 b    0.0000 c    0.0000 d
+        NO 1        0.0000 a    0.0000 b    1.0000 c    0.0000 d
+        NO 3        0.0000 a    0.0000 b    0.0000 c    1.0000 d
+
+      S4
+        occ         1.000000    1.000000    0.000000    0.000000
+        --------------------------------------------------------
+        NO 2        0.7065 a    0.7071 b    0.0000 c    0.0291 d
+        NO 1        0.7065 a   -0.7071 b    0.0000 c    0.0291 d
+        NO 4        0.0000 a    0.0000 b    1.0000 c    0.0000 d
+        NO 3       -0.0412 a    0.0000 b    0.0000 c    0.9992 d
 
       occ = natural occupation; NO k = natural orbital k, expansion coefficients over the active MOs.
 
@@ -4627,19 +4302,19 @@ Scratch directory: /tmp/
 
       Transition   dE [eV]  lambda [nm]  mu_x [e a0]  mu_y [e a0]  mu_z [e a0]  |mu| [e a0]   |mu| [D]      f_len
       -------------------------------------------------------------------------------------------------------------
-      S0->S1         1.568        790.5    -0.742322     0.000000     0.000000     0.742322   1.886793    0.02117 *
-      S0->S2         4.125        300.6    -0.340565     0.000000     0.000000     0.340565   0.865631    0.01172 *
-      S0->S3         7.814        158.7     1.539359     0.000000     0.000000     1.539359   3.912661    0.45361 *
-      S0->S4         8.143        152.3     0.000000    -1.705487     0.000000     1.705487   4.334916    0.58030 *
+      S0->S1         2.086        594.5     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+      S0->S2         3.137        395.2     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+      S0->S3         7.610        162.9     0.000000     2.098897     0.000000     2.098897   5.334864    0.82137 *
+      S0->S4         8.417        147.3    -1.778556     0.000000     0.000000     1.778556   4.520638    0.65229 *
 
-      S1->S2         2.557        485.0     0.000000    -0.090595     0.000000     0.090595   0.230270    0.00051 *
-      S1->S3         6.245        198.5     0.000000    -1.409347     0.000000     1.409347   3.582204    0.30390
-      S1->S4         6.575        188.6    -0.262091     0.000000     0.000000     0.262091   0.666169    0.01106 *
+      S1->S2         1.052       1178.7     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+      S1->S3         5.525        224.4     0.907413     0.000000     0.000000     0.907413   2.306413    0.11145
+      S1->S4         6.331        195.8     0.000000     1.322374     0.000000     1.322374   3.361139    0.27124
 
-      S2->S3         3.689        336.1     0.000000    -0.952951     0.000000     0.952951   2.422160    0.08206 *
-      S2->S4         4.018        308.6    -1.841479     0.000000     0.000000     1.841479   4.680574    0.33383
+      S2->S3         4.473        277.2    -1.833719     0.000000     0.000000     1.833719   4.660849    0.36847
+      S2->S4         5.279        234.8     0.000000    -1.305021     0.000000     1.305021   3.317032    0.22028 *
 
-      S3->S4         0.330       3761.0     0.357518     0.000000     0.000000     0.357518   0.908720    0.00103 *
+      S3->S4         0.807       1537.2     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
       -------------------------------------------------------------------------------------------------------------
       Absorption between the printed states. dE = E_J - E_I, lambda = hc/dE; mu = <I|mu|J>, mu = -sum_i r_i,
       from the unrelaxed transition densities of the model wavefunction (adiabatic states); |mu| in e a0 and D;
@@ -4651,19 +4326,19 @@ Scratch directory: /tmp/
 
       Transition         p_x         p_y         p_z         m_x         m_y         m_z       f_vel         R_vel
       ------------------------------------------------------------------------------------------------------------
-      S0->S1        0.023827    0.000000    0.000000    0.000000    0.000000   -0.318677    0.006567 *    0.000000
-      S0->S2       -0.090348    0.000000    0.000000    0.000000    0.000000   -0.582872    0.035898 *    0.000000
-      S0->S3       -0.218274    0.000000    0.000000    0.000000    0.000000   -0.201042    0.110616 *    0.000000
-      S0->S4        0.000000    0.152129    0.000000    0.000000    0.000000    0.000000    0.051557 *    0.000000
+      S0->S1        0.000000    0.000000    0.000000    0.000000    0.000000   -0.414405    0.000000      0.000000
+      S0->S2        0.000000    0.000000    0.000000    0.000000    0.000000    0.582776    0.000000      0.000000
+      S0->S3        0.000000   -0.170321    0.000000    0.000000    0.000000    0.000000    0.069151 *    0.000000
+      S0->S4        0.199020    0.000000    0.000000    0.000000    0.000000    0.000000    0.085371 *    0.000000
 
-      S1->S2        0.000000   -0.033106    0.000000    0.000000    0.000000    0.000000    0.007777 *    0.000000
-      S1->S3        0.000000    0.259633    0.000000    0.000000    0.000000    0.000000    0.195812      0.000000
-      S1->S4       -0.169530    0.000000    0.000000    0.000000    0.000000   -0.085117    0.079300 *    0.000000
+      S1->S2        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
+      S1->S3        0.151314    0.000000    0.000000    0.000000    0.000000    0.000000    0.075182      0.000000
+      S1->S4        0.000000   -0.327508    0.000000    0.000000    0.000000    0.000000    0.307338      0.000000
 
-      S2->S3        0.000000    0.029556    0.000000    0.000000    0.000000    0.000000    0.004296 *    0.000000
-      S2->S4        0.269977    0.000000    0.000000    0.000000    0.000000   -0.206057    0.329067      0.000000
+      S2->S3        0.334039    0.000000    0.000000    0.000000    0.000000    0.000000    0.452559      0.000000
+      S2->S4        0.000000   -0.004023    0.000000    0.000000    0.000000    0.000000    0.000056 *    0.000000
 
-      S3->S4        0.083351    0.000000    0.000000    0.000000    0.000000    0.273753    0.382313 *    0.000000
+      S3->S4        0.000000    0.000000    0.000000    0.000000    0.000000   -0.375265    0.000000      0.000000
       ------------------------------------------------------------------------------------------------------------
       p = <I|nabla|J> (momentum operator = -i nabla); m = -(1/2) <I|r x nabla|J> = magnetic transition moment (a.u.).
       f_vel = 2/(3 dE) |p|^2 = velocity-form oscillator strength; f_len is the reported oscillator strength.
@@ -4674,13 +4349,13 @@ Scratch directory: /tmp/
   ==> State summary [SUMMARY] <==
 
       State           E [Eh]  E-E(S0) [eV]  E-E(S0) [kcal/mol]  lambda [nm]    f_len     Main configurations (w_j in %)
-      ------------------------------------------------------------------------------------------------------------------------
-      S0     -1.875268408199         0.000                0.00            -        -     OSSc1(45.0); OSSa1(36.8); OSSb1(18.2)
-      S1     -1.817629642906         1.568               36.17        790.5  0.02117 *   OSSf1(44.4); OSSd1(37.8); OSSe1(5.9)
-      S2     -1.723676713975         4.125               95.13        300.6  0.01172 *   PPS1(95.8); OSSe1(1.3); OSSf1(1.0)
-      S3     -1.588126636283         7.814              180.18        158.7  0.45361 *   OSSe1(46.3); DESa1(26.3); DESc1(8.6)
-      S4     -1.576012046587         8.143              187.79        152.3  0.58030 *   OSSb1(81.7); OSSc1(11.3); OSSa1(6.9)
-      ------------------------------------------------------------------------------------------------------------------------
+      -----------------------------------------------------------------------------------------------------------------------
+      S0     -1.869844756112         0.000                0.00            -        -     OSSb1(99.4); OSSf1(0.6)
+      S1     -1.793201388679         2.086               48.09        594.5  0.00000     PPS1(100.0); OSSc1(0.0)
+      S2     -1.754546361713         3.137               72.35        395.2  0.00000     DESb1(75.1); DESd1(16.1); DESa1(8.7)
+      S3     -1.590174376392         7.610              175.50        162.9  0.82137 *   OSSd1(100.0)
+      S4     -1.560534312336         8.417              194.10        147.3  0.65229 *   OSSa1(99.8); OSSe1(0.2)
+      -----------------------------------------------------------------------------------------------------------------------
       Printed states of the first cassette of each spin multiplicity, ordered by energy.
       lambda, f_len: - for a spin multiplicity other than S0's (no spin-orbit coupling).
       Main configurations: the 3 largest |w_j| >= 0.01 %, then every further |w_j| > 20 %.
@@ -4689,19 +4364,19 @@ Scratch directory: /tmp/
 
 Computation Completed
 
-*** tstop() called on constlike at Sat Dec 12 01:59:53 2026
+*** tstop() called on constlike at Mon Dec 14 13:35:46 2026
 Module time:
-	user time   =       0.60 seconds =       0.01 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.08 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       1.51 seconds =       0.03 minutes
-	system time =       0.06 seconds =       0.00 minutes
-	total time  =          2 seconds =       0.03 minutes
+	user time   =       0.90 seconds =       0.01 minutes
+	system time =       0.05 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
     u4 TRAH: E_SA.........................................................................PASSED
-    u4 TRAH: root signs of the interior slots a, c........................................PASSED
+    u4 TRAH: root signs of the interior slots (+-+).......................................PASSED
 
-    Psi4 stopped on: Saturday, 12 December 2026 01:59AM
-    Psi4 wall time for execution: 0:00:01.62
+    Psi4 stopped on: Monday, 14 December 2026 01:35PM
+    Psi4 wall time for execution: 0:00:00.98
 
 *** Psi4 exiting successfully. Buy a developer a beer!

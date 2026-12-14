@@ -1,0 +1,3289 @@
+
+    -----------------------------------------------------------------------
+          Psi4: An Open-Source Ab Initio Electronic Structure Package
+                               Psi4 1.12a1.dev734 
+
+                         Git: Rev {kk/reks.v42} be9beb9 
+
+
+    D. G. A. Smith, L. A. Burns, A. C. Simmonett, R. M. Parrish,
+    M. C. Schieber, R. Galvelis, P. Kraus, H. Kruse, R. Di Remigio,
+    A. Alenaizan, A. M. James, S. Lehtola, J. P. Misiewicz, M. Scheurer,
+    R. A. Shaw, J. B. Schriber, Y. Xie, Z. L. Glick, D. A. Sirianni,
+    J. S. O'Brien, J. M. Waldrop, A. Kumar, E. G. Hohenstein,
+    B. P. Pritchard, B. R. Brooks, H. F. Schaefer III, A. Yu. Sokolov,
+    K. Patkowski, A. E. DePrince III, U. Bozkaya, R. A. King,
+    F. A. Evangelista, J. M. Turney, T. D. Crawford, C. D. Sherrill,
+    J. Chem. Phys. 152(18) 184108 (2020). https://doi.org/10.1063/5.0006002
+
+                            Additional Code Authors
+    E. T. Seidl, C. L. Janssen, E. F. Valeev, M. L. Leininger,
+    J. F. Gonthier, R. M. Richard, H. R. McAlexander, M. Saitow, X. Wang,
+    P. Verma, M. H. Lechner, A. Jiang, S. Behnle, A. G. Heide,
+    M. F. Herbst, D. L. Poole, T. Győri, E. C. Mitchell, J. P. Pederson,
+    and A. M. Wallace
+
+             Previous Authors, Complete List of Code Contributors,
+                       and Citations for Specific Modules
+    https://github.com/psi4/psi4/blob/master/codemeta.json
+    https://github.com/psi4/psi4/graphs/contributors
+    https://psicode.org/psi4manual/master/introduction.html#citing-psifour
+
+    -----------------------------------------------------------------------
+
+
+    Psi4 started on: Monday, 14 December 2026 01:35PM
+
+    Process ID: 27098
+    Host:       constlike
+    PSIDATADIR: /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4
+    Memory:     500.0 MiB
+    Threads:    1
+    Addons:     a̶d̶c̶c̶, a̶m̶b̶i̶t̶, b̶s̶e̶, c̶c̶t̶3̶, c̶f̶o̶u̶r̶, c̶h̶e̶m̶p̶s̶2̶, cppe, ddx, dftd3,
+                d̶f̶t̶d̶4̶, d̶k̶h̶, e̶c̶p̶i̶n̶t̶, e̶i̶n̶s̶u̶m̶s̶, f̶o̶r̶t̶e̶, g̶a̶u̶x̶c̶,
+                g̶c̶p̶, g̶d̶m̶a̶, g̶e̶o̶m̶e̶t̶r̶i̶c̶, g̶p̶u̶_̶d̶f̶c̶c̶,
+                i̶n̶t̶e̶g̶r̶a̶t̶o̶r̶x̶x̶, i̶p̶i̶, l̶i̶b̶e̶f̶p̶, m̶d̶i̶, m̶p̶2̶d̶, m̶r̶c̶c̶,
+                o̶o̶o̶, o̶p̶e̶n̶f̶e̶r̶m̶i̶o̶n̶p̶s̶i̶4̶, pcmsolver, p̶s̶i̶4̶f̶o̶c̶k̶c̶i̶,
+                p̶s̶i̶x̶a̶s̶, p̶y̶e̶i̶n̶s̶u̶m̶s̶, qcmanybody, r̶e̶s̶p̶, s̶i̶m̶i̶n̶t̶,
+                s̶n̶s̶m̶p̶2̶, v̶2̶r̶d̶m̶_̶c̶a̶s̶s̶c̶f̶
+
+  ==> Input File <==
+
+--------------------------------------------------------------------------
+#! REKS TRAH on a hydrogen chain with the m FONs pinned and no core orbitals: rotations between active orbitals of one role (bonding, antibonding) are fixed by a diagonal uniform-occupation Fock block. Linear H6 REKS(6,6) HF/6-31G, R = 1.8 and 3.0 A, from RHF orbitals: E_SA, FONs n1 > n2 > n3, the block itself, orbitals spread over the chain, the same solution from orbitals mixed inside the roles.
+
+import numpy as np
+
+# E_SA: independent Python model of the same equations.
+ref = {1.8: (-2.6744159212, [1.999923, 1.996738, 1.765198]),    #TEST
+       3.0: (-2.4734880433, [1.607318, 1.473744, 1.362274])}    #TEST
+
+base = {"basis": "6-31g", "scf_type": "pk", "ints_tolerance": 0.0, "e_convergence": 1e-10, "d_convergence": 1e-8}
+pool = {"reference": "reks", "reks": [6, 6], "sa_reks_configs": ["PPS1", "OSS1", "OSS2", "OSS3"],
+        "sa_reks_extra": [[1] * 6 + [0] * 6], "reks_m_fon": 1.99999999, "reks_use_trah": True, "guess": "read"}
+
+
+def h6(R):
+    return geometry("0 1\n" + "\n".join(f"H 0 0 {R * k}" for k in range(6)) + "\nsymmetry c1\nno_com\nno_reorient", name="h6")
+
+
+def reks(mol, seed):
+    core.clean()
+    core.clean_options()
+    set_options({**base, **pool})
+    return energy("hf", molecule=mol, return_wfn=True, restart_file=seed)
+
+
+def role_coupling(wfn):
+    """Largest off-diagonal element of F = H + 2 J[D] - K[D], D = C_act C_act^T / 2, inside the bonding (0, 1, 2) and the antibonding (3, 4, 5) orbitals."""
+    C = wfn.Ca().np[:, :6]
+    I = core.MintsHelper(wfn.basisset()).ao_eri().np
+    D = 0.5 * C @ C.T
+    F = C.T @ (wfn.H().np + 2.0 * np.einsum("pqrs,rs->pq", I, D) - np.einsum("prqs,rs->pq", I, D)) @ C
+    return max(abs(F[i, j]) for r in (range(3), range(3, 6)) for i in r for j in r if i != j)
+
+
+def atoms_per_orbital(wfn):
+    """1 / sum_A q_A^2 of every active orbital, q_A its Lowdin population of atom A (two s functions per atom)."""
+    s, U = np.linalg.eigh(wfn.S().np)
+    X = (U * np.sqrt(s)) @ U.T @ wfn.Ca().np[:, :6]
+    q = np.sum(X.reshape(6, 2, 6) ** 2, axis=1)
+    return 1.0 / np.sum(q ** 2, axis=0)
+
+
+for R, (e_ref, n_ref) in ref.items():
+    mol = h6(R)
+    core.clean()
+    core.clean_options()
+    set_options({**base, "reference": "rhf"})
+    energy("hf", molecule=mol, return_wfn=True)[1].to_file("rhf")
+    e, wfn = reks(mol, "rhf.npy")
+    n = wfn.array_variable("SA-REKS FON").np.ravel()[:3].copy()
+    compare_values(e_ref, e, 7, f"R {R}: E_SA")  #TEST
+    compare_values(n_ref, n, 5, f"R {R}: FONs")  #TEST
+    compare_values(0.0, role_coupling(wfn), 6, f"R {R}: uniform-occupation Fock diagonal inside the roles")  #TEST
+    compare(True, bool(atoms_per_orbital(wfn).min() > 3.9), f"R {R}: every active orbital on more than 3.9 atoms")  #TEST
+
+    # Bonding orbitals 0, 1 and antibonding orbitals 4, 5 mixed by 0.5 rad.
+    C = wfn.Ca().np
+    for i, j in ((0, 1), (4, 5)):
+        a, b = C[:, i].copy(), C[:, j].copy()
+        C[:, i], C[:, j] = np.cos(0.5) * a + np.sin(0.5) * b, np.cos(0.5) * b - np.sin(0.5) * a
+    wfn.Cb().np[:] = C
+    wfn.to_file("mixed")
+    e_mixed, wfn = reks(mol, "mixed.npy")
+    compare_values(e_ref, e_mixed, 7, f"R {R}: E_SA from orbitals mixed inside the roles")  #TEST
+    compare_values(n_ref, wfn.array_variable("SA-REKS FON").np.ravel()[:3], 5, f"R {R}: FONs from orbitals mixed inside the roles")  #TEST
+--------------------------------------------------------------------------
+
+Scratch directory: /tmp/
+   => Libint2 <=
+
+    Primary   basis highest AM E, G, H:  6, 6, 3
+    Auxiliary basis highest AM E, G, H:  7, 7, 4
+    Onebody   basis highest AM E, G, H:  -, -, -
+    Solid Harmonics ordering:            Gaussian
+
+*** tstart() called on constlike
+*** at Mon Dec 14 13:35:50 2026
+
+   => Loading Basis Set <=
+
+    Name: 6-31G
+    Role: ORBITAL
+    Keyword: BASIS
+    atoms 1-6 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
+
+
+         ---------------------------------------------------------
+                                   SCF
+               by Justin Turney, Rob Parrish, Andy Simmonett
+                          and Daniel G. A. Smith
+                              RHF Reference
+                        1 Threads,    500 MiB Core
+         ---------------------------------------------------------
+
+  ==> Geometry <==
+
+    Molecular point group: c1
+    Full point group: C_inf_v
+
+    Geometry (in Angstrom), charge = 0, multiplicity = 1:
+
+       Center              X                  Y                   Z               Mass       
+    ------------   -----------------  -----------------  -----------------  -----------------
+         H            0.000000000000     0.000000000000     0.000000000000     1.007825032230
+         H            0.000000000000     0.000000000000     1.800000000000     1.007825032230
+         H            0.000000000000     0.000000000000     3.600000000000     1.007825032230
+         H            0.000000000000     0.000000000000     5.400000000000     1.007825032230
+         H            0.000000000000     0.000000000000     7.200000000000     1.007825032230
+         H            0.000000000000     0.000000000000     9.000000000000     1.007825032230
+
+  Running in c1 symmetry.
+
+  Rotational constants: A = ************  B =      0.09386  C =      0.09386 [cm^-1]
+  Rotational constants: A = ************  B =   2814.00172  C =   2814.00172 [MHz]
+  Nuclear repulsion =    2.557689851571667
+
+  Charge       = 0
+  Multiplicity = 1
+  Electrons    = 6
+  Nalpha       = 3
+  Nbeta        = 3
+
+  ==> Algorithm <==
+
+  SCF Algorithm Type is PK.
+  DIIS enabled.
+  MOM disabled.
+  Fractional occupation disabled.
+  Guess Type is SAD.
+  Energy threshold   = 1.00e-10
+  Density threshold  = 1.00e-08
+  Integral threshold = 0.00e+00
+
+  ==> Primary Basis <==
+
+  Basis Set: 6-31G
+    Blend: 6-31G
+    Number of shells: 12
+    Number of basis functions: 12
+    Number of Cartesian functions: 12
+    Spherical Harmonics?: false
+    Max angular momentum: 0
+
+  ==> Integral Setup <==
+
+  Using in-core PK algorithm.
+   Calculation information:
+      Number of atoms:                   6
+      Number of AO shells:              12
+      Number of primitives:             24
+      Number of atomic orbitals:        12
+      Number of basis functions:        12
+
+      Integral cutoff                 0.00e+00
+      Number of threads:                 1
+
+  Performing in-core PK
+  Using 6162 doubles for integral storage.
+  We computed 3081 shell quartets total.
+  Whereas there are 3081 unique shell quartets.
+
+  ==> DiskJK: Disk-Based J/K Matrices <==
+
+    J tasked:                  Yes
+    K tasked:                  Yes
+    wK tasked:                  No
+    Memory [MiB]:              375
+    Schwarz Cutoff:          0E+00
+
+    OpenMP threads:              1
+
+  Minimum eigenvalue in the overlap matrix is 1.3180740727E-01.
+  Reciprocal condition number of the overlap matrix is 5.5553225240E-02.
+    Using symmetric orthogonalization.
+
+  ==> Pre-Iterations <==
+
+  SCF Guess: Superposition of Atomic Densities via on-the-fly atomic UHF (no occupation information).
+
+   -------------------------
+    Irrep   Nso     Nmo    
+   -------------------------
+     A         12      12 
+   -------------------------
+    Total      12      12
+   -------------------------
+
+  ==> Iterations <==
+
+                        Total Energy        Delta E     RMS |[F,P]|
+
+   @RHF iter SAD:    -2.22900712734172   -2.22901e+00   0.00000e+00 
+   @RHF iter   1:    -2.83926584747034   -6.10259e-01   3.83809e-03 ADIIS/DIIS
+   @RHF iter   2:    -2.84704303032411   -7.77718e-03   1.94002e-03 ADIIS/DIIS
+   @RHF iter   3:    -2.84983488524112   -2.79185e-03   4.85168e-04 ADIIS/DIIS
+   @RHF iter   4:    -2.84999248544151   -1.57600e-04   8.39648e-05 DIIS
+   @RHF iter   5:    -2.84999488943491   -2.40399e-06   3.17667e-06 DIIS
+   @RHF iter   6:    -2.84999489315165   -3.71675e-09   3.42510e-07 DIIS
+   @RHF iter   7:    -2.84999489323146   -7.98037e-11   1.53179e-08 DIIS
+   @RHF iter   8:    -2.84999489323153   -7.37188e-14   2.84386e-09 DIIS
+  Energy and wave function converged.
+
+
+  ==> Post-Iterations <==
+
+    Orbital Energies [Eh]
+    ---------------------
+
+    Doubly Occupied:                                                      
+
+       1A     -0.461620     2A     -0.416582     3A     -0.349457  
+
+    Virtual:                                                              
+
+       4A     -0.081903     5A      0.017988     6A      0.114079  
+       7A      1.013574     8A      1.018014     9A      1.047628  
+      10A      1.054917    11A      1.068932    12A      1.203105  
+
+    Final Occupation by Irrep:
+              A 
+    DOCC [     3 ]
+    NA   [     3 ]
+    NB   [     3 ]
+
+  @RHF Final Energy:    -2.84999489323153
+
+   => Energetics <=
+
+    Nuclear Repulsion Energy =              2.5576898515716668
+    One-Electron Energy =                  -8.3600524712405875
+    Two-Electron Energy =                   2.9523677264373891
+    Total Energy =                         -2.8499948932315320
+
+Computation Completed
+
+
+Properties will be evaluated at   0.000000,   0.000000,   0.000000 [a0]
+
+Properties computed using the SCF density matrix
+
+
+ Multipole Moments:
+
+ ------------------------------------------------------------------------------------
+     Multipole            Electronic (a.u.)      Nuclear  (a.u.)        Total (a.u.)
+ ------------------------------------------------------------------------------------
+
+ L = 1.  Multiply by 2.5417464519 to convert [e a0] to [Debye]
+ Dipole X            :          0.0000000            0.0000000            0.0000000
+ Dipole Y            :          0.0000000            0.0000000            0.0000000
+ Dipole Z            :        -51.0226054           51.0226054            0.0000000
+ Magnitude           :                                                    0.0000000
+
+ ------------------------------------------------------------------------------------
+
+*** tstop() called on constlike at Mon Dec 14 13:35:50 2026
+Module time:
+	user time   =       0.23 seconds =       0.00 minutes
+	system time =       0.04 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
+Total time:
+	user time   =       0.23 seconds =       0.00 minutes
+	system time =       0.04 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
+
+Scratch directory: /tmp/
+ Found user provided orbital data. Setting orbital guess to READ 
+ Copying restart file <rhf.npy> to </tmp/output.h6.27098.180.npy> for internal processing
+   => Libint2 <=
+
+    Primary   basis highest AM E, G, H:  6, 6, 3
+    Auxiliary basis highest AM E, G, H:  7, 7, 4
+    Onebody   basis highest AM E, G, H:  -, -, -
+    Solid Harmonics ordering:            Gaussian
+
+*** tstart() called on constlike
+*** at Mon Dec 14 13:35:50 2026
+
+   => Loading Basis Set <=
+
+    Name: 6-31G
+    Role: ORBITAL
+    Keyword: BASIS
+    atoms 1-6 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
+
+
+         ---------------------------------------------------------
+                                   SCF
+               by Justin Turney, Rob Parrish, Andy Simmonett
+                          and Daniel G. A. Smith
+                             REKS Reference
+                        1 Threads,    500 MiB Core
+         ---------------------------------------------------------
+
+  ==> Geometry <==
+
+    Molecular point group: c1
+    Full point group: C_inf_v
+
+    Geometry (in Angstrom), charge = 0, multiplicity = 1:
+
+       Center              X                  Y                   Z               Mass       
+    ------------   -----------------  -----------------  -----------------  -----------------
+         H            0.000000000000     0.000000000000     0.000000000000     1.007825032230
+         H            0.000000000000     0.000000000000     1.800000000000     1.007825032230
+         H            0.000000000000     0.000000000000     3.600000000000     1.007825032230
+         H            0.000000000000     0.000000000000     5.400000000000     1.007825032230
+         H            0.000000000000     0.000000000000     7.200000000000     1.007825032230
+         H            0.000000000000     0.000000000000     9.000000000000     1.007825032230
+
+  Running in c1 symmetry.
+
+  Rotational constants: A = ************  B =      0.09386  C =      0.09386 [cm^-1]
+  Rotational constants: A = ************  B =   2814.00172  C =   2814.00172 [MHz]
+  Nuclear repulsion =    2.557689851571667
+
+  Charge       = 0
+  Multiplicity = 1
+  Electrons    = 6
+  Nalpha       = 3
+  Nbeta        = 3
+
+  ==> Algorithm <==
+
+  SCF Algorithm Type is PK.
+  DIIS disabled.
+  MOM disabled.
+  Fractional occupation disabled.
+  Guess Type is READ.
+  Energy threshold   = 1.00e-10
+  Density threshold  = 1.00e-08
+  Integral threshold = 0.00e+00
+
+  ==> Primary Basis <==
+
+  Basis Set: 6-31G
+    Blend: 6-31G
+    Number of shells: 12
+    Number of basis functions: 12
+    Number of Cartesian functions: 12
+    Spherical Harmonics?: false
+    Max angular momentum: 0
+
+
+   =========================================================================
+
+                                  REKS Studio
+
+               Spin-Restricted Ensemble-referenced Kohn-Sham DFT
+       State-Averaged (SA-REKS) and State-Interaction (SI-SA-REKS = SSR)
+
+              Konstantin Komarov, Michael Filatov, Seung Kyu Min
+
+    Ulsan National Institute of Science and Technology (UNIST), South Korea
+
+   =========================================================================
+
+  ==> REKS Studio setup <==
+
+      SA ensemble           REKS(6,6), 2S=0 (singlet)
+      SI cassettes          2S = 0 (SI pools)
+      Active space          6 electrons in 6 orbitals, 0 doubly occupied core orbitals
+      Active MO indices     1A(a), 2A(b), 3A(c), 4A(d), 5A(e), 6A(f)
+      Orbital solver        TRAH (second order, FONs relaxed, same-role frame), level shift 0.60 Eh, adaptive (decreases as the SCF stabilizes)
+      FON solver            projected Newton, interpolation delta 0.40
+
+   => Pairing schemes (geminal orbitals) <=
+
+      Scheme 0: (a,f) & (b,e) & (c,d)
+      Scheme 1: (a,f) & (b,d) & (c,e)
+      Scheme 2: (a,e) & (b,f) & (c,d)
+      Scheme 3: (a,e) & (b,d) & (c,f)
+      Scheme 4: (a,d) & (b,f) & (c,e)
+      Scheme 5: (a,d) & (b,e) & (c,f)
+
+      Geminals of the pair (p,q)
+        Singlet, paired (two closed-shell microstates)
+          Phi_0(p,q)  = +1/sqrt(2.0) * sqrt(n_p) * |p,p_|
+                        -1/sqrt(2.0) * sqrt(n_q) * |q,q_|
+          Phi_2(p,q)  = +1/sqrt(2.0) * sqrt(n_q) * |p,p_|
+                        +1/sqrt(2.0) * sqrt(n_p) * |q,q_|
+        Singlet open-shell
+          Phi_1(p,q)  = +1/sqrt(2.0) * |p,q_|
+                        +1/sqrt(2.0) * |q,p_|
+        FON constraint: n_p + n_q = 2.0
+
+      FON = fractional occupation number n_p of an active orbital (0..2); the FONs of a geminal sum to 2.
+
+   => SA pool <=
+
+       Cat  Config       SA weight  Definition
+      ---------------------------------------------------------------------
+         0  PPS1          0.200000  A[Phi_0(a,f) * Phi_0(b,e) * Phi_0(c,d)]
+         6  OSS1          0.200000  A[Phi_1(a,f) * Phi_0(b,e) * Phi_0(c,d)]
+         7  OSS2          0.200000  A[Phi_0(a,f) * Phi_1(b,e) * Phi_0(c,d)]
+         8  OSS3          0.200000  A[Phi_0(a,f) * Phi_0(b,e) * Phi_1(c,d)]
+            Extra1        0.200000  A[|a,b,c,d,e,f|]
+      ---------------------------------------------------------------------
+                    sum = 1.000000
+
+      E[SA-REKS] = 0.200000 * E(PPS1)
+                 + 0.200000 * E(OSS1)
+                 + 0.200000 * E(OSS2)
+                 + 0.200000 * E(OSS3)
+                 + 0.200000 * E(|a,b,c,d,e,f|)
+
+      Cat = catalog index of the configuration. A[...] = antisymmetrized product
+      of the geminals (pairing schemes above).
+
+   => SI pools <=
+
+      Cassette  Spin          Configs  Method               Wfn storage
+      ---------------------------------------------------------------------
+             0  2S=0 (singlet)    161  161SI-5SA-REKS(6,6)  first 10 states
+      ---------------------------------------------------------------------
+      kSI-lSA-REKS = SSR over k configurations in the orbitals of the l-configuration SA ensemble;
+      Wfn storage = states stored on the wavefunction, written to *.npy by wfn.to_file (SI_REKS_STORE_STATES).
+
+      Cassette 0, 2S=0 (singlet)
+       Cat  Config      FON set  Definition
+      ------------------------------------------------------------------------------------------------------------
+         0  PPS1        n0       A[Phi_0(a,f) * Phi_0(b,e) * Phi_0(c,d)]
+         1  PPS2        n1       A[Phi_0(a,f) * Phi_0(b,d) * Phi_0(c,e)]
+         2  PPS3        n2       A[Phi_0(a,e) * Phi_0(b,f) * Phi_0(c,d)]
+         3  PPS4        n3       A[Phi_0(a,e) * Phi_0(b,d) * Phi_0(c,f)]
+         4  PPS5        n4       A[Phi_0(a,d) * Phi_0(b,f) * Phi_0(c,e)]
+         5  PPS6        n5       A[Phi_0(a,d) * Phi_0(b,e) * Phi_0(c,f)]
+         6  OSS1        m0       A[Phi_1(a,f) * Phi_0(b,e) * Phi_0(c,d)]
+         7  OSS2        m0       A[Phi_0(a,f) * Phi_1(b,e) * Phi_0(c,d)]
+         8  OSS3        m0       A[Phi_0(a,f) * Phi_0(b,e) * Phi_1(c,d)]
+         9  OSS4        m1       A[Phi_1(a,f) * Phi_0(b,d) * Phi_0(c,e)]
+        10  OSS5        m1       A[Phi_0(a,f) * Phi_1(b,d) * Phi_0(c,e)]
+        11  OSS6        m1       A[Phi_0(a,f) * Phi_0(b,d) * Phi_1(c,e)]
+        12  OSS7        m2       A[Phi_1(a,e) * Phi_0(b,f) * Phi_0(c,d)]
+        13  OSS8        m2       A[Phi_0(a,e) * Phi_1(b,f) * Phi_0(c,d)]
+        14  OSS9        m2       A[Phi_0(a,e) * Phi_0(b,f) * Phi_1(c,d)]
+        15  OSS10       m3       A[Phi_1(a,e) * Phi_0(b,d) * Phi_0(c,f)]
+        16  OSS11       m3       A[Phi_0(a,e) * Phi_1(b,d) * Phi_0(c,f)]
+        17  OSS12       m3       A[Phi_0(a,e) * Phi_0(b,d) * Phi_1(c,f)]
+        18  OSS13       m4       A[Phi_1(a,d) * Phi_0(b,f) * Phi_0(c,e)]
+        19  OSS14       m4       A[Phi_0(a,d) * Phi_1(b,f) * Phi_0(c,e)]
+        20  OSS15       m4       A[Phi_0(a,d) * Phi_0(b,f) * Phi_1(c,e)]
+        21  OSS16       m5       A[Phi_1(a,d) * Phi_0(b,e) * Phi_0(c,f)]
+        22  OSS17       m5       A[Phi_0(a,d) * Phi_1(b,e) * Phi_0(c,f)]
+        23  OSS18       m5       A[Phi_0(a,d) * Phi_0(b,e) * Phi_1(c,f)]
+        24  DOSS1       u0       A[Phi_1(a,f) * Phi_1(b,e) * Phi_0(c,d)]
+        25  DOSS2       u0       A[Phi_1(a,f) * Phi_0(b,e) * Phi_1(c,d)]
+        26  DOSS3       u0       A[Phi_0(a,f) * Phi_1(b,e) * Phi_1(c,d)]
+        27  DOSS4       u1       A[Phi_1(a,f) * Phi_1(b,d) * Phi_0(c,e)]
+        28  DOSS5       u1       A[Phi_1(a,f) * Phi_0(b,d) * Phi_1(c,e)]
+        29  DOSS6       u1       A[Phi_0(a,f) * Phi_1(b,d) * Phi_1(c,e)]
+        30  DOSS7       u2       A[Phi_1(a,e) * Phi_1(b,f) * Phi_0(c,d)]
+        31  DOSS8       u2       A[Phi_1(a,e) * Phi_0(b,f) * Phi_1(c,d)]
+        32  DOSS9       u2       A[Phi_0(a,e) * Phi_1(b,f) * Phi_1(c,d)]
+        33  DOSS10      u3       A[Phi_1(a,e) * Phi_1(b,d) * Phi_0(c,f)]
+        34  DOSS11      u3       A[Phi_1(a,e) * Phi_0(b,d) * Phi_1(c,f)]
+        35  DOSS12      u3       A[Phi_0(a,e) * Phi_1(b,d) * Phi_1(c,f)]
+        36  DOSS13      u4       A[Phi_1(a,d) * Phi_1(b,f) * Phi_0(c,e)]
+        37  DOSS14      u4       A[Phi_1(a,d) * Phi_0(b,f) * Phi_1(c,e)]
+        38  DOSS15      u4       A[Phi_0(a,d) * Phi_1(b,f) * Phi_1(c,e)]
+        39  DOSS16      u5       A[Phi_1(a,d) * Phi_1(b,e) * Phi_0(c,f)]
+        40  DOSS17      u5       A[Phi_1(a,d) * Phi_0(b,e) * Phi_1(c,f)]
+        41  DOSS18      u5       A[Phi_0(a,d) * Phi_1(b,e) * Phi_1(c,f)]
+        42  DES1        n0       A[Phi_2(a,f) * Phi_0(b,e) * Phi_0(c,d)]
+        43  DES2        n0       A[Phi_0(a,f) * Phi_2(b,e) * Phi_0(c,d)]
+        44  DES3        n0       A[Phi_0(a,f) * Phi_0(b,e) * Phi_2(c,d)]
+        45  DES4        n1       A[Phi_2(a,f) * Phi_0(b,d) * Phi_0(c,e)]
+        46  DES5        n1       A[Phi_0(a,f) * Phi_2(b,d) * Phi_0(c,e)]
+        47  DES6        n1       A[Phi_0(a,f) * Phi_0(b,d) * Phi_2(c,e)]
+        48  DES7        n2       A[Phi_2(a,e) * Phi_0(b,f) * Phi_0(c,d)]
+        49  DES8        n2       A[Phi_0(a,e) * Phi_2(b,f) * Phi_0(c,d)]
+        50  DES9        n2       A[Phi_0(a,e) * Phi_0(b,f) * Phi_2(c,d)]
+        51  DES10       n3       A[Phi_2(a,e) * Phi_0(b,d) * Phi_0(c,f)]
+        52  DES11       n3       A[Phi_0(a,e) * Phi_2(b,d) * Phi_0(c,f)]
+        53  DES12       n3       A[Phi_0(a,e) * Phi_0(b,d) * Phi_2(c,f)]
+        54  DES13       n4       A[Phi_2(a,d) * Phi_0(b,f) * Phi_0(c,e)]
+        55  DES14       n4       A[Phi_0(a,d) * Phi_2(b,f) * Phi_0(c,e)]
+        56  DES15       n4       A[Phi_0(a,d) * Phi_0(b,f) * Phi_2(c,e)]
+        57  DES16       n5       A[Phi_2(a,d) * Phi_0(b,e) * Phi_0(c,f)]
+        58  DES17       n5       A[Phi_0(a,d) * Phi_2(b,e) * Phi_0(c,f)]
+        59  DES18       n5       A[Phi_0(a,d) * Phi_0(b,e) * Phi_2(c,f)]
+        60  OSS_DES1    m0       A[Phi_2(a,f) * Phi_1(b,e) * Phi_0(c,d)]
+        61  OSS_DES2    m0       A[Phi_2(a,f) * Phi_0(b,e) * Phi_1(c,d)]
+        62  OSS_DES3    m0       A[Phi_1(a,f) * Phi_2(b,e) * Phi_0(c,d)]
+        63  OSS_DES4    m0       A[Phi_0(a,f) * Phi_2(b,e) * Phi_1(c,d)]
+        64  OSS_DES5    m0       A[Phi_1(a,f) * Phi_0(b,e) * Phi_2(c,d)]
+        65  OSS_DES6    m0       A[Phi_0(a,f) * Phi_1(b,e) * Phi_2(c,d)]
+        66  OSS_DES7    m1       A[Phi_2(a,f) * Phi_1(b,d) * Phi_0(c,e)]
+        67  OSS_DES8    m1       A[Phi_2(a,f) * Phi_0(b,d) * Phi_1(c,e)]
+        68  OSS_DES9    m1       A[Phi_1(a,f) * Phi_2(b,d) * Phi_0(c,e)]
+        69  OSS_DES10   m1       A[Phi_0(a,f) * Phi_2(b,d) * Phi_1(c,e)]
+        70  OSS_DES11   m1       A[Phi_1(a,f) * Phi_0(b,d) * Phi_2(c,e)]
+        71  OSS_DES12   m1       A[Phi_0(a,f) * Phi_1(b,d) * Phi_2(c,e)]
+        72  OSS_DES13   m2       A[Phi_2(a,e) * Phi_1(b,f) * Phi_0(c,d)]
+        73  OSS_DES14   m2       A[Phi_2(a,e) * Phi_0(b,f) * Phi_1(c,d)]
+        74  OSS_DES15   m2       A[Phi_1(a,e) * Phi_2(b,f) * Phi_0(c,d)]
+        75  OSS_DES16   m2       A[Phi_0(a,e) * Phi_2(b,f) * Phi_1(c,d)]
+        76  OSS_DES17   m2       A[Phi_1(a,e) * Phi_0(b,f) * Phi_2(c,d)]
+        77  OSS_DES18   m2       A[Phi_0(a,e) * Phi_1(b,f) * Phi_2(c,d)]
+        78  OSS_DES19   m3       A[Phi_2(a,e) * Phi_1(b,d) * Phi_0(c,f)]
+        79  OSS_DES20   m3       A[Phi_2(a,e) * Phi_0(b,d) * Phi_1(c,f)]
+        80  OSS_DES21   m3       A[Phi_1(a,e) * Phi_2(b,d) * Phi_0(c,f)]
+        81  OSS_DES22   m3       A[Phi_0(a,e) * Phi_2(b,d) * Phi_1(c,f)]
+        82  OSS_DES23   m3       A[Phi_1(a,e) * Phi_0(b,d) * Phi_2(c,f)]
+        83  OSS_DES24   m3       A[Phi_0(a,e) * Phi_1(b,d) * Phi_2(c,f)]
+        84  OSS_DES25   m4       A[Phi_2(a,d) * Phi_1(b,f) * Phi_0(c,e)]
+        85  OSS_DES26   m4       A[Phi_2(a,d) * Phi_0(b,f) * Phi_1(c,e)]
+        86  OSS_DES27   m4       A[Phi_1(a,d) * Phi_2(b,f) * Phi_0(c,e)]
+        87  OSS_DES28   m4       A[Phi_0(a,d) * Phi_2(b,f) * Phi_1(c,e)]
+        88  OSS_DES29   m4       A[Phi_1(a,d) * Phi_0(b,f) * Phi_2(c,e)]
+        89  OSS_DES30   m4       A[Phi_0(a,d) * Phi_1(b,f) * Phi_2(c,e)]
+        90  OSS_DES31   m5       A[Phi_2(a,d) * Phi_1(b,e) * Phi_0(c,f)]
+        91  OSS_DES32   m5       A[Phi_2(a,d) * Phi_0(b,e) * Phi_1(c,f)]
+        92  OSS_DES33   m5       A[Phi_1(a,d) * Phi_2(b,e) * Phi_0(c,f)]
+        93  OSS_DES34   m5       A[Phi_0(a,d) * Phi_2(b,e) * Phi_1(c,f)]
+        94  OSS_DES35   m5       A[Phi_1(a,d) * Phi_0(b,e) * Phi_2(c,f)]
+        95  OSS_DES36   m5       A[Phi_0(a,d) * Phi_1(b,e) * Phi_2(c,f)]
+        96  DOSS_DES1   u0       A[Phi_2(a,f) * Phi_1(b,e) * Phi_1(c,d)]
+        97  DOSS_DES2   u0       A[Phi_1(a,f) * Phi_2(b,e) * Phi_1(c,d)]
+        98  DOSS_DES3   u0       A[Phi_1(a,f) * Phi_1(b,e) * Phi_2(c,d)]
+        99  DOSS_DES4   u1       A[Phi_2(a,f) * Phi_1(b,d) * Phi_1(c,e)]
+       100  DOSS_DES5   u1       A[Phi_1(a,f) * Phi_2(b,d) * Phi_1(c,e)]
+       101  DOSS_DES6   u1       A[Phi_1(a,f) * Phi_1(b,d) * Phi_2(c,e)]
+       102  DOSS_DES7   u2       A[Phi_2(a,e) * Phi_1(b,f) * Phi_1(c,d)]
+       103  DOSS_DES8   u2       A[Phi_1(a,e) * Phi_2(b,f) * Phi_1(c,d)]
+       104  DOSS_DES9   u2       A[Phi_1(a,e) * Phi_1(b,f) * Phi_2(c,d)]
+       105  DOSS_DES10  u3       A[Phi_2(a,e) * Phi_1(b,d) * Phi_1(c,f)]
+       106  DOSS_DES11  u3       A[Phi_1(a,e) * Phi_2(b,d) * Phi_1(c,f)]
+       107  DOSS_DES12  u3       A[Phi_1(a,e) * Phi_1(b,d) * Phi_2(c,f)]
+       108  DOSS_DES13  u4       A[Phi_2(a,d) * Phi_1(b,f) * Phi_1(c,e)]
+       109  DOSS_DES14  u4       A[Phi_1(a,d) * Phi_2(b,f) * Phi_1(c,e)]
+       110  DOSS_DES15  u4       A[Phi_1(a,d) * Phi_1(b,f) * Phi_2(c,e)]
+       111  DOSS_DES16  u5       A[Phi_2(a,d) * Phi_1(b,e) * Phi_1(c,f)]
+       112  DOSS_DES17  u5       A[Phi_1(a,d) * Phi_2(b,e) * Phi_1(c,f)]
+       113  DOSS_DES18  u5       A[Phi_1(a,d) * Phi_1(b,e) * Phi_2(c,f)]
+       114  DDES1       n0       A[Phi_2(a,f) * Phi_2(b,e) * Phi_0(c,d)]
+       115  DDES2       n0       A[Phi_2(a,f) * Phi_0(b,e) * Phi_2(c,d)]
+       116  DDES3       n0       A[Phi_0(a,f) * Phi_2(b,e) * Phi_2(c,d)]
+       117  DDES4       n1       A[Phi_2(a,f) * Phi_2(b,d) * Phi_0(c,e)]
+       118  DDES5       n1       A[Phi_2(a,f) * Phi_0(b,d) * Phi_2(c,e)]
+       119  DDES6       n1       A[Phi_0(a,f) * Phi_2(b,d) * Phi_2(c,e)]
+       120  DDES7       n2       A[Phi_2(a,e) * Phi_2(b,f) * Phi_0(c,d)]
+       121  DDES8       n2       A[Phi_2(a,e) * Phi_0(b,f) * Phi_2(c,d)]
+       122  DDES9       n2       A[Phi_0(a,e) * Phi_2(b,f) * Phi_2(c,d)]
+       123  DDES10      n3       A[Phi_2(a,e) * Phi_2(b,d) * Phi_0(c,f)]
+       124  DDES11      n3       A[Phi_2(a,e) * Phi_0(b,d) * Phi_2(c,f)]
+       125  DDES12      n3       A[Phi_0(a,e) * Phi_2(b,d) * Phi_2(c,f)]
+       126  DDES13      n4       A[Phi_2(a,d) * Phi_2(b,f) * Phi_0(c,e)]
+       127  DDES14      n4       A[Phi_2(a,d) * Phi_0(b,f) * Phi_2(c,e)]
+       128  DDES15      n4       A[Phi_0(a,d) * Phi_2(b,f) * Phi_2(c,e)]
+       129  DDES16      n5       A[Phi_2(a,d) * Phi_2(b,e) * Phi_0(c,f)]
+       130  DDES17      n5       A[Phi_2(a,d) * Phi_0(b,e) * Phi_2(c,f)]
+       131  DDES18      n5       A[Phi_0(a,d) * Phi_2(b,e) * Phi_2(c,f)]
+       132  OSS_DDES1   m0       A[Phi_2(a,f) * Phi_2(b,e) * Phi_1(c,d)]
+       133  OSS_DDES2   m0       A[Phi_2(a,f) * Phi_1(b,e) * Phi_2(c,d)]
+       134  OSS_DDES3   m0       A[Phi_1(a,f) * Phi_2(b,e) * Phi_2(c,d)]
+       135  OSS_DDES4   m1       A[Phi_2(a,f) * Phi_2(b,d) * Phi_1(c,e)]
+       136  OSS_DDES5   m1       A[Phi_2(a,f) * Phi_1(b,d) * Phi_2(c,e)]
+       137  OSS_DDES6   m1       A[Phi_1(a,f) * Phi_2(b,d) * Phi_2(c,e)]
+       138  OSS_DDES7   m2       A[Phi_2(a,e) * Phi_2(b,f) * Phi_1(c,d)]
+       139  OSS_DDES8   m2       A[Phi_2(a,e) * Phi_1(b,f) * Phi_2(c,d)]
+       140  OSS_DDES9   m2       A[Phi_1(a,e) * Phi_2(b,f) * Phi_2(c,d)]
+       141  OSS_DDES10  m3       A[Phi_2(a,e) * Phi_2(b,d) * Phi_1(c,f)]
+       142  OSS_DDES11  m3       A[Phi_2(a,e) * Phi_1(b,d) * Phi_2(c,f)]
+       143  OSS_DDES12  m3       A[Phi_1(a,e) * Phi_2(b,d) * Phi_2(c,f)]
+       144  OSS_DDES13  m4       A[Phi_2(a,d) * Phi_2(b,f) * Phi_1(c,e)]
+       145  OSS_DDES14  m4       A[Phi_2(a,d) * Phi_1(b,f) * Phi_2(c,e)]
+       146  OSS_DDES15  m4       A[Phi_1(a,d) * Phi_2(b,f) * Phi_2(c,e)]
+       147  OSS_DDES16  m5       A[Phi_2(a,d) * Phi_2(b,e) * Phi_1(c,f)]
+       148  OSS_DDES17  m5       A[Phi_2(a,d) * Phi_1(b,e) * Phi_2(c,f)]
+       149  OSS_DDES18  m5       A[Phi_1(a,d) * Phi_2(b,e) * Phi_2(c,f)]
+       150  TDES1       n0       A[Phi_2(a,f) * Phi_2(b,e) * Phi_2(c,d)]
+       151  TDES2       n1       A[Phi_2(a,f) * Phi_2(b,d) * Phi_2(c,e)]
+       152  TDES3       n2       A[Phi_2(a,e) * Phi_2(b,f) * Phi_2(c,d)]
+       153  TDES4       n3       A[Phi_2(a,e) * Phi_2(b,d) * Phi_2(c,f)]
+       154  TDES5       n4       A[Phi_2(a,d) * Phi_2(b,f) * Phi_2(c,e)]
+       155  TDES6       n5       A[Phi_2(a,d) * Phi_2(b,e) * Phi_2(c,f)]
+       156  TOSS_SPS_0  -        A[Phi_1(a,f) * Phi_1(b,e) * Phi_1(c,d)]
+       157  TOSS_SPS_1  -        A[Phi_1(a,f) * Phi_1(b,d) * Phi_1(c,e)] (orthogonalized to the preceding members)
+       158  TOSS_SPS_2  -        A[Phi_1(a,e) * Phi_1(b,f) * Phi_1(c,d)] (orthogonalized to the preceding members)
+       159  TOSS_SPS_3  -        A[Phi_1(a,e) * Phi_1(b,d) * Phi_1(c,f)] (orthogonalized to the preceding members)
+       160  TOSS_SPS_4  -        A[Phi_1(a,d) * Phi_1(b,f) * Phi_1(c,e)] (orthogonalized to the preceding members)
+      ------------------------------------------------------------------------------------------------------------
+
+   => State analysis [PROPERTIES] <=
+
+      DENSITIES               active 1-RDMs of the states and the adiabatic 1-RDM (stored)
+      D̶I̶P̶O̶L̶E̶                  permanent and difference dipoles of the states
+      E_TDM_VEL               velocity transition moments, oscillator strengths f_vel
+      E̶X̶C̶I̶T̶O̶N̶                 exciton and CT descriptors, hole/electron populations; NDOs (stored)
+      FRAGMENT_COUPLINGS      FCD and FED (FSD for 2S > 0) fragment couplings
+      L̶O̶W̶D̶I̶N̶_̶C̶H̶A̶R̶G̶E̶S̶          Lowdin charges of the states
+      L̶O̶W̶D̶I̶N̶_̶S̶P̶I̶N̶S̶            Lowdin spin populations of the 2S > 0 states
+      M_TDM                   magnetic transition moments, rotatory strengths
+      M̶A̶Y̶E̶R̶_̶I̶N̶D̶I̶C̶E̶S̶           Mayer bond indices of the states
+      M̶U̶L̶L̶I̶K̶E̶N̶_̶C̶H̶A̶R̶G̶E̶S̶        Mulliken charges of the states
+      M̶U̶L̶L̶I̶K̶E̶N̶_̶S̶P̶I̶N̶S̶          Mulliken spin populations of the 2S > 0 states
+      M̶U̶L̶T̶I̶P̶O̶L̶E̶(̶n̶)̶            multipoles of order 3..n of the states and transitions
+      NO_OCCUPATIONS          natural occupation numbers and natural orbitals of the states
+      N̶T̶O̶                     NTO weights and participation ratios; natural transition orbitals (stored)
+      Q̶U̶A̶D̶R̶U̶P̶O̶L̶E̶              quadrupoles of the states, full Cartesian and traceless
+      R̶A̶D̶I̶C̶A̶L̶                 radical indices; unpaired atomic populations (stored)
+      R̶E̶K̶S̶_̶E̶K̶T̶                ionization energies and Dyson orbitals (EKT) of the SA-REKS ensemble
+      S̶I̶_̶R̶E̶K̶S̶_̶P̶R̶O̶P̶E̶R̶T̶Y̶_̶F̶O̶R̶    relaxed dipole, quadrupole and atomic charges (density P^r) of the states below
+      T̶R̶A̶N̶S̶I̶T̶I̶O̶N̶_̶C̶H̶A̶R̶G̶E̶S̶      Mulliken and Lowdin transition charges
+      TRANSITION_DIPOLE       transition dipoles, oscillator strengths f_len
+      T̶R̶A̶N̶S̶I̶T̶I̶O̶N̶_̶Q̶U̶A̶D̶R̶U̶P̶O̶L̶E̶   transition second moments, trace included
+      W̶I̶B̶E̶R̶G̶_̶L̶O̶W̶D̶I̶N̶_̶I̶N̶D̶I̶C̶E̶S̶   Wiberg-Lowdin bond indices of the states
+
+   => Molden files [MOLDEN_WRITE, REKS_MOLDEN_FOR] <=
+
+      M̶O̶L̶D̶E̶N̶_̶W̶R̶I̶T̶E̶            SA-REKS orbitals, <stem>.molden; every file below needs it
+      N̶O̶                      natural orbitals of the stored states, <stem>.no.<state>_cassette<e>.molden
+      N̶T̶O̶                     natural transition orbitals of the stored state pairs, <stem>.nto.<I>-<J>_cassette<e>.molden
+      N̶D̶O̶                     natural difference orbitals of the stored state pairs, <stem>.ndo.<I>-<J>_cassette<e>.molden
+      D̶Y̶S̶O̶N̶                   Dyson orbitals of the EKT states, <stem>.dyson.<state>.molden
+
+   => Loading Basis Set <=
+
+    Name: 6-31G
+    Role: ORBITAL
+    Keyword: BASIS
+    atoms 1-6 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
+
+  Reading orbitals from file /tmp/output.h6.27098.180.npy, no projection.
+
+  ==> Integral Setup <==
+
+  Using in-core PK algorithm.
+   Calculation information:
+      Number of atoms:                   6
+      Number of AO shells:              12
+      Number of primitives:             24
+      Number of atomic orbitals:        12
+      Number of basis functions:        12
+
+      Integral cutoff                 0.00e+00
+      Number of threads:                 1
+
+  Performing in-core PK
+  Using 6162 doubles for integral storage.
+  We computed 3081 shell quartets total.
+  Whereas there are 3081 unique shell quartets.
+
+  ==> DiskJK: Disk-Based J/K Matrices <==
+
+    J tasked:                  Yes
+    K tasked:                  Yes
+    wK tasked:                  No
+    Memory [MiB]:              375
+    Schwarz Cutoff:          0E+00
+
+    OpenMP threads:              1
+
+  Minimum eigenvalue in the overlap matrix is 1.3180740727E-01.
+  Reciprocal condition number of the overlap matrix is 5.5553225240E-02.
+    Using symmetric orthogonalization.
+
+  ==> Pre-Iterations <==
+
+  SCF Guess: REKS orbitals restored from previous computation.
+
+   -------------------------
+    Irrep   Nso     Nmo    
+   -------------------------
+     A         12      12 
+   -------------------------
+    Total      12      12
+   -------------------------
+
+    REKS orbitals: core 0 / active 6 (6 electrons) / virtual 6
+
+  ==> Iterations <==
+
+  |g|_F/nmo = ||g_orb||_F / nmo, SA-REKS orbital gradient.
+
+                        Total Energy        Delta E       |g|_F/nmo
+
+   @REKS iter   1:    -2.67120132214495   -2.67120e+00   6.79880e-03 TRAH
+   @REKS iter   2:    -2.67439045379303   -3.18913e-03   7.41637e-04 TRAH
+   @REKS iter   3:    -2.67441589813952   -2.54443e-05   5.58739e-06 TRAH
+   @REKS iter   4:    -2.67441592123152   -2.30920e-08   3.20123e-09 TRAH
+   @REKS iter   5:    -2.67441592123152    8.88178e-16   3.20123e-09 TRAH
+
+  Energy and wave function converged.
+
+  ==> Post-Iterations <==
+
+      Orbital energies [Eh] = diagonal of the SA-REKS coupling Fock matrix in the MO basis.
+
+      Core, doubly occupied (0): (none)
+
+      Active, fractionally occupied (6):
+
+        Pairing scheme 0: (a,f) & (b,e) & (c,d) = (1A,6A) & (2A,5A) & (3A,4A)
+
+         1A     -0.463935  (a)    n0_a =  1.999923    m0_a =  2.000000
+         2A     -0.415276  (b)    n0_b =  1.996738    m0_b =  2.000000
+         3A     -0.362053  (c)    n0_c =  1.765199    m0_c =  2.000000
+         4A     -0.338745  (d)    n0_d =  0.234801    m0_d =  0.000000
+         5A     -0.244434  (e)    n0_e =  0.003262    m0_e =  0.000000
+         6A     -0.194747  (f)    n0_f =  0.000077    m0_f =  0.000000
+
+      Virtual (6):
+
+         7A      1.014447     8A      1.019844     9A      1.048232
+        10A      1.056675    11A      1.066801    12A      1.202392
+
+  @REKS Final Energy:    -2.67441592123152
+
+   => Energetics <=
+
+    Nuclear Repulsion Energy =              2.5576898515716668
+    One-Electron Energy =                  -8.1682268788353483
+    Two-Electron Energy =                   2.9361211060321675
+    Total Energy =                         -2.6744159212315144
+
+   => SA-REKS energy decomposition <=
+
+      Config          SA weight       E(config) [Eh]  w_SA * E(config) [Eh]
+      ---------------------------------------------------------------------
+      PPS1             0.200000      -2.858024770273        -0.571604954055
+      OSS1             0.200000      -2.441406409633        -0.488281281927
+      OSS2             0.200000      -2.517724774375        -0.503544954875
+      OSS3             0.200000      -2.685403620132        -0.537080724026
+      |a,b,c,d,e,f|    0.200000      -2.869520031744        -0.573904006349
+      ---------------------------------------------------------------------
+      E[SA-REKS]                                            -2.674415921232
+
+  TRAH: 5 points evaluated, 0 of them rejected, 8 products of the orbital Hessian.
+
+  ==> State interaction: setup over the union of the SI cassettes <==
+
+      Microstates                   435: 68 in the SA ensemble, 367 SI-only
+      Spin-string densities         52: 34 from the SCF, 18 built
+      Fock matrices, energies       367 SI-only microstates
+      FON optimization              3 FON sets, table below
+      Active-MO ERIs (pq|rs)        10 active MO pairs pq
+      Spin-string densities = densities of the microstate occupation bitmasks.
+
+   => FON optimization after the SCF <=
+
+      Set     Geminals  Iterations   Last change      Residual
+      --------------------------------------------------------
+      n             15           2       0.0e+00       2.2e-11
+      m             30           2       0.0e+00       1.2e-10
+      u             18           2       0.0e+00       3.5e-11
+      --------------------------------------------------------
+
+      Scheme  Geminal     n                   m                   u
+      -----------------------------------------------------------------------------
+           0  (a,f)       1.999923/0.000077*  2.000000/0.000000*  1.999692/0.000308
+           0  (a,f)       -                   2.000000/0.000000*  -
+           0  (b,e)       1.996738/0.003262*  2.000000/0.000000*  1.940269/0.059731
+           0  (b,e)       -                   2.000000/0.000000*  -
+           0  (c,d)       1.765199/0.234801*  2.000000/0.000000*  1.565740/0.434260
+           0  (c,d)       -                   2.000000/0.000000*  -
+           1  (a,f)       1.999928/0.000072   1.999858/0.000142   1.999692/0.000308
+           1  (a,f)       -                   1.999839/0.000161   -
+           1  (b,d)       1.991878/0.008122   1.963628/0.036372   1.772568/0.227432
+           1  (b,d)       -                   1.877715/0.122285   -
+           1  (c,e)       1.997895/0.002105   1.991904/0.008096   1.877473/0.122527
+           1  (c,e)       -                   1.968753/0.031247   -
+           2  (a,e)       1.999994/0.000006   1.999864/0.000136   1.999781/0.000219
+           2  (a,e)       -                   1.999991/0.000009   -
+           2  (b,f)       1.999998/0.000002   1.999975/0.000025   1.999961/0.000039
+           2  (b,f)       -                   1.999997/0.000003   -
+           2  (c,d)       1.765577/0.234423   1.681882/0.318118   1.565740/0.434260
+           2  (c,d)       -                   1.668700/0.331300   -
+           3  (a,e)       1.999994/0.000006   1.999968/0.000032   1.999781/0.000219
+           3  (a,e)       -                   1.999974/0.000026   -
+           3  (b,d)       1.991921/0.008079   1.842081/0.157919   1.772568/0.227432
+           3  (b,d)       -                   1.979547/0.020453   -
+           3  (c,f)       1.999471/0.000529   1.996111/0.003889   1.992649/0.007351
+           3  (c,f)       -                   1.999119/0.000881   -
+           4  (a,d)       1.992835/0.007165   1.892071/0.107929   1.837396/0.162604
+           4  (a,d)       -                   1.983891/0.016109   -
+           4  (b,f)       1.999998/0.000002   1.999994/0.000006   1.999961/0.000039
+           4  (b,f)       -                   1.999992/0.000008   -
+           4  (c,e)       1.997921/0.002079   1.995846/0.004154   1.877473/0.122527
+           4  (c,e)       -                   1.931948/0.068052   -
+           5  (a,d)       1.992810/0.007190   1.957487/0.042513   1.837396/0.162604
+           5  (a,d)       -                   1.948563/0.051437   -
+           5  (b,e)       1.997367/0.002633   1.989635/0.010365   1.940269/0.059731
+           5  (b,e)       -                   1.988540/0.011460   -
+           5  (c,f)       1.999468/0.000532   1.998210/0.001790   1.992649/0.007351
+           5  (c,f)       -                   1.998315/0.001685   -
+      -----------------------------------------------------------------------------
+      Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
+      Residual = largest first-order optimality residual.
+      Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF; - = not in that set.
+      A geminal read by several families has one row per family, k-th row = k-th family by root in each set (families by name at REKS_REPORT_LEVEL 3).
+
+  ==> State interaction: cassette 0, 161SI-5SA-REKS(6,6) <==
+
+   => SI Hamiltonian: dimension, matrix elements and eigenproblem <=
+
+      Configurations        161
+      Microstates           435      entering the matrix elements of this cassette
+      Matrix elements       13041    diagonal 161, off-diagonal 12880
+      Overlap               S != I
+      Eigenproblem          H c = E S c, dimension 161
+      Regularization        rank-revealing Lowdin, sigma = 6.00e-10: the 161 configurations
+                            span 115 dimensions (46 overlap null modes removed)
+      Independent states    115
+
+   => Adiabatic states <=
+
+      State           E [Eh]  E-E(S0) [eV]   Leading configurations (w_j in %)
+      -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+      S0     -3.042479383272         0.000   PPS1(14.6); PPS3(14.0); DOSS6(11.8) 2A(b)->4A(d), 3A(c)->5A(e); PPS6(8.1); PPS2(7.8); PPS5(7.7); PPS4(7.7); DOSS17(7.7) 1A(a)->4A(d), 3A(c)->6A(f)
+      S1     -2.942416580768         2.723   DES3(9.7) 3A(c),3A(c)->4A(d),4A(d); DES9(9.5) 3A(c),3A(c)->4A(d),4A(d); DOSS10(8.4) 1A(a)->5A(e), 2A(b)->4A(d); DOSS15(6.8) 2A(b)->6A(f), 3A(c)->5A(e); DOSS2(5.9) 1A(a)->6A(f), 3A(c)->4A(d)
+      S2     -2.814205751052         6.212   DOSS3(14.2) 2A(b)->5A(e), 3A(c)->4A(d); DES5(9.1) 2A(b),2A(b)->4A(d),4A(d); DES11(9.1) 2A(b),2A(b)->4A(d),4A(d); DES6(5.5) 3A(c),3A(c)->5A(e),5A(e); DES15(5.5) 3A(c),3A(c)->5A(e),5A(e); DES9(5.1) 3A(c),3A(c)->4A(d),4A(d)
+      S3     -2.744274190964         8.115   OSS9(40.9) 3A(c)->4A(d); OSS3(40.9) 3A(c)->4A(d); OSS_DES6(3.1) 2A(b)->5A(e), 3A(c),3A(c)->4A(d),4A(d)
+      S4     -2.739918449717         8.233   OSS_DES10(7.0) 2A(b),2A(b)->4A(d),4A(d), 3A(c)->5A(e); DOSS7(6.9) 1A(a)->5A(e), 2A(b)->6A(f); DES2(6.8) 2A(b),2A(b)->5A(e),5A(e); OSS_DES17(5.4) 1A(a)->5A(e), 3A(c),3A(c)->4A(d),4A(d); DES17(5.3) 2A(b),2A(b)->5A(e),5A(e)
+      S5     -2.695198196476         9.450   OSS13(34.3) 1A(a)->4A(d); OSS16(34.2) 1A(a)->4A(d); DOSS8(5.8) 1A(a)->5A(e), 3A(c)->4A(d); OSS12(5.5) 3A(c)->6A(f)
+      S6     -2.648588854579        10.718   OSS5(34.3) 2A(b)->4A(d); OSS11(29.9) 2A(b)->4A(d); OSS_DES12(5.7) 2A(b)->4A(d), 3A(c),3A(c)->5A(e),5A(e)
+      S7     -2.646680645512        10.770   OSS17(32.2) 2A(b)->5A(e); OSS2(29.6) 2A(b)->5A(e); DOSS8(6.2) 1A(a)->5A(e), 3A(c)->4A(d)
+      S8     -2.623705409546        11.395   OSS6(35.4) 3A(c)->5A(e); OSS15(25.2) 3A(c)->5A(e); DOSS3(7.0) 2A(b)->5A(e), 3A(c)->4A(d); OSS_DES10(5.2) 2A(b),2A(b)->4A(d),4A(d), 3A(c)->5A(e)
+      S9     -2.613058975522        11.685   OSS12(29.2) 3A(c)->6A(f); OSS18(28.8) 3A(c)->6A(f); DOSS9(7.2) 2A(b)->6A(f), 3A(c)->4A(d)
+      -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+      w_j = c_j (S c)_j = Chirgwin-Coulson weight of configuration j in the state, sum_j w_j = 100 %;
+      listed: the 3 largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
+
+   => Natural occupation numbers and natural orbitals of the active space [NO_OCCUPATIONS] <=
+
+      S0
+        occ         1.794011    1.680664    1.347733    0.653333    0.319727    0.204533
+        --------------------------------------------------------------------------------
+        NO 1        0.9997 a    0.0000 b   -0.0198 c    0.0000 d   -0.0127 e    0.0000 f
+        NO 2        0.0000 a    0.9937 b    0.0000 c   -0.1110 d    0.0000 e    0.0182 f
+        NO 3        0.0211 a    0.0000 b    0.9929 c    0.0000 d    0.1174 e    0.0000 f
+        NO 4        0.0000 a    0.1107 b    0.0000 c    0.9937 d    0.0000 e    0.0188 f
+        NO 5        0.0103 a    0.0000 b   -0.1177 c    0.0000 d    0.9930 e    0.0000 f
+        NO 6        0.0000 a   -0.0202 b    0.0000 c   -0.0166 d    0.0000 e    0.9997 f
+
+      S1
+        occ         1.536616    1.495227    1.225448    0.921303    0.500201    0.321205
+        --------------------------------------------------------------------------------
+        NO 1        0.9530 a    0.0000 b    0.3025 c    0.0000 d   -0.0129 e    0.0000 f
+        NO 2        0.0000 a    0.9977 b    0.0000 c   -0.0616 d    0.0000 e    0.0288 f
+        NO 3        0.3022 a    0.0000 b   -0.9530 c    0.0000 d   -0.0229 e    0.0000 f
+        NO 4        0.0000 a    0.0652 b    0.0000 c    0.9865 d    0.0000 e   -0.1505 f
+        NO 5        0.0193 a    0.0000 b   -0.0179 c    0.0000 d    0.9997 e    0.0000 f
+        NO 6        0.0000 a   -0.0192 b    0.0000 c    0.1520 d    0.0000 e    0.9882 f
+
+      S2
+        occ         1.714279    1.208375    1.216589    1.007888    0.640133    0.212736
+        --------------------------------------------------------------------------------
+        NO 1        0.9743 a    0.0000 b   -0.0903 c    0.0000 d   -0.2063 e    0.0000 f
+        NO 3        0.0000 a    0.8617 b    0.0000 c   -0.4933 d    0.0000 e    0.1193 f
+        NO 2        0.1253 a    0.0000 b    0.9786 c    0.0000 d    0.1635 e    0.0000 f
+        NO 4        0.0000 a    0.4833 b    0.0000 c    0.8693 d    0.0000 e    0.1033 f
+        NO 5        0.1871 a    0.0000 b   -0.1852 c    0.0000 d    0.9647 e    0.0000 f
+        NO 6        0.0000 a   -0.1547 b    0.0000 c   -0.0313 d    0.0000 e    0.9875 f
+
+      S3
+        occ         1.903819    1.823872    0.993230    1.006865    0.186770    0.085444
+        --------------------------------------------------------------------------------
+        NO 1        0.9994 a    0.0000 b    0.0308 c    0.0000 d    0.0136 e    0.0000 f
+        NO 2        0.0000 a    1.0000 b    0.0000 c   -0.0083 d    0.0000 e    0.0046 f
+        NO 4       -0.0309 a    0.0000 b    0.9995 c    0.0000 d    0.0068 e    0.0000 f
+        NO 3        0.0000 a    0.0085 b    0.0000 c    0.9994 d    0.0000 e   -0.0350 f
+        NO 5       -0.0133 a    0.0000 b   -0.0072 c    0.0000 d    0.9999 e    0.0000 f
+        NO 6        0.0000 a   -0.0043 b    0.0000 c    0.0350 d    0.0000 e    0.9994 f
+
+      S4
+        occ         1.397257    1.120889    1.218846    0.894618    0.923468    0.444922
+        --------------------------------------------------------------------------------
+        NO 1        0.9899 a    0.0000 b   -0.0469 c    0.0000 d    0.1334 e    0.0000 f
+        NO 3        0.0000 a    0.9728 b    0.0000 c   -0.2168 d    0.0000 e   -0.0810 f
+        NO 2        0.0469 a    0.0000 b    0.9989 c    0.0000 d    0.0033 e    0.0000 f
+        NO 5        0.0000 a    0.2170 b    0.0000 c    0.9761 d    0.0000 e   -0.0063 f
+        NO 4       -0.1334 a    0.0000 b    0.0030 c    0.0000 d    0.9911 e    0.0000 f
+        NO 6        0.0000 a    0.0804 b    0.0000 c   -0.0115 d    0.0000 e    0.9967 f
+
+      occ = natural occupation; NO k = natural orbital k, expansion coefficients over the active MOs.
+
+   => Transition dipole moments and oscillator strengths [TRANSITION_DIPOLE] <=
+
+      Transition   dE [eV]  lambda [nm]  mu_x [e a0]  mu_y [e a0]  mu_z [e a0]  |mu| [e a0]   |mu| [D]      f_len
+      -------------------------------------------------------------------------------------------------------------
+      S0->S1         2.723        455.3     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+      S0->S2         6.212        199.6     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+      S0->S3         8.115        152.8     0.000000     0.000000    -2.190504     2.190504   5.567707    0.95392
+      S0->S4         8.233        150.6     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+
+      S1->S2         3.489        355.4     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+      S1->S3         5.392        230.0     0.000000     0.000000    -1.065276     1.065276   2.707661    0.14990
+      S1->S4         5.510        225.0     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+
+      S2->S3         1.903        651.5     0.000000     0.000000    -2.064608     2.064608   5.247710    0.19873 *
+      S2->S4         2.021        613.3     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+
+      S3->S4         0.119      10460.5     0.000000     0.000000     3.584194     3.584194   9.110111    0.03730 *
+      -------------------------------------------------------------------------------------------------------------
+      Absorption between the printed states. dE = E_J - E_I, lambda = hc/dE; mu = <I|mu|J>, mu = -sum_i r_i,
+      from the unrelaxed transition densities of the model wavefunction (adiabatic states); |mu| in e a0 and D;
+      f_len = 2/3 dE |mu|^2 (dE in Eh) = length-form oscillator strength (bright: f > ~0.01).
+      * = length and velocity forms differ by more than a factor of 3 (tested when f_len or f_vel > 1e-3):
+      the hypervirial relation |p| = dE |mu| does not hold for these approximate states; f is qualitative only.
+
+   => Velocity-form and magnetic transition moments, rotatory strengths [E_TDM_VEL, M_TDM] <=
+
+      Transition         p_x         p_y         p_z         m_x         m_y         m_z       f_vel         R_vel
+      ------------------------------------------------------------------------------------------------------------
+      S0->S1        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
+      S0->S2        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
+      S0->S3        0.000000    0.000000    0.503332    0.000000    0.000000    0.000000    0.566372      0.000000
+      S0->S4        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
+
+      S1->S2        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
+      S1->S3        0.000000    0.000000    0.122111    0.000000    0.000000    0.000000    0.050170      0.000000
+      S1->S4        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
+
+      S2->S3        0.000000    0.000000    0.076734    0.000000    0.000000    0.000000    0.056132 *    0.000000
+      S2->S4        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
+
+      S3->S4        0.000000    0.000000   -0.047470    0.000000    0.000000    0.000000    0.344898 *    0.000000
+      ------------------------------------------------------------------------------------------------------------
+      p = <I|nabla|J> (momentum operator = -i nabla); m = -(1/2) <I|r x nabla|J> = magnetic transition moment (a.u.).
+      f_vel = 2/(3 dE) |p|^2 = velocity-form oscillator strength; f_len is the reported oscillator strength.
+      R_vel = -(p.m)/dE = rotatory strength (CD, a.u.).
+      * = length and velocity forms differ by more than a factor of 3 (tested when f_len or f_vel > 1e-3):
+      the hypervirial relation |p| = dE |mu| does not hold for these approximate states; f is qualitative only.
+
+  ==> State summary [SUMMARY] <==
+
+      State           E [Eh]  E-E(S0) [eV]  E-E(S0) [kcal/mol]  lambda [nm]    f_len     Main configurations (w_j in %)
+      -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+      S0     -3.042479383272         0.000                0.00            -        -     PPS1(14.6); PPS3(14.0); DOSS6(11.8) 2A(b)->4A(d), 3A(c)->5A(e)
+      S1     -2.942416580768         2.723               62.79        455.3  0.00000     DES3(9.7) 3A(c),3A(c)->4A(d),4A(d); DES9(9.5) 3A(c),3A(c)->4A(d),4A(d); DOSS10(8.4) 1A(a)->5A(e), 2A(b)->4A(d)
+      S2     -2.814205751052         6.212              143.24        199.6  0.00000     DOSS3(14.2) 2A(b)->5A(e), 3A(c)->4A(d); DES5(9.1) 2A(b),2A(b)->4A(d),4A(d); DES11(9.1) 2A(b),2A(b)->4A(d),4A(d)
+      S3     -2.744274190964         8.115              187.13        152.8  0.95392     OSS9(40.9) 3A(c)->4A(d); OSS3(40.9) 3A(c)->4A(d); OSS_DES6(3.1) 2A(b)->5A(e), 3A(c),3A(c)->4A(d),4A(d)
+      S4     -2.739918449717         8.233              189.86        150.6  0.00000     OSS_DES10(7.0) 2A(b),2A(b)->4A(d),4A(d), 3A(c)->5A(e); DOSS7(6.9) 1A(a)->5A(e), 2A(b)->6A(f); DES2(6.8) 2A(b),2A(b)->5A(e),5A(e)
+      -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+      Printed states of the first cassette of each spin multiplicity, ordered by energy.
+      lambda, f_len: - for a spin multiplicity other than S0's (no spin-orbit coupling).
+      Main configurations: the 3 largest |w_j| >= 0.01 %, then every further |w_j| > 20 %.
+
+Computation Completed
+
+*** tstop() called on constlike at Mon Dec 14 13:35:50 2026
+Module time:
+	user time   =       0.05 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
+Total time:
+	user time   =       0.30 seconds =       0.00 minutes
+	system time =       0.04 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
+    R 1.8: E_SA...........................................................................PASSED
+    R 1.8: FONs...........................................................................PASSED
+    R 1.8: uniform-occupation Fock diagonal inside the roles..............................PASSED
+    R 1.8: every active orbital on more than 3.9 atoms....................................PASSED
+
+Scratch directory: /tmp/
+ Found user provided orbital data. Setting orbital guess to READ 
+ Copying restart file <mixed.npy> to </tmp/output.h6.27098.180.npy> for internal processing
+   => Libint2 <=
+
+    Primary   basis highest AM E, G, H:  6, 6, 3
+    Auxiliary basis highest AM E, G, H:  7, 7, 4
+    Onebody   basis highest AM E, G, H:  -, -, -
+    Solid Harmonics ordering:            Gaussian
+
+*** tstart() called on constlike
+*** at Mon Dec 14 13:35:50 2026
+
+   => Loading Basis Set <=
+
+    Name: 6-31G
+    Role: ORBITAL
+    Keyword: BASIS
+    atoms 1-6 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
+
+
+         ---------------------------------------------------------
+                                   SCF
+               by Justin Turney, Rob Parrish, Andy Simmonett
+                          and Daniel G. A. Smith
+                             REKS Reference
+                        1 Threads,    500 MiB Core
+         ---------------------------------------------------------
+
+  ==> Geometry <==
+
+    Molecular point group: c1
+    Full point group: C_inf_v
+
+    Geometry (in Angstrom), charge = 0, multiplicity = 1:
+
+       Center              X                  Y                   Z               Mass       
+    ------------   -----------------  -----------------  -----------------  -----------------
+         H            0.000000000000     0.000000000000     0.000000000000     1.007825032230
+         H            0.000000000000     0.000000000000     1.800000000000     1.007825032230
+         H            0.000000000000     0.000000000000     3.600000000000     1.007825032230
+         H            0.000000000000     0.000000000000     5.400000000000     1.007825032230
+         H            0.000000000000     0.000000000000     7.200000000000     1.007825032230
+         H            0.000000000000     0.000000000000     9.000000000000     1.007825032230
+
+  Running in c1 symmetry.
+
+  Rotational constants: A = ************  B =      0.09386  C =      0.09386 [cm^-1]
+  Rotational constants: A = ************  B =   2814.00172  C =   2814.00172 [MHz]
+  Nuclear repulsion =    2.557689851571667
+
+  Charge       = 0
+  Multiplicity = 1
+  Electrons    = 6
+  Nalpha       = 3
+  Nbeta        = 3
+
+  ==> Algorithm <==
+
+  SCF Algorithm Type is PK.
+  DIIS disabled.
+  MOM disabled.
+  Fractional occupation disabled.
+  Guess Type is READ.
+  Energy threshold   = 1.00e-10
+  Density threshold  = 1.00e-08
+  Integral threshold = 0.00e+00
+
+  ==> Primary Basis <==
+
+  Basis Set: 6-31G
+    Blend: 6-31G
+    Number of shells: 12
+    Number of basis functions: 12
+    Number of Cartesian functions: 12
+    Spherical Harmonics?: false
+    Max angular momentum: 0
+
+
+   =========================================================================
+
+                                  REKS Studio
+
+               Spin-Restricted Ensemble-referenced Kohn-Sham DFT
+       State-Averaged (SA-REKS) and State-Interaction (SI-SA-REKS = SSR)
+
+              Konstantin Komarov, Michael Filatov, Seung Kyu Min
+
+    Ulsan National Institute of Science and Technology (UNIST), South Korea
+
+   =========================================================================
+
+  ==> REKS Studio setup <==
+
+      SA ensemble           REKS(6,6), 2S=0 (singlet)
+      SI cassettes          2S = 0 (SI pools)
+      Active space          6 electrons in 6 orbitals, 0 doubly occupied core orbitals
+      Active MO indices     1A(a), 2A(b), 3A(c), 4A(d), 5A(e), 6A(f)
+      Orbital solver        TRAH (second order, FONs relaxed, same-role frame), level shift 0.60 Eh, adaptive (decreases as the SCF stabilizes)
+      FON solver            projected Newton, interpolation delta 0.40
+
+   => Pairing schemes (geminal orbitals) <=
+
+      Scheme 0: (a,f) & (b,e) & (c,d)
+      Scheme 1: (a,f) & (b,d) & (c,e)
+      Scheme 2: (a,e) & (b,f) & (c,d)
+      Scheme 3: (a,e) & (b,d) & (c,f)
+      Scheme 4: (a,d) & (b,f) & (c,e)
+      Scheme 5: (a,d) & (b,e) & (c,f)
+
+      Geminals of the pair (p,q)
+        Singlet, paired (two closed-shell microstates)
+          Phi_0(p,q)  = +1/sqrt(2.0) * sqrt(n_p) * |p,p_|
+                        -1/sqrt(2.0) * sqrt(n_q) * |q,q_|
+          Phi_2(p,q)  = +1/sqrt(2.0) * sqrt(n_q) * |p,p_|
+                        +1/sqrt(2.0) * sqrt(n_p) * |q,q_|
+        Singlet open-shell
+          Phi_1(p,q)  = +1/sqrt(2.0) * |p,q_|
+                        +1/sqrt(2.0) * |q,p_|
+        FON constraint: n_p + n_q = 2.0
+
+      FON = fractional occupation number n_p of an active orbital (0..2); the FONs of a geminal sum to 2.
+
+   => SA pool <=
+
+       Cat  Config       SA weight  Definition
+      ---------------------------------------------------------------------
+         0  PPS1          0.200000  A[Phi_0(a,f) * Phi_0(b,e) * Phi_0(c,d)]
+         6  OSS1          0.200000  A[Phi_1(a,f) * Phi_0(b,e) * Phi_0(c,d)]
+         7  OSS2          0.200000  A[Phi_0(a,f) * Phi_1(b,e) * Phi_0(c,d)]
+         8  OSS3          0.200000  A[Phi_0(a,f) * Phi_0(b,e) * Phi_1(c,d)]
+            Extra1        0.200000  A[|a,b,c,d,e,f|]
+      ---------------------------------------------------------------------
+                    sum = 1.000000
+
+      E[SA-REKS] = 0.200000 * E(PPS1)
+                 + 0.200000 * E(OSS1)
+                 + 0.200000 * E(OSS2)
+                 + 0.200000 * E(OSS3)
+                 + 0.200000 * E(|a,b,c,d,e,f|)
+
+      Cat = catalog index of the configuration. A[...] = antisymmetrized product
+      of the geminals (pairing schemes above).
+
+   => SI pools <=
+
+      Cassette  Spin          Configs  Method               Wfn storage
+      ---------------------------------------------------------------------
+             0  2S=0 (singlet)    161  161SI-5SA-REKS(6,6)  first 10 states
+      ---------------------------------------------------------------------
+      kSI-lSA-REKS = SSR over k configurations in the orbitals of the l-configuration SA ensemble;
+      Wfn storage = states stored on the wavefunction, written to *.npy by wfn.to_file (SI_REKS_STORE_STATES).
+
+      Cassette 0, 2S=0 (singlet)
+       Cat  Config      FON set  Definition
+      ------------------------------------------------------------------------------------------------------------
+         0  PPS1        n0       A[Phi_0(a,f) * Phi_0(b,e) * Phi_0(c,d)]
+         1  PPS2        n1       A[Phi_0(a,f) * Phi_0(b,d) * Phi_0(c,e)]
+         2  PPS3        n2       A[Phi_0(a,e) * Phi_0(b,f) * Phi_0(c,d)]
+         3  PPS4        n3       A[Phi_0(a,e) * Phi_0(b,d) * Phi_0(c,f)]
+         4  PPS5        n4       A[Phi_0(a,d) * Phi_0(b,f) * Phi_0(c,e)]
+         5  PPS6        n5       A[Phi_0(a,d) * Phi_0(b,e) * Phi_0(c,f)]
+         6  OSS1        m0       A[Phi_1(a,f) * Phi_0(b,e) * Phi_0(c,d)]
+         7  OSS2        m0       A[Phi_0(a,f) * Phi_1(b,e) * Phi_0(c,d)]
+         8  OSS3        m0       A[Phi_0(a,f) * Phi_0(b,e) * Phi_1(c,d)]
+         9  OSS4        m1       A[Phi_1(a,f) * Phi_0(b,d) * Phi_0(c,e)]
+        10  OSS5        m1       A[Phi_0(a,f) * Phi_1(b,d) * Phi_0(c,e)]
+        11  OSS6        m1       A[Phi_0(a,f) * Phi_0(b,d) * Phi_1(c,e)]
+        12  OSS7        m2       A[Phi_1(a,e) * Phi_0(b,f) * Phi_0(c,d)]
+        13  OSS8        m2       A[Phi_0(a,e) * Phi_1(b,f) * Phi_0(c,d)]
+        14  OSS9        m2       A[Phi_0(a,e) * Phi_0(b,f) * Phi_1(c,d)]
+        15  OSS10       m3       A[Phi_1(a,e) * Phi_0(b,d) * Phi_0(c,f)]
+        16  OSS11       m3       A[Phi_0(a,e) * Phi_1(b,d) * Phi_0(c,f)]
+        17  OSS12       m3       A[Phi_0(a,e) * Phi_0(b,d) * Phi_1(c,f)]
+        18  OSS13       m4       A[Phi_1(a,d) * Phi_0(b,f) * Phi_0(c,e)]
+        19  OSS14       m4       A[Phi_0(a,d) * Phi_1(b,f) * Phi_0(c,e)]
+        20  OSS15       m4       A[Phi_0(a,d) * Phi_0(b,f) * Phi_1(c,e)]
+        21  OSS16       m5       A[Phi_1(a,d) * Phi_0(b,e) * Phi_0(c,f)]
+        22  OSS17       m5       A[Phi_0(a,d) * Phi_1(b,e) * Phi_0(c,f)]
+        23  OSS18       m5       A[Phi_0(a,d) * Phi_0(b,e) * Phi_1(c,f)]
+        24  DOSS1       u0       A[Phi_1(a,f) * Phi_1(b,e) * Phi_0(c,d)]
+        25  DOSS2       u0       A[Phi_1(a,f) * Phi_0(b,e) * Phi_1(c,d)]
+        26  DOSS3       u0       A[Phi_0(a,f) * Phi_1(b,e) * Phi_1(c,d)]
+        27  DOSS4       u1       A[Phi_1(a,f) * Phi_1(b,d) * Phi_0(c,e)]
+        28  DOSS5       u1       A[Phi_1(a,f) * Phi_0(b,d) * Phi_1(c,e)]
+        29  DOSS6       u1       A[Phi_0(a,f) * Phi_1(b,d) * Phi_1(c,e)]
+        30  DOSS7       u2       A[Phi_1(a,e) * Phi_1(b,f) * Phi_0(c,d)]
+        31  DOSS8       u2       A[Phi_1(a,e) * Phi_0(b,f) * Phi_1(c,d)]
+        32  DOSS9       u2       A[Phi_0(a,e) * Phi_1(b,f) * Phi_1(c,d)]
+        33  DOSS10      u3       A[Phi_1(a,e) * Phi_1(b,d) * Phi_0(c,f)]
+        34  DOSS11      u3       A[Phi_1(a,e) * Phi_0(b,d) * Phi_1(c,f)]
+        35  DOSS12      u3       A[Phi_0(a,e) * Phi_1(b,d) * Phi_1(c,f)]
+        36  DOSS13      u4       A[Phi_1(a,d) * Phi_1(b,f) * Phi_0(c,e)]
+        37  DOSS14      u4       A[Phi_1(a,d) * Phi_0(b,f) * Phi_1(c,e)]
+        38  DOSS15      u4       A[Phi_0(a,d) * Phi_1(b,f) * Phi_1(c,e)]
+        39  DOSS16      u5       A[Phi_1(a,d) * Phi_1(b,e) * Phi_0(c,f)]
+        40  DOSS17      u5       A[Phi_1(a,d) * Phi_0(b,e) * Phi_1(c,f)]
+        41  DOSS18      u5       A[Phi_0(a,d) * Phi_1(b,e) * Phi_1(c,f)]
+        42  DES1        n0       A[Phi_2(a,f) * Phi_0(b,e) * Phi_0(c,d)]
+        43  DES2        n0       A[Phi_0(a,f) * Phi_2(b,e) * Phi_0(c,d)]
+        44  DES3        n0       A[Phi_0(a,f) * Phi_0(b,e) * Phi_2(c,d)]
+        45  DES4        n1       A[Phi_2(a,f) * Phi_0(b,d) * Phi_0(c,e)]
+        46  DES5        n1       A[Phi_0(a,f) * Phi_2(b,d) * Phi_0(c,e)]
+        47  DES6        n1       A[Phi_0(a,f) * Phi_0(b,d) * Phi_2(c,e)]
+        48  DES7        n2       A[Phi_2(a,e) * Phi_0(b,f) * Phi_0(c,d)]
+        49  DES8        n2       A[Phi_0(a,e) * Phi_2(b,f) * Phi_0(c,d)]
+        50  DES9        n2       A[Phi_0(a,e) * Phi_0(b,f) * Phi_2(c,d)]
+        51  DES10       n3       A[Phi_2(a,e) * Phi_0(b,d) * Phi_0(c,f)]
+        52  DES11       n3       A[Phi_0(a,e) * Phi_2(b,d) * Phi_0(c,f)]
+        53  DES12       n3       A[Phi_0(a,e) * Phi_0(b,d) * Phi_2(c,f)]
+        54  DES13       n4       A[Phi_2(a,d) * Phi_0(b,f) * Phi_0(c,e)]
+        55  DES14       n4       A[Phi_0(a,d) * Phi_2(b,f) * Phi_0(c,e)]
+        56  DES15       n4       A[Phi_0(a,d) * Phi_0(b,f) * Phi_2(c,e)]
+        57  DES16       n5       A[Phi_2(a,d) * Phi_0(b,e) * Phi_0(c,f)]
+        58  DES17       n5       A[Phi_0(a,d) * Phi_2(b,e) * Phi_0(c,f)]
+        59  DES18       n5       A[Phi_0(a,d) * Phi_0(b,e) * Phi_2(c,f)]
+        60  OSS_DES1    m0       A[Phi_2(a,f) * Phi_1(b,e) * Phi_0(c,d)]
+        61  OSS_DES2    m0       A[Phi_2(a,f) * Phi_0(b,e) * Phi_1(c,d)]
+        62  OSS_DES3    m0       A[Phi_1(a,f) * Phi_2(b,e) * Phi_0(c,d)]
+        63  OSS_DES4    m0       A[Phi_0(a,f) * Phi_2(b,e) * Phi_1(c,d)]
+        64  OSS_DES5    m0       A[Phi_1(a,f) * Phi_0(b,e) * Phi_2(c,d)]
+        65  OSS_DES6    m0       A[Phi_0(a,f) * Phi_1(b,e) * Phi_2(c,d)]
+        66  OSS_DES7    m1       A[Phi_2(a,f) * Phi_1(b,d) * Phi_0(c,e)]
+        67  OSS_DES8    m1       A[Phi_2(a,f) * Phi_0(b,d) * Phi_1(c,e)]
+        68  OSS_DES9    m1       A[Phi_1(a,f) * Phi_2(b,d) * Phi_0(c,e)]
+        69  OSS_DES10   m1       A[Phi_0(a,f) * Phi_2(b,d) * Phi_1(c,e)]
+        70  OSS_DES11   m1       A[Phi_1(a,f) * Phi_0(b,d) * Phi_2(c,e)]
+        71  OSS_DES12   m1       A[Phi_0(a,f) * Phi_1(b,d) * Phi_2(c,e)]
+        72  OSS_DES13   m2       A[Phi_2(a,e) * Phi_1(b,f) * Phi_0(c,d)]
+        73  OSS_DES14   m2       A[Phi_2(a,e) * Phi_0(b,f) * Phi_1(c,d)]
+        74  OSS_DES15   m2       A[Phi_1(a,e) * Phi_2(b,f) * Phi_0(c,d)]
+        75  OSS_DES16   m2       A[Phi_0(a,e) * Phi_2(b,f) * Phi_1(c,d)]
+        76  OSS_DES17   m2       A[Phi_1(a,e) * Phi_0(b,f) * Phi_2(c,d)]
+        77  OSS_DES18   m2       A[Phi_0(a,e) * Phi_1(b,f) * Phi_2(c,d)]
+        78  OSS_DES19   m3       A[Phi_2(a,e) * Phi_1(b,d) * Phi_0(c,f)]
+        79  OSS_DES20   m3       A[Phi_2(a,e) * Phi_0(b,d) * Phi_1(c,f)]
+        80  OSS_DES21   m3       A[Phi_1(a,e) * Phi_2(b,d) * Phi_0(c,f)]
+        81  OSS_DES22   m3       A[Phi_0(a,e) * Phi_2(b,d) * Phi_1(c,f)]
+        82  OSS_DES23   m3       A[Phi_1(a,e) * Phi_0(b,d) * Phi_2(c,f)]
+        83  OSS_DES24   m3       A[Phi_0(a,e) * Phi_1(b,d) * Phi_2(c,f)]
+        84  OSS_DES25   m4       A[Phi_2(a,d) * Phi_1(b,f) * Phi_0(c,e)]
+        85  OSS_DES26   m4       A[Phi_2(a,d) * Phi_0(b,f) * Phi_1(c,e)]
+        86  OSS_DES27   m4       A[Phi_1(a,d) * Phi_2(b,f) * Phi_0(c,e)]
+        87  OSS_DES28   m4       A[Phi_0(a,d) * Phi_2(b,f) * Phi_1(c,e)]
+        88  OSS_DES29   m4       A[Phi_1(a,d) * Phi_0(b,f) * Phi_2(c,e)]
+        89  OSS_DES30   m4       A[Phi_0(a,d) * Phi_1(b,f) * Phi_2(c,e)]
+        90  OSS_DES31   m5       A[Phi_2(a,d) * Phi_1(b,e) * Phi_0(c,f)]
+        91  OSS_DES32   m5       A[Phi_2(a,d) * Phi_0(b,e) * Phi_1(c,f)]
+        92  OSS_DES33   m5       A[Phi_1(a,d) * Phi_2(b,e) * Phi_0(c,f)]
+        93  OSS_DES34   m5       A[Phi_0(a,d) * Phi_2(b,e) * Phi_1(c,f)]
+        94  OSS_DES35   m5       A[Phi_1(a,d) * Phi_0(b,e) * Phi_2(c,f)]
+        95  OSS_DES36   m5       A[Phi_0(a,d) * Phi_1(b,e) * Phi_2(c,f)]
+        96  DOSS_DES1   u0       A[Phi_2(a,f) * Phi_1(b,e) * Phi_1(c,d)]
+        97  DOSS_DES2   u0       A[Phi_1(a,f) * Phi_2(b,e) * Phi_1(c,d)]
+        98  DOSS_DES3   u0       A[Phi_1(a,f) * Phi_1(b,e) * Phi_2(c,d)]
+        99  DOSS_DES4   u1       A[Phi_2(a,f) * Phi_1(b,d) * Phi_1(c,e)]
+       100  DOSS_DES5   u1       A[Phi_1(a,f) * Phi_2(b,d) * Phi_1(c,e)]
+       101  DOSS_DES6   u1       A[Phi_1(a,f) * Phi_1(b,d) * Phi_2(c,e)]
+       102  DOSS_DES7   u2       A[Phi_2(a,e) * Phi_1(b,f) * Phi_1(c,d)]
+       103  DOSS_DES8   u2       A[Phi_1(a,e) * Phi_2(b,f) * Phi_1(c,d)]
+       104  DOSS_DES9   u2       A[Phi_1(a,e) * Phi_1(b,f) * Phi_2(c,d)]
+       105  DOSS_DES10  u3       A[Phi_2(a,e) * Phi_1(b,d) * Phi_1(c,f)]
+       106  DOSS_DES11  u3       A[Phi_1(a,e) * Phi_2(b,d) * Phi_1(c,f)]
+       107  DOSS_DES12  u3       A[Phi_1(a,e) * Phi_1(b,d) * Phi_2(c,f)]
+       108  DOSS_DES13  u4       A[Phi_2(a,d) * Phi_1(b,f) * Phi_1(c,e)]
+       109  DOSS_DES14  u4       A[Phi_1(a,d) * Phi_2(b,f) * Phi_1(c,e)]
+       110  DOSS_DES15  u4       A[Phi_1(a,d) * Phi_1(b,f) * Phi_2(c,e)]
+       111  DOSS_DES16  u5       A[Phi_2(a,d) * Phi_1(b,e) * Phi_1(c,f)]
+       112  DOSS_DES17  u5       A[Phi_1(a,d) * Phi_2(b,e) * Phi_1(c,f)]
+       113  DOSS_DES18  u5       A[Phi_1(a,d) * Phi_1(b,e) * Phi_2(c,f)]
+       114  DDES1       n0       A[Phi_2(a,f) * Phi_2(b,e) * Phi_0(c,d)]
+       115  DDES2       n0       A[Phi_2(a,f) * Phi_0(b,e) * Phi_2(c,d)]
+       116  DDES3       n0       A[Phi_0(a,f) * Phi_2(b,e) * Phi_2(c,d)]
+       117  DDES4       n1       A[Phi_2(a,f) * Phi_2(b,d) * Phi_0(c,e)]
+       118  DDES5       n1       A[Phi_2(a,f) * Phi_0(b,d) * Phi_2(c,e)]
+       119  DDES6       n1       A[Phi_0(a,f) * Phi_2(b,d) * Phi_2(c,e)]
+       120  DDES7       n2       A[Phi_2(a,e) * Phi_2(b,f) * Phi_0(c,d)]
+       121  DDES8       n2       A[Phi_2(a,e) * Phi_0(b,f) * Phi_2(c,d)]
+       122  DDES9       n2       A[Phi_0(a,e) * Phi_2(b,f) * Phi_2(c,d)]
+       123  DDES10      n3       A[Phi_2(a,e) * Phi_2(b,d) * Phi_0(c,f)]
+       124  DDES11      n3       A[Phi_2(a,e) * Phi_0(b,d) * Phi_2(c,f)]
+       125  DDES12      n3       A[Phi_0(a,e) * Phi_2(b,d) * Phi_2(c,f)]
+       126  DDES13      n4       A[Phi_2(a,d) * Phi_2(b,f) * Phi_0(c,e)]
+       127  DDES14      n4       A[Phi_2(a,d) * Phi_0(b,f) * Phi_2(c,e)]
+       128  DDES15      n4       A[Phi_0(a,d) * Phi_2(b,f) * Phi_2(c,e)]
+       129  DDES16      n5       A[Phi_2(a,d) * Phi_2(b,e) * Phi_0(c,f)]
+       130  DDES17      n5       A[Phi_2(a,d) * Phi_0(b,e) * Phi_2(c,f)]
+       131  DDES18      n5       A[Phi_0(a,d) * Phi_2(b,e) * Phi_2(c,f)]
+       132  OSS_DDES1   m0       A[Phi_2(a,f) * Phi_2(b,e) * Phi_1(c,d)]
+       133  OSS_DDES2   m0       A[Phi_2(a,f) * Phi_1(b,e) * Phi_2(c,d)]
+       134  OSS_DDES3   m0       A[Phi_1(a,f) * Phi_2(b,e) * Phi_2(c,d)]
+       135  OSS_DDES4   m1       A[Phi_2(a,f) * Phi_2(b,d) * Phi_1(c,e)]
+       136  OSS_DDES5   m1       A[Phi_2(a,f) * Phi_1(b,d) * Phi_2(c,e)]
+       137  OSS_DDES6   m1       A[Phi_1(a,f) * Phi_2(b,d) * Phi_2(c,e)]
+       138  OSS_DDES7   m2       A[Phi_2(a,e) * Phi_2(b,f) * Phi_1(c,d)]
+       139  OSS_DDES8   m2       A[Phi_2(a,e) * Phi_1(b,f) * Phi_2(c,d)]
+       140  OSS_DDES9   m2       A[Phi_1(a,e) * Phi_2(b,f) * Phi_2(c,d)]
+       141  OSS_DDES10  m3       A[Phi_2(a,e) * Phi_2(b,d) * Phi_1(c,f)]
+       142  OSS_DDES11  m3       A[Phi_2(a,e) * Phi_1(b,d) * Phi_2(c,f)]
+       143  OSS_DDES12  m3       A[Phi_1(a,e) * Phi_2(b,d) * Phi_2(c,f)]
+       144  OSS_DDES13  m4       A[Phi_2(a,d) * Phi_2(b,f) * Phi_1(c,e)]
+       145  OSS_DDES14  m4       A[Phi_2(a,d) * Phi_1(b,f) * Phi_2(c,e)]
+       146  OSS_DDES15  m4       A[Phi_1(a,d) * Phi_2(b,f) * Phi_2(c,e)]
+       147  OSS_DDES16  m5       A[Phi_2(a,d) * Phi_2(b,e) * Phi_1(c,f)]
+       148  OSS_DDES17  m5       A[Phi_2(a,d) * Phi_1(b,e) * Phi_2(c,f)]
+       149  OSS_DDES18  m5       A[Phi_1(a,d) * Phi_2(b,e) * Phi_2(c,f)]
+       150  TDES1       n0       A[Phi_2(a,f) * Phi_2(b,e) * Phi_2(c,d)]
+       151  TDES2       n1       A[Phi_2(a,f) * Phi_2(b,d) * Phi_2(c,e)]
+       152  TDES3       n2       A[Phi_2(a,e) * Phi_2(b,f) * Phi_2(c,d)]
+       153  TDES4       n3       A[Phi_2(a,e) * Phi_2(b,d) * Phi_2(c,f)]
+       154  TDES5       n4       A[Phi_2(a,d) * Phi_2(b,f) * Phi_2(c,e)]
+       155  TDES6       n5       A[Phi_2(a,d) * Phi_2(b,e) * Phi_2(c,f)]
+       156  TOSS_SPS_0  -        A[Phi_1(a,f) * Phi_1(b,e) * Phi_1(c,d)]
+       157  TOSS_SPS_1  -        A[Phi_1(a,f) * Phi_1(b,d) * Phi_1(c,e)] (orthogonalized to the preceding members)
+       158  TOSS_SPS_2  -        A[Phi_1(a,e) * Phi_1(b,f) * Phi_1(c,d)] (orthogonalized to the preceding members)
+       159  TOSS_SPS_3  -        A[Phi_1(a,e) * Phi_1(b,d) * Phi_1(c,f)] (orthogonalized to the preceding members)
+       160  TOSS_SPS_4  -        A[Phi_1(a,d) * Phi_1(b,f) * Phi_1(c,e)] (orthogonalized to the preceding members)
+      ------------------------------------------------------------------------------------------------------------
+
+   => State analysis [PROPERTIES] <=
+
+      DENSITIES               active 1-RDMs of the states and the adiabatic 1-RDM (stored)
+      D̶I̶P̶O̶L̶E̶                  permanent and difference dipoles of the states
+      E_TDM_VEL               velocity transition moments, oscillator strengths f_vel
+      E̶X̶C̶I̶T̶O̶N̶                 exciton and CT descriptors, hole/electron populations; NDOs (stored)
+      FRAGMENT_COUPLINGS      FCD and FED (FSD for 2S > 0) fragment couplings
+      L̶O̶W̶D̶I̶N̶_̶C̶H̶A̶R̶G̶E̶S̶          Lowdin charges of the states
+      L̶O̶W̶D̶I̶N̶_̶S̶P̶I̶N̶S̶            Lowdin spin populations of the 2S > 0 states
+      M_TDM                   magnetic transition moments, rotatory strengths
+      M̶A̶Y̶E̶R̶_̶I̶N̶D̶I̶C̶E̶S̶           Mayer bond indices of the states
+      M̶U̶L̶L̶I̶K̶E̶N̶_̶C̶H̶A̶R̶G̶E̶S̶        Mulliken charges of the states
+      M̶U̶L̶L̶I̶K̶E̶N̶_̶S̶P̶I̶N̶S̶          Mulliken spin populations of the 2S > 0 states
+      M̶U̶L̶T̶I̶P̶O̶L̶E̶(̶n̶)̶            multipoles of order 3..n of the states and transitions
+      NO_OCCUPATIONS          natural occupation numbers and natural orbitals of the states
+      N̶T̶O̶                     NTO weights and participation ratios; natural transition orbitals (stored)
+      Q̶U̶A̶D̶R̶U̶P̶O̶L̶E̶              quadrupoles of the states, full Cartesian and traceless
+      R̶A̶D̶I̶C̶A̶L̶                 radical indices; unpaired atomic populations (stored)
+      R̶E̶K̶S̶_̶E̶K̶T̶                ionization energies and Dyson orbitals (EKT) of the SA-REKS ensemble
+      S̶I̶_̶R̶E̶K̶S̶_̶P̶R̶O̶P̶E̶R̶T̶Y̶_̶F̶O̶R̶    relaxed dipole, quadrupole and atomic charges (density P^r) of the states below
+      T̶R̶A̶N̶S̶I̶T̶I̶O̶N̶_̶C̶H̶A̶R̶G̶E̶S̶      Mulliken and Lowdin transition charges
+      TRANSITION_DIPOLE       transition dipoles, oscillator strengths f_len
+      T̶R̶A̶N̶S̶I̶T̶I̶O̶N̶_̶Q̶U̶A̶D̶R̶U̶P̶O̶L̶E̶   transition second moments, trace included
+      W̶I̶B̶E̶R̶G̶_̶L̶O̶W̶D̶I̶N̶_̶I̶N̶D̶I̶C̶E̶S̶   Wiberg-Lowdin bond indices of the states
+
+   => Molden files [MOLDEN_WRITE, REKS_MOLDEN_FOR] <=
+
+      M̶O̶L̶D̶E̶N̶_̶W̶R̶I̶T̶E̶            SA-REKS orbitals, <stem>.molden; every file below needs it
+      N̶O̶                      natural orbitals of the stored states, <stem>.no.<state>_cassette<e>.molden
+      N̶T̶O̶                     natural transition orbitals of the stored state pairs, <stem>.nto.<I>-<J>_cassette<e>.molden
+      N̶D̶O̶                     natural difference orbitals of the stored state pairs, <stem>.ndo.<I>-<J>_cassette<e>.molden
+      D̶Y̶S̶O̶N̶                   Dyson orbitals of the EKT states, <stem>.dyson.<state>.molden
+
+   => Loading Basis Set <=
+
+    Name: 6-31G
+    Role: ORBITAL
+    Keyword: BASIS
+    atoms 1-6 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
+
+  Reading orbitals from file /tmp/output.h6.27098.180.npy, no projection.
+
+  ==> Integral Setup <==
+
+  Using in-core PK algorithm.
+   Calculation information:
+      Number of atoms:                   6
+      Number of AO shells:              12
+      Number of primitives:             24
+      Number of atomic orbitals:        12
+      Number of basis functions:        12
+
+      Integral cutoff                 0.00e+00
+      Number of threads:                 1
+
+  Performing in-core PK
+  Using 6162 doubles for integral storage.
+  We computed 3081 shell quartets total.
+  Whereas there are 3081 unique shell quartets.
+
+  ==> DiskJK: Disk-Based J/K Matrices <==
+
+    J tasked:                  Yes
+    K tasked:                  Yes
+    wK tasked:                  No
+    Memory [MiB]:              375
+    Schwarz Cutoff:          0E+00
+
+    OpenMP threads:              1
+
+  Minimum eigenvalue in the overlap matrix is 1.3180740727E-01.
+  Reciprocal condition number of the overlap matrix is 5.5553225240E-02.
+    Using symmetric orthogonalization.
+
+  ==> Pre-Iterations <==
+
+  SCF Guess: REKS orbitals restored from previous computation.
+
+      FON sets restored from the saved wavefunction:
+      n0: n0_a = 1.999923, n0_b = 1.996738, n0_c = 1.765199;
+      m0: m0_a = 2.000000, m0_a = 2.000000, m0_b = 2.000000, m0_b = 2.000000, m0_c = 2.000000, m0_c = 2.000000.
+
+   -------------------------
+    Irrep   Nso     Nmo    
+   -------------------------
+     A         12      12 
+   -------------------------
+    Total      12      12
+   -------------------------
+
+    REKS orbitals: core 0 / active 6 (6 electrons) / virtual 6
+
+  ==> Iterations <==
+
+  |g|_F/nmo = ||g_orb||_F / nmo, SA-REKS orbital gradient.
+
+                        Total Energy        Delta E       |g|_F/nmo
+
+   @REKS iter   1:    -2.67441592123151   -2.67442e+00   3.20123e-09 TRAH
+   @REKS iter   2:    -2.67441592123152   -4.44089e-16   3.20123e-09 TRAH
+
+  Energy and wave function converged.
+
+  ==> Post-Iterations <==
+
+      Orbital energies [Eh] = diagonal of the SA-REKS coupling Fock matrix in the MO basis.
+
+      Core, doubly occupied (0): (none)
+
+      Active, fractionally occupied (6):
+
+        Pairing scheme 0: (a,f) & (b,e) & (c,d) = (1A,6A) & (2A,5A) & (3A,4A)
+
+         1A     -0.463935  (a)    n0_a =  1.999923    m0_a =  2.000000
+         2A     -0.415276  (b)    n0_b =  1.996738    m0_b =  2.000000
+         3A     -0.362053  (c)    n0_c =  1.765199    m0_c =  2.000000
+         4A     -0.338745  (d)    n0_d =  0.234801    m0_d =  0.000000
+         5A     -0.244434  (e)    n0_e =  0.003262    m0_e =  0.000000
+         6A     -0.194747  (f)    n0_f =  0.000077    m0_f =  0.000000
+
+      Virtual (6):
+
+         7A      1.014447     8A      1.019844     9A      1.048232
+        10A      1.056675    11A      1.066801    12A      1.202392
+
+  @REKS Final Energy:    -2.67441592123152
+
+   => Energetics <=
+
+    Nuclear Repulsion Energy =              2.5576898515716668
+    One-Electron Energy =                  -8.1682268788353483
+    Two-Electron Energy =                   2.9361211060321684
+    Total Energy =                         -2.6744159212315135
+
+   => SA-REKS energy decomposition <=
+
+      Config          SA weight       E(config) [Eh]  w_SA * E(config) [Eh]
+      ---------------------------------------------------------------------
+      PPS1             0.200000      -2.858024770273        -0.571604954055
+      OSS1             0.200000      -2.441406409633        -0.488281281927
+      OSS2             0.200000      -2.517724774375        -0.503544954875
+      OSS3             0.200000      -2.685403620132        -0.537080724026
+      |a,b,c,d,e,f|    0.200000      -2.869520031744        -0.573904006349
+      ---------------------------------------------------------------------
+      E[SA-REKS]                                            -2.674415921232
+
+  TRAH: 2 points evaluated, 0 of them rejected, 0 products of the orbital Hessian.
+
+  ==> State interaction: setup over the union of the SI cassettes <==
+
+      Microstates                   435: 68 in the SA ensemble, 367 SI-only
+      Spin-string densities         52: 34 from the SCF, 18 built
+      Fock matrices, energies       367 SI-only microstates
+      FON optimization              3 FON sets, table below
+      Active-MO ERIs (pq|rs)        10 active MO pairs pq
+      Spin-string densities = densities of the microstate occupation bitmasks.
+
+   => FON optimization after the SCF <=
+
+      Set     Geminals  Iterations   Last change      Residual
+      --------------------------------------------------------
+      n             15           2       0.0e+00       5.9e-10
+      m             30           2       0.0e+00       1.2e-10
+      u             18           2       0.0e+00       3.5e-11
+      --------------------------------------------------------
+
+      Scheme  Geminal     n                   m                   u
+      -----------------------------------------------------------------------------
+           0  (a,f)       1.999923/0.000077*  2.000000/0.000000*  1.999692/0.000308
+           0  (a,f)       -                   2.000000/0.000000*  -
+           0  (b,e)       1.996738/0.003262*  2.000000/0.000000*  1.940269/0.059731
+           0  (b,e)       -                   2.000000/0.000000*  -
+           0  (c,d)       1.765199/0.234801*  2.000000/0.000000*  1.565740/0.434260
+           0  (c,d)       -                   2.000000/0.000000*  -
+           1  (a,f)       1.999928/0.000072   1.999858/0.000142   1.999692/0.000308
+           1  (a,f)       -                   1.999839/0.000161   -
+           1  (b,d)       1.991878/0.008122   1.963628/0.036372   1.772568/0.227432
+           1  (b,d)       -                   1.877715/0.122285   -
+           1  (c,e)       1.997895/0.002105   1.991904/0.008096   1.877473/0.122527
+           1  (c,e)       -                   1.968753/0.031247   -
+           2  (a,e)       1.999994/0.000006   1.999864/0.000136   1.999781/0.000219
+           2  (a,e)       -                   1.999991/0.000009   -
+           2  (b,f)       1.999998/0.000002   1.999975/0.000025   1.999961/0.000039
+           2  (b,f)       -                   1.999997/0.000003   -
+           2  (c,d)       1.765577/0.234423   1.681882/0.318118   1.565740/0.434260
+           2  (c,d)       -                   1.668700/0.331300   -
+           3  (a,e)       1.999994/0.000006   1.999968/0.000032   1.999781/0.000219
+           3  (a,e)       -                   1.999974/0.000026   -
+           3  (b,d)       1.991921/0.008079   1.842081/0.157919   1.772568/0.227432
+           3  (b,d)       -                   1.979547/0.020453   -
+           3  (c,f)       1.999471/0.000529   1.996111/0.003889   1.992649/0.007351
+           3  (c,f)       -                   1.999119/0.000881   -
+           4  (a,d)       1.992835/0.007165   1.892071/0.107929   1.837396/0.162604
+           4  (a,d)       -                   1.983891/0.016109   -
+           4  (b,f)       1.999998/0.000002   1.999994/0.000006   1.999961/0.000039
+           4  (b,f)       -                   1.999992/0.000008   -
+           4  (c,e)       1.997921/0.002079   1.995846/0.004154   1.877473/0.122527
+           4  (c,e)       -                   1.931948/0.068052   -
+           5  (a,d)       1.992810/0.007190   1.957487/0.042513   1.837396/0.162604
+           5  (a,d)       -                   1.948563/0.051437   -
+           5  (b,e)       1.997367/0.002633   1.989635/0.010365   1.940269/0.059731
+           5  (b,e)       -                   1.988540/0.011460   -
+           5  (c,f)       1.999468/0.000532   1.998210/0.001790   1.992649/0.007351
+           5  (c,f)       -                   1.998315/0.001685   -
+      -----------------------------------------------------------------------------
+      Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
+      Residual = largest first-order optimality residual.
+      Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF; - = not in that set.
+      A geminal read by several families has one row per family, k-th row = k-th family by root in each set (families by name at REKS_REPORT_LEVEL 3).
+
+  ==> State interaction: cassette 0, 161SI-5SA-REKS(6,6) <==
+
+   => SI Hamiltonian: dimension, matrix elements and eigenproblem <=
+
+      Configurations        161
+      Microstates           435      entering the matrix elements of this cassette
+      Matrix elements       13041    diagonal 161, off-diagonal 12880
+      Overlap               S != I
+      Eigenproblem          H c = E S c, dimension 161
+      Regularization        rank-revealing Lowdin, sigma = 6.00e-10: the 161 configurations
+                            span 115 dimensions (46 overlap null modes removed)
+      Independent states    115
+
+   => Adiabatic states <=
+
+      State           E [Eh]  E-E(S0) [eV]   Leading configurations (w_j in %)
+      -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+      S0     -3.042479383272         0.000   PPS1(14.6); PPS3(14.0); DOSS6(11.8) 2A(b)->4A(d), 3A(c)->5A(e); PPS6(8.1); PPS2(7.8); PPS5(7.7); PPS4(7.7); DOSS17(7.7) 1A(a)->4A(d), 3A(c)->6A(f)
+      S1     -2.942416580768         2.723   DES3(9.7) 3A(c),3A(c)->4A(d),4A(d); DES9(9.5) 3A(c),3A(c)->4A(d),4A(d); DOSS10(8.4) 1A(a)->5A(e), 2A(b)->4A(d); DOSS15(6.8) 2A(b)->6A(f), 3A(c)->5A(e); DOSS2(5.9) 1A(a)->6A(f), 3A(c)->4A(d)
+      S2     -2.814205751052         6.212   DOSS3(14.2) 2A(b)->5A(e), 3A(c)->4A(d); DES5(9.1) 2A(b),2A(b)->4A(d),4A(d); DES11(9.1) 2A(b),2A(b)->4A(d),4A(d); DES6(5.5) 3A(c),3A(c)->5A(e),5A(e); DES15(5.5) 3A(c),3A(c)->5A(e),5A(e); DES9(5.1) 3A(c),3A(c)->4A(d),4A(d)
+      S3     -2.744274190964         8.115   OSS9(40.9) 3A(c)->4A(d); OSS3(40.9) 3A(c)->4A(d); OSS_DES6(3.1) 2A(b)->5A(e), 3A(c),3A(c)->4A(d),4A(d)
+      S4     -2.739918449717         8.233   OSS_DES10(7.0) 2A(b),2A(b)->4A(d),4A(d), 3A(c)->5A(e); DOSS7(6.9) 1A(a)->5A(e), 2A(b)->6A(f); DES2(6.8) 2A(b),2A(b)->5A(e),5A(e); OSS_DES17(5.4) 1A(a)->5A(e), 3A(c),3A(c)->4A(d),4A(d); DES17(5.3) 2A(b),2A(b)->5A(e),5A(e)
+      S5     -2.695198196476         9.450   OSS13(34.3) 1A(a)->4A(d); OSS16(34.2) 1A(a)->4A(d); DOSS8(5.8) 1A(a)->5A(e), 3A(c)->4A(d); OSS12(5.5) 3A(c)->6A(f)
+      S6     -2.648588854579        10.718   OSS5(34.3) 2A(b)->4A(d); OSS11(29.9) 2A(b)->4A(d); OSS_DES12(5.7) 2A(b)->4A(d), 3A(c),3A(c)->5A(e),5A(e)
+      S7     -2.646680645512        10.770   OSS17(32.2) 2A(b)->5A(e); OSS2(29.6) 2A(b)->5A(e); DOSS8(6.2) 1A(a)->5A(e), 3A(c)->4A(d)
+      S8     -2.623705409546        11.395   OSS6(35.4) 3A(c)->5A(e); OSS15(25.2) 3A(c)->5A(e); DOSS3(7.0) 2A(b)->5A(e), 3A(c)->4A(d); OSS_DES10(5.2) 2A(b),2A(b)->4A(d),4A(d), 3A(c)->5A(e)
+      S9     -2.613058975522        11.685   OSS12(29.2) 3A(c)->6A(f); OSS18(28.8) 3A(c)->6A(f); DOSS9(7.2) 2A(b)->6A(f), 3A(c)->4A(d)
+      -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+      w_j = c_j (S c)_j = Chirgwin-Coulson weight of configuration j in the state, sum_j w_j = 100 %;
+      listed: the 3 largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
+
+   => Natural occupation numbers and natural orbitals of the active space [NO_OCCUPATIONS] <=
+
+      S0
+        occ         1.794011    1.680664    1.347733    0.653333    0.319727    0.204533
+        --------------------------------------------------------------------------------
+        NO 1        0.9997 a    0.0000 b   -0.0198 c    0.0000 d   -0.0127 e    0.0000 f
+        NO 2        0.0000 a    0.9937 b    0.0000 c   -0.1110 d    0.0000 e    0.0182 f
+        NO 3        0.0211 a    0.0000 b    0.9929 c    0.0000 d    0.1174 e    0.0000 f
+        NO 4        0.0000 a    0.1107 b    0.0000 c    0.9937 d    0.0000 e    0.0188 f
+        NO 5        0.0103 a    0.0000 b   -0.1177 c    0.0000 d    0.9930 e    0.0000 f
+        NO 6        0.0000 a   -0.0202 b    0.0000 c   -0.0166 d    0.0000 e    0.9997 f
+
+      S1
+        occ         1.536616    1.495227    1.225448    0.921303    0.500201    0.321205
+        --------------------------------------------------------------------------------
+        NO 1        0.9530 a    0.0000 b    0.3025 c    0.0000 d   -0.0129 e    0.0000 f
+        NO 2        0.0000 a    0.9977 b    0.0000 c   -0.0616 d    0.0000 e    0.0288 f
+        NO 3        0.3022 a    0.0000 b   -0.9530 c    0.0000 d   -0.0229 e    0.0000 f
+        NO 4        0.0000 a    0.0652 b    0.0000 c    0.9865 d    0.0000 e   -0.1505 f
+        NO 5        0.0193 a    0.0000 b   -0.0179 c    0.0000 d    0.9997 e    0.0000 f
+        NO 6        0.0000 a   -0.0192 b    0.0000 c    0.1520 d    0.0000 e    0.9882 f
+
+      S2
+        occ         1.714279    1.208375    1.216589    1.007888    0.640133    0.212736
+        --------------------------------------------------------------------------------
+        NO 1        0.9743 a    0.0000 b   -0.0903 c    0.0000 d   -0.2063 e    0.0000 f
+        NO 3        0.0000 a    0.8617 b    0.0000 c   -0.4933 d    0.0000 e    0.1193 f
+        NO 2        0.1253 a    0.0000 b    0.9786 c    0.0000 d    0.1635 e    0.0000 f
+        NO 4        0.0000 a    0.4833 b    0.0000 c    0.8693 d    0.0000 e    0.1033 f
+        NO 5        0.1871 a    0.0000 b   -0.1852 c    0.0000 d    0.9647 e    0.0000 f
+        NO 6        0.0000 a   -0.1547 b    0.0000 c   -0.0313 d    0.0000 e    0.9875 f
+
+      S3
+        occ         1.903819    1.823872    0.993230    1.006865    0.186770    0.085444
+        --------------------------------------------------------------------------------
+        NO 1        0.9994 a    0.0000 b    0.0308 c    0.0000 d    0.0136 e    0.0000 f
+        NO 2        0.0000 a    1.0000 b    0.0000 c   -0.0083 d    0.0000 e    0.0046 f
+        NO 4       -0.0309 a    0.0000 b    0.9995 c    0.0000 d    0.0068 e    0.0000 f
+        NO 3        0.0000 a    0.0085 b    0.0000 c    0.9994 d    0.0000 e   -0.0350 f
+        NO 5       -0.0133 a    0.0000 b   -0.0072 c    0.0000 d    0.9999 e    0.0000 f
+        NO 6        0.0000 a   -0.0043 b    0.0000 c    0.0350 d    0.0000 e    0.9994 f
+
+      S4
+        occ         1.397257    1.120889    1.218846    0.894618    0.923468    0.444922
+        --------------------------------------------------------------------------------
+        NO 1        0.9899 a    0.0000 b   -0.0469 c    0.0000 d    0.1334 e    0.0000 f
+        NO 3        0.0000 a    0.9728 b    0.0000 c   -0.2168 d    0.0000 e   -0.0810 f
+        NO 2        0.0469 a    0.0000 b    0.9989 c    0.0000 d    0.0033 e    0.0000 f
+        NO 5        0.0000 a    0.2170 b    0.0000 c    0.9761 d    0.0000 e   -0.0063 f
+        NO 4       -0.1334 a    0.0000 b    0.0030 c    0.0000 d    0.9911 e    0.0000 f
+        NO 6        0.0000 a    0.0804 b    0.0000 c   -0.0115 d    0.0000 e    0.9967 f
+
+      occ = natural occupation; NO k = natural orbital k, expansion coefficients over the active MOs.
+
+   => Transition dipole moments and oscillator strengths [TRANSITION_DIPOLE] <=
+
+      Transition   dE [eV]  lambda [nm]  mu_x [e a0]  mu_y [e a0]  mu_z [e a0]  |mu| [e a0]   |mu| [D]      f_len
+      -------------------------------------------------------------------------------------------------------------
+      S0->S1         2.723        455.3     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+      S0->S2         6.212        199.6     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+      S0->S3         8.115        152.8     0.000000     0.000000    -2.190504     2.190504   5.567707    0.95392
+      S0->S4         8.233        150.6     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+
+      S1->S2         3.489        355.4     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+      S1->S3         5.392        230.0     0.000000     0.000000    -1.065276     1.065276   2.707661    0.14990
+      S1->S4         5.510        225.0     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+
+      S2->S3         1.903        651.5     0.000000     0.000000    -2.064608     2.064608   5.247710    0.19873 *
+      S2->S4         2.021        613.3     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+
+      S3->S4         0.119      10460.5     0.000000     0.000000     3.584194     3.584194   9.110111    0.03730 *
+      -------------------------------------------------------------------------------------------------------------
+      Absorption between the printed states. dE = E_J - E_I, lambda = hc/dE; mu = <I|mu|J>, mu = -sum_i r_i,
+      from the unrelaxed transition densities of the model wavefunction (adiabatic states); |mu| in e a0 and D;
+      f_len = 2/3 dE |mu|^2 (dE in Eh) = length-form oscillator strength (bright: f > ~0.01).
+      * = length and velocity forms differ by more than a factor of 3 (tested when f_len or f_vel > 1e-3):
+      the hypervirial relation |p| = dE |mu| does not hold for these approximate states; f is qualitative only.
+
+   => Velocity-form and magnetic transition moments, rotatory strengths [E_TDM_VEL, M_TDM] <=
+
+      Transition         p_x         p_y         p_z         m_x         m_y         m_z       f_vel         R_vel
+      ------------------------------------------------------------------------------------------------------------
+      S0->S1        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
+      S0->S2        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
+      S0->S3        0.000000    0.000000    0.503332    0.000000    0.000000    0.000000    0.566372      0.000000
+      S0->S4        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
+
+      S1->S2        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
+      S1->S3        0.000000    0.000000    0.122111    0.000000    0.000000    0.000000    0.050170      0.000000
+      S1->S4        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
+
+      S2->S3        0.000000    0.000000    0.076734    0.000000    0.000000    0.000000    0.056132 *    0.000000
+      S2->S4        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
+
+      S3->S4        0.000000    0.000000   -0.047470    0.000000    0.000000    0.000000    0.344898 *    0.000000
+      ------------------------------------------------------------------------------------------------------------
+      p = <I|nabla|J> (momentum operator = -i nabla); m = -(1/2) <I|r x nabla|J> = magnetic transition moment (a.u.).
+      f_vel = 2/(3 dE) |p|^2 = velocity-form oscillator strength; f_len is the reported oscillator strength.
+      R_vel = -(p.m)/dE = rotatory strength (CD, a.u.).
+      * = length and velocity forms differ by more than a factor of 3 (tested when f_len or f_vel > 1e-3):
+      the hypervirial relation |p| = dE |mu| does not hold for these approximate states; f is qualitative only.
+
+  ==> State summary [SUMMARY] <==
+
+      State           E [Eh]  E-E(S0) [eV]  E-E(S0) [kcal/mol]  lambda [nm]    f_len     Main configurations (w_j in %)
+      -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+      S0     -3.042479383272         0.000                0.00            -        -     PPS1(14.6); PPS3(14.0); DOSS6(11.8) 2A(b)->4A(d), 3A(c)->5A(e)
+      S1     -2.942416580768         2.723               62.79        455.3  0.00000     DES3(9.7) 3A(c),3A(c)->4A(d),4A(d); DES9(9.5) 3A(c),3A(c)->4A(d),4A(d); DOSS10(8.4) 1A(a)->5A(e), 2A(b)->4A(d)
+      S2     -2.814205751052         6.212              143.24        199.6  0.00000     DOSS3(14.2) 2A(b)->5A(e), 3A(c)->4A(d); DES5(9.1) 2A(b),2A(b)->4A(d),4A(d); DES11(9.1) 2A(b),2A(b)->4A(d),4A(d)
+      S3     -2.744274190964         8.115              187.13        152.8  0.95392     OSS9(40.9) 3A(c)->4A(d); OSS3(40.9) 3A(c)->4A(d); OSS_DES6(3.1) 2A(b)->5A(e), 3A(c),3A(c)->4A(d),4A(d)
+      S4     -2.739918449717         8.233              189.86        150.6  0.00000     OSS_DES10(7.0) 2A(b),2A(b)->4A(d),4A(d), 3A(c)->5A(e); DOSS7(6.9) 1A(a)->5A(e), 2A(b)->6A(f); DES2(6.8) 2A(b),2A(b)->5A(e),5A(e)
+      -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+      Printed states of the first cassette of each spin multiplicity, ordered by energy.
+      lambda, f_len: - for a spin multiplicity other than S0's (no spin-orbit coupling).
+      Main configurations: the 3 largest |w_j| >= 0.01 %, then every further |w_j| > 20 %.
+
+Computation Completed
+
+*** tstop() called on constlike at Mon Dec 14 13:35:50 2026
+Module time:
+	user time   =       0.04 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
+Total time:
+	user time   =       0.37 seconds =       0.01 minutes
+	system time =       0.04 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
+    R 1.8: E_SA from orbitals mixed inside the roles......................................PASSED
+    R 1.8: FONs from orbitals mixed inside the roles......................................PASSED
+
+Scratch directory: /tmp/
+   => Libint2 <=
+
+    Primary   basis highest AM E, G, H:  6, 6, 3
+    Auxiliary basis highest AM E, G, H:  7, 7, 4
+    Onebody   basis highest AM E, G, H:  -, -, -
+    Solid Harmonics ordering:            Gaussian
+
+*** tstart() called on constlike
+*** at Mon Dec 14 13:35:50 2026
+
+   => Loading Basis Set <=
+
+    Name: 6-31G
+    Role: ORBITAL
+    Keyword: BASIS
+    atoms 1-6 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
+
+
+         ---------------------------------------------------------
+                                   SCF
+               by Justin Turney, Rob Parrish, Andy Simmonett
+                          and Daniel G. A. Smith
+                              RHF Reference
+                        1 Threads,    500 MiB Core
+         ---------------------------------------------------------
+
+  ==> Geometry <==
+
+    Molecular point group: c1
+    Full point group: C_inf_v
+
+    Geometry (in Angstrom), charge = 0, multiplicity = 1:
+
+       Center              X                  Y                   Z               Mass       
+    ------------   -----------------  -----------------  -----------------  -----------------
+         H            0.000000000000     0.000000000000     0.000000000000     1.007825032230
+         H            0.000000000000     0.000000000000     3.000000000000     1.007825032230
+         H            0.000000000000     0.000000000000     6.000000000000     1.007825032230
+         H            0.000000000000     0.000000000000     9.000000000000     1.007825032230
+         H            0.000000000000     0.000000000000    12.000000000000     1.007825032230
+         H            0.000000000000     0.000000000000    15.000000000000     1.007825032230
+
+  Running in c1 symmetry.
+
+  Rotational constants: A = ************  B =      0.03379  C =      0.03379 [cm^-1]
+  Rotational constants: A = ************  B =   1013.04062  C =   1013.04062 [MHz]
+  Nuclear repulsion =    1.534613910943000
+
+  Charge       = 0
+  Multiplicity = 1
+  Electrons    = 6
+  Nalpha       = 3
+  Nbeta        = 3
+
+  ==> Algorithm <==
+
+  SCF Algorithm Type is PK.
+  DIIS enabled.
+  MOM disabled.
+  Fractional occupation disabled.
+  Guess Type is SAD.
+  Energy threshold   = 1.00e-10
+  Density threshold  = 1.00e-08
+  Integral threshold = 0.00e+00
+
+  ==> Primary Basis <==
+
+  Basis Set: 6-31G
+    Blend: 6-31G
+    Number of shells: 12
+    Number of basis functions: 12
+    Number of Cartesian functions: 12
+    Spherical Harmonics?: false
+    Max angular momentum: 0
+
+  ==> Integral Setup <==
+
+  Using in-core PK algorithm.
+   Calculation information:
+      Number of atoms:                   6
+      Number of AO shells:              12
+      Number of primitives:             24
+      Number of atomic orbitals:        12
+      Number of basis functions:        12
+
+      Integral cutoff                 0.00e+00
+      Number of threads:                 1
+
+  Performing in-core PK
+  Using 6162 doubles for integral storage.
+  We computed 3081 shell quartets total.
+  Whereas there are 3081 unique shell quartets.
+
+  ==> DiskJK: Disk-Based J/K Matrices <==
+
+    J tasked:                  Yes
+    K tasked:                  Yes
+    wK tasked:                  No
+    Memory [MiB]:              375
+    Schwarz Cutoff:          0E+00
+
+    OpenMP threads:              1
+
+  Minimum eigenvalue in the overlap matrix is 2.8843556380E-01.
+  Reciprocal condition number of the overlap matrix is 1.6511175059E-01.
+    Using symmetric orthogonalization.
+
+  ==> Pre-Iterations <==
+
+  SCF Guess: Superposition of Atomic Densities via on-the-fly atomic UHF (no occupation information).
+
+   -------------------------
+    Irrep   Nso     Nmo    
+   -------------------------
+     A         12      12 
+   -------------------------
+    Total      12      12
+   -------------------------
+
+  ==> Iterations <==
+
+                        Total Energy        Delta E     RMS |[F,P]|
+
+   @RHF iter SAD:    -2.09611615049767   -2.09612e+00   0.00000e+00 
+   @RHF iter   1:    -2.43614815492973   -3.40032e-01   2.37561e-03 ADIIS/DIIS
+   @RHF iter   2:    -2.44405920693665   -7.91105e-03   1.72207e-03 ADIIS/DIIS
+   @RHF iter   3:    -2.45018143907183   -6.12223e-03   7.79480e-04 ADIIS/DIIS
+   @RHF iter   4:    -2.45042653300041   -2.45094e-04   2.77256e-04 ADIIS/DIIS
+   @RHF iter   5:    -2.45045038501948   -2.38520e-05   5.14110e-05 DIIS
+   @RHF iter   6:    -2.45045483200000   -4.44698e-06   7.54722e-06 DIIS
+   @RHF iter   7:    -2.45045492540299   -9.34030e-08   1.70770e-06 DIIS
+   @RHF iter   8:    -2.45045493055679   -5.15380e-09   1.17313e-07 DIIS
+   @RHF iter   9:    -2.45045493058087   -2.40754e-11   3.34236e-09 DIIS
+  Energy and wave function converged.
+
+
+  ==> Post-Iterations <==
+
+    Orbital Energies [Eh]
+    ---------------------
+
+    Doubly Occupied:                                                      
+
+       1A     -0.329507     2A     -0.314302     3A     -0.295430  
+
+    Virtual:                                                              
+
+       4A     -0.126548     5A     -0.104538     6A     -0.086749  
+       7A      0.903192     8A      0.922960     9A      0.956347  
+      10A      1.001475    11A      1.054979    12A      1.099756  
+
+    Final Occupation by Irrep:
+              A 
+    DOCC [     3 ]
+    NA   [     3 ]
+    NB   [     3 ]
+
+  @RHF Final Energy:    -2.45045493058087
+
+   => Energetics <=
+
+    Nuclear Repulsion Energy =              1.5346139109430004
+    One-Electron Energy =                  -6.0916591273595220
+    Two-Electron Energy =                   2.1065902858356549
+    Total Energy =                         -2.4504549305808667
+
+Computation Completed
+
+
+Properties will be evaluated at   0.000000,   0.000000,   0.000000 [a0]
+
+Properties computed using the SCF density matrix
+
+
+ Multipole Moments:
+
+ ------------------------------------------------------------------------------------
+     Multipole            Electronic (a.u.)      Nuclear  (a.u.)        Total (a.u.)
+ ------------------------------------------------------------------------------------
+
+ L = 1.  Multiply by 2.5417464519 to convert [e a0] to [Debye]
+ Dipole X            :          0.0000000            0.0000000            0.0000000
+ Dipole Y            :          0.0000000            0.0000000            0.0000000
+ Dipole Z            :        -85.0376756           85.0376756           -0.0000000
+ Magnitude           :                                                    0.0000000
+
+ ------------------------------------------------------------------------------------
+
+*** tstop() called on constlike at Mon Dec 14 13:35:50 2026
+Module time:
+	user time   =       0.06 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
+Total time:
+	user time   =       0.46 seconds =       0.01 minutes
+	system time =       0.05 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
+
+Scratch directory: /tmp/
+ Found user provided orbital data. Setting orbital guess to READ 
+ Copying restart file <rhf.npy> to </tmp/output.h6.27098.180.npy> for internal processing
+   => Libint2 <=
+
+    Primary   basis highest AM E, G, H:  6, 6, 3
+    Auxiliary basis highest AM E, G, H:  7, 7, 4
+    Onebody   basis highest AM E, G, H:  -, -, -
+    Solid Harmonics ordering:            Gaussian
+
+*** tstart() called on constlike
+*** at Mon Dec 14 13:35:50 2026
+
+   => Loading Basis Set <=
+
+    Name: 6-31G
+    Role: ORBITAL
+    Keyword: BASIS
+    atoms 1-6 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
+
+
+         ---------------------------------------------------------
+                                   SCF
+               by Justin Turney, Rob Parrish, Andy Simmonett
+                          and Daniel G. A. Smith
+                             REKS Reference
+                        1 Threads,    500 MiB Core
+         ---------------------------------------------------------
+
+  ==> Geometry <==
+
+    Molecular point group: c1
+    Full point group: C_inf_v
+
+    Geometry (in Angstrom), charge = 0, multiplicity = 1:
+
+       Center              X                  Y                   Z               Mass       
+    ------------   -----------------  -----------------  -----------------  -----------------
+         H            0.000000000000     0.000000000000     0.000000000000     1.007825032230
+         H            0.000000000000     0.000000000000     3.000000000000     1.007825032230
+         H            0.000000000000     0.000000000000     6.000000000000     1.007825032230
+         H            0.000000000000     0.000000000000     9.000000000000     1.007825032230
+         H            0.000000000000     0.000000000000    12.000000000000     1.007825032230
+         H            0.000000000000     0.000000000000    15.000000000000     1.007825032230
+
+  Running in c1 symmetry.
+
+  Rotational constants: A = ************  B =      0.03379  C =      0.03379 [cm^-1]
+  Rotational constants: A = ************  B =   1013.04062  C =   1013.04062 [MHz]
+  Nuclear repulsion =    1.534613910943000
+
+  Charge       = 0
+  Multiplicity = 1
+  Electrons    = 6
+  Nalpha       = 3
+  Nbeta        = 3
+
+  ==> Algorithm <==
+
+  SCF Algorithm Type is PK.
+  DIIS disabled.
+  MOM disabled.
+  Fractional occupation disabled.
+  Guess Type is READ.
+  Energy threshold   = 1.00e-10
+  Density threshold  = 1.00e-08
+  Integral threshold = 0.00e+00
+
+  ==> Primary Basis <==
+
+  Basis Set: 6-31G
+    Blend: 6-31G
+    Number of shells: 12
+    Number of basis functions: 12
+    Number of Cartesian functions: 12
+    Spherical Harmonics?: false
+    Max angular momentum: 0
+
+
+   =========================================================================
+
+                                  REKS Studio
+
+               Spin-Restricted Ensemble-referenced Kohn-Sham DFT
+       State-Averaged (SA-REKS) and State-Interaction (SI-SA-REKS = SSR)
+
+              Konstantin Komarov, Michael Filatov, Seung Kyu Min
+
+    Ulsan National Institute of Science and Technology (UNIST), South Korea
+
+   =========================================================================
+
+  ==> REKS Studio setup <==
+
+      SA ensemble           REKS(6,6), 2S=0 (singlet)
+      SI cassettes          2S = 0 (SI pools)
+      Active space          6 electrons in 6 orbitals, 0 doubly occupied core orbitals
+      Active MO indices     1A(a), 2A(b), 3A(c), 4A(d), 5A(e), 6A(f)
+      Orbital solver        TRAH (second order, FONs relaxed, same-role frame), level shift 0.60 Eh, adaptive (decreases as the SCF stabilizes)
+      FON solver            projected Newton, interpolation delta 0.40
+
+   => Pairing schemes (geminal orbitals) <=
+
+      Scheme 0: (a,f) & (b,e) & (c,d)
+      Scheme 1: (a,f) & (b,d) & (c,e)
+      Scheme 2: (a,e) & (b,f) & (c,d)
+      Scheme 3: (a,e) & (b,d) & (c,f)
+      Scheme 4: (a,d) & (b,f) & (c,e)
+      Scheme 5: (a,d) & (b,e) & (c,f)
+
+      Geminals of the pair (p,q)
+        Singlet, paired (two closed-shell microstates)
+          Phi_0(p,q)  = +1/sqrt(2.0) * sqrt(n_p) * |p,p_|
+                        -1/sqrt(2.0) * sqrt(n_q) * |q,q_|
+          Phi_2(p,q)  = +1/sqrt(2.0) * sqrt(n_q) * |p,p_|
+                        +1/sqrt(2.0) * sqrt(n_p) * |q,q_|
+        Singlet open-shell
+          Phi_1(p,q)  = +1/sqrt(2.0) * |p,q_|
+                        +1/sqrt(2.0) * |q,p_|
+        FON constraint: n_p + n_q = 2.0
+
+      FON = fractional occupation number n_p of an active orbital (0..2); the FONs of a geminal sum to 2.
+
+   => SA pool <=
+
+       Cat  Config       SA weight  Definition
+      ---------------------------------------------------------------------
+         0  PPS1          0.200000  A[Phi_0(a,f) * Phi_0(b,e) * Phi_0(c,d)]
+         6  OSS1          0.200000  A[Phi_1(a,f) * Phi_0(b,e) * Phi_0(c,d)]
+         7  OSS2          0.200000  A[Phi_0(a,f) * Phi_1(b,e) * Phi_0(c,d)]
+         8  OSS3          0.200000  A[Phi_0(a,f) * Phi_0(b,e) * Phi_1(c,d)]
+            Extra1        0.200000  A[|a,b,c,d,e,f|]
+      ---------------------------------------------------------------------
+                    sum = 1.000000
+
+      E[SA-REKS] = 0.200000 * E(PPS1)
+                 + 0.200000 * E(OSS1)
+                 + 0.200000 * E(OSS2)
+                 + 0.200000 * E(OSS3)
+                 + 0.200000 * E(|a,b,c,d,e,f|)
+
+      Cat = catalog index of the configuration. A[...] = antisymmetrized product
+      of the geminals (pairing schemes above).
+
+   => SI pools <=
+
+      Cassette  Spin          Configs  Method               Wfn storage
+      ---------------------------------------------------------------------
+             0  2S=0 (singlet)    161  161SI-5SA-REKS(6,6)  first 10 states
+      ---------------------------------------------------------------------
+      kSI-lSA-REKS = SSR over k configurations in the orbitals of the l-configuration SA ensemble;
+      Wfn storage = states stored on the wavefunction, written to *.npy by wfn.to_file (SI_REKS_STORE_STATES).
+
+      Cassette 0, 2S=0 (singlet)
+       Cat  Config      FON set  Definition
+      ------------------------------------------------------------------------------------------------------------
+         0  PPS1        n0       A[Phi_0(a,f) * Phi_0(b,e) * Phi_0(c,d)]
+         1  PPS2        n1       A[Phi_0(a,f) * Phi_0(b,d) * Phi_0(c,e)]
+         2  PPS3        n2       A[Phi_0(a,e) * Phi_0(b,f) * Phi_0(c,d)]
+         3  PPS4        n3       A[Phi_0(a,e) * Phi_0(b,d) * Phi_0(c,f)]
+         4  PPS5        n4       A[Phi_0(a,d) * Phi_0(b,f) * Phi_0(c,e)]
+         5  PPS6        n5       A[Phi_0(a,d) * Phi_0(b,e) * Phi_0(c,f)]
+         6  OSS1        m0       A[Phi_1(a,f) * Phi_0(b,e) * Phi_0(c,d)]
+         7  OSS2        m0       A[Phi_0(a,f) * Phi_1(b,e) * Phi_0(c,d)]
+         8  OSS3        m0       A[Phi_0(a,f) * Phi_0(b,e) * Phi_1(c,d)]
+         9  OSS4        m1       A[Phi_1(a,f) * Phi_0(b,d) * Phi_0(c,e)]
+        10  OSS5        m1       A[Phi_0(a,f) * Phi_1(b,d) * Phi_0(c,e)]
+        11  OSS6        m1       A[Phi_0(a,f) * Phi_0(b,d) * Phi_1(c,e)]
+        12  OSS7        m2       A[Phi_1(a,e) * Phi_0(b,f) * Phi_0(c,d)]
+        13  OSS8        m2       A[Phi_0(a,e) * Phi_1(b,f) * Phi_0(c,d)]
+        14  OSS9        m2       A[Phi_0(a,e) * Phi_0(b,f) * Phi_1(c,d)]
+        15  OSS10       m3       A[Phi_1(a,e) * Phi_0(b,d) * Phi_0(c,f)]
+        16  OSS11       m3       A[Phi_0(a,e) * Phi_1(b,d) * Phi_0(c,f)]
+        17  OSS12       m3       A[Phi_0(a,e) * Phi_0(b,d) * Phi_1(c,f)]
+        18  OSS13       m4       A[Phi_1(a,d) * Phi_0(b,f) * Phi_0(c,e)]
+        19  OSS14       m4       A[Phi_0(a,d) * Phi_1(b,f) * Phi_0(c,e)]
+        20  OSS15       m4       A[Phi_0(a,d) * Phi_0(b,f) * Phi_1(c,e)]
+        21  OSS16       m5       A[Phi_1(a,d) * Phi_0(b,e) * Phi_0(c,f)]
+        22  OSS17       m5       A[Phi_0(a,d) * Phi_1(b,e) * Phi_0(c,f)]
+        23  OSS18       m5       A[Phi_0(a,d) * Phi_0(b,e) * Phi_1(c,f)]
+        24  DOSS1       u0       A[Phi_1(a,f) * Phi_1(b,e) * Phi_0(c,d)]
+        25  DOSS2       u0       A[Phi_1(a,f) * Phi_0(b,e) * Phi_1(c,d)]
+        26  DOSS3       u0       A[Phi_0(a,f) * Phi_1(b,e) * Phi_1(c,d)]
+        27  DOSS4       u1       A[Phi_1(a,f) * Phi_1(b,d) * Phi_0(c,e)]
+        28  DOSS5       u1       A[Phi_1(a,f) * Phi_0(b,d) * Phi_1(c,e)]
+        29  DOSS6       u1       A[Phi_0(a,f) * Phi_1(b,d) * Phi_1(c,e)]
+        30  DOSS7       u2       A[Phi_1(a,e) * Phi_1(b,f) * Phi_0(c,d)]
+        31  DOSS8       u2       A[Phi_1(a,e) * Phi_0(b,f) * Phi_1(c,d)]
+        32  DOSS9       u2       A[Phi_0(a,e) * Phi_1(b,f) * Phi_1(c,d)]
+        33  DOSS10      u3       A[Phi_1(a,e) * Phi_1(b,d) * Phi_0(c,f)]
+        34  DOSS11      u3       A[Phi_1(a,e) * Phi_0(b,d) * Phi_1(c,f)]
+        35  DOSS12      u3       A[Phi_0(a,e) * Phi_1(b,d) * Phi_1(c,f)]
+        36  DOSS13      u4       A[Phi_1(a,d) * Phi_1(b,f) * Phi_0(c,e)]
+        37  DOSS14      u4       A[Phi_1(a,d) * Phi_0(b,f) * Phi_1(c,e)]
+        38  DOSS15      u4       A[Phi_0(a,d) * Phi_1(b,f) * Phi_1(c,e)]
+        39  DOSS16      u5       A[Phi_1(a,d) * Phi_1(b,e) * Phi_0(c,f)]
+        40  DOSS17      u5       A[Phi_1(a,d) * Phi_0(b,e) * Phi_1(c,f)]
+        41  DOSS18      u5       A[Phi_0(a,d) * Phi_1(b,e) * Phi_1(c,f)]
+        42  DES1        n0       A[Phi_2(a,f) * Phi_0(b,e) * Phi_0(c,d)]
+        43  DES2        n0       A[Phi_0(a,f) * Phi_2(b,e) * Phi_0(c,d)]
+        44  DES3        n0       A[Phi_0(a,f) * Phi_0(b,e) * Phi_2(c,d)]
+        45  DES4        n1       A[Phi_2(a,f) * Phi_0(b,d) * Phi_0(c,e)]
+        46  DES5        n1       A[Phi_0(a,f) * Phi_2(b,d) * Phi_0(c,e)]
+        47  DES6        n1       A[Phi_0(a,f) * Phi_0(b,d) * Phi_2(c,e)]
+        48  DES7        n2       A[Phi_2(a,e) * Phi_0(b,f) * Phi_0(c,d)]
+        49  DES8        n2       A[Phi_0(a,e) * Phi_2(b,f) * Phi_0(c,d)]
+        50  DES9        n2       A[Phi_0(a,e) * Phi_0(b,f) * Phi_2(c,d)]
+        51  DES10       n3       A[Phi_2(a,e) * Phi_0(b,d) * Phi_0(c,f)]
+        52  DES11       n3       A[Phi_0(a,e) * Phi_2(b,d) * Phi_0(c,f)]
+        53  DES12       n3       A[Phi_0(a,e) * Phi_0(b,d) * Phi_2(c,f)]
+        54  DES13       n4       A[Phi_2(a,d) * Phi_0(b,f) * Phi_0(c,e)]
+        55  DES14       n4       A[Phi_0(a,d) * Phi_2(b,f) * Phi_0(c,e)]
+        56  DES15       n4       A[Phi_0(a,d) * Phi_0(b,f) * Phi_2(c,e)]
+        57  DES16       n5       A[Phi_2(a,d) * Phi_0(b,e) * Phi_0(c,f)]
+        58  DES17       n5       A[Phi_0(a,d) * Phi_2(b,e) * Phi_0(c,f)]
+        59  DES18       n5       A[Phi_0(a,d) * Phi_0(b,e) * Phi_2(c,f)]
+        60  OSS_DES1    m0       A[Phi_2(a,f) * Phi_1(b,e) * Phi_0(c,d)]
+        61  OSS_DES2    m0       A[Phi_2(a,f) * Phi_0(b,e) * Phi_1(c,d)]
+        62  OSS_DES3    m0       A[Phi_1(a,f) * Phi_2(b,e) * Phi_0(c,d)]
+        63  OSS_DES4    m0       A[Phi_0(a,f) * Phi_2(b,e) * Phi_1(c,d)]
+        64  OSS_DES5    m0       A[Phi_1(a,f) * Phi_0(b,e) * Phi_2(c,d)]
+        65  OSS_DES6    m0       A[Phi_0(a,f) * Phi_1(b,e) * Phi_2(c,d)]
+        66  OSS_DES7    m1       A[Phi_2(a,f) * Phi_1(b,d) * Phi_0(c,e)]
+        67  OSS_DES8    m1       A[Phi_2(a,f) * Phi_0(b,d) * Phi_1(c,e)]
+        68  OSS_DES9    m1       A[Phi_1(a,f) * Phi_2(b,d) * Phi_0(c,e)]
+        69  OSS_DES10   m1       A[Phi_0(a,f) * Phi_2(b,d) * Phi_1(c,e)]
+        70  OSS_DES11   m1       A[Phi_1(a,f) * Phi_0(b,d) * Phi_2(c,e)]
+        71  OSS_DES12   m1       A[Phi_0(a,f) * Phi_1(b,d) * Phi_2(c,e)]
+        72  OSS_DES13   m2       A[Phi_2(a,e) * Phi_1(b,f) * Phi_0(c,d)]
+        73  OSS_DES14   m2       A[Phi_2(a,e) * Phi_0(b,f) * Phi_1(c,d)]
+        74  OSS_DES15   m2       A[Phi_1(a,e) * Phi_2(b,f) * Phi_0(c,d)]
+        75  OSS_DES16   m2       A[Phi_0(a,e) * Phi_2(b,f) * Phi_1(c,d)]
+        76  OSS_DES17   m2       A[Phi_1(a,e) * Phi_0(b,f) * Phi_2(c,d)]
+        77  OSS_DES18   m2       A[Phi_0(a,e) * Phi_1(b,f) * Phi_2(c,d)]
+        78  OSS_DES19   m3       A[Phi_2(a,e) * Phi_1(b,d) * Phi_0(c,f)]
+        79  OSS_DES20   m3       A[Phi_2(a,e) * Phi_0(b,d) * Phi_1(c,f)]
+        80  OSS_DES21   m3       A[Phi_1(a,e) * Phi_2(b,d) * Phi_0(c,f)]
+        81  OSS_DES22   m3       A[Phi_0(a,e) * Phi_2(b,d) * Phi_1(c,f)]
+        82  OSS_DES23   m3       A[Phi_1(a,e) * Phi_0(b,d) * Phi_2(c,f)]
+        83  OSS_DES24   m3       A[Phi_0(a,e) * Phi_1(b,d) * Phi_2(c,f)]
+        84  OSS_DES25   m4       A[Phi_2(a,d) * Phi_1(b,f) * Phi_0(c,e)]
+        85  OSS_DES26   m4       A[Phi_2(a,d) * Phi_0(b,f) * Phi_1(c,e)]
+        86  OSS_DES27   m4       A[Phi_1(a,d) * Phi_2(b,f) * Phi_0(c,e)]
+        87  OSS_DES28   m4       A[Phi_0(a,d) * Phi_2(b,f) * Phi_1(c,e)]
+        88  OSS_DES29   m4       A[Phi_1(a,d) * Phi_0(b,f) * Phi_2(c,e)]
+        89  OSS_DES30   m4       A[Phi_0(a,d) * Phi_1(b,f) * Phi_2(c,e)]
+        90  OSS_DES31   m5       A[Phi_2(a,d) * Phi_1(b,e) * Phi_0(c,f)]
+        91  OSS_DES32   m5       A[Phi_2(a,d) * Phi_0(b,e) * Phi_1(c,f)]
+        92  OSS_DES33   m5       A[Phi_1(a,d) * Phi_2(b,e) * Phi_0(c,f)]
+        93  OSS_DES34   m5       A[Phi_0(a,d) * Phi_2(b,e) * Phi_1(c,f)]
+        94  OSS_DES35   m5       A[Phi_1(a,d) * Phi_0(b,e) * Phi_2(c,f)]
+        95  OSS_DES36   m5       A[Phi_0(a,d) * Phi_1(b,e) * Phi_2(c,f)]
+        96  DOSS_DES1   u0       A[Phi_2(a,f) * Phi_1(b,e) * Phi_1(c,d)]
+        97  DOSS_DES2   u0       A[Phi_1(a,f) * Phi_2(b,e) * Phi_1(c,d)]
+        98  DOSS_DES3   u0       A[Phi_1(a,f) * Phi_1(b,e) * Phi_2(c,d)]
+        99  DOSS_DES4   u1       A[Phi_2(a,f) * Phi_1(b,d) * Phi_1(c,e)]
+       100  DOSS_DES5   u1       A[Phi_1(a,f) * Phi_2(b,d) * Phi_1(c,e)]
+       101  DOSS_DES6   u1       A[Phi_1(a,f) * Phi_1(b,d) * Phi_2(c,e)]
+       102  DOSS_DES7   u2       A[Phi_2(a,e) * Phi_1(b,f) * Phi_1(c,d)]
+       103  DOSS_DES8   u2       A[Phi_1(a,e) * Phi_2(b,f) * Phi_1(c,d)]
+       104  DOSS_DES9   u2       A[Phi_1(a,e) * Phi_1(b,f) * Phi_2(c,d)]
+       105  DOSS_DES10  u3       A[Phi_2(a,e) * Phi_1(b,d) * Phi_1(c,f)]
+       106  DOSS_DES11  u3       A[Phi_1(a,e) * Phi_2(b,d) * Phi_1(c,f)]
+       107  DOSS_DES12  u3       A[Phi_1(a,e) * Phi_1(b,d) * Phi_2(c,f)]
+       108  DOSS_DES13  u4       A[Phi_2(a,d) * Phi_1(b,f) * Phi_1(c,e)]
+       109  DOSS_DES14  u4       A[Phi_1(a,d) * Phi_2(b,f) * Phi_1(c,e)]
+       110  DOSS_DES15  u4       A[Phi_1(a,d) * Phi_1(b,f) * Phi_2(c,e)]
+       111  DOSS_DES16  u5       A[Phi_2(a,d) * Phi_1(b,e) * Phi_1(c,f)]
+       112  DOSS_DES17  u5       A[Phi_1(a,d) * Phi_2(b,e) * Phi_1(c,f)]
+       113  DOSS_DES18  u5       A[Phi_1(a,d) * Phi_1(b,e) * Phi_2(c,f)]
+       114  DDES1       n0       A[Phi_2(a,f) * Phi_2(b,e) * Phi_0(c,d)]
+       115  DDES2       n0       A[Phi_2(a,f) * Phi_0(b,e) * Phi_2(c,d)]
+       116  DDES3       n0       A[Phi_0(a,f) * Phi_2(b,e) * Phi_2(c,d)]
+       117  DDES4       n1       A[Phi_2(a,f) * Phi_2(b,d) * Phi_0(c,e)]
+       118  DDES5       n1       A[Phi_2(a,f) * Phi_0(b,d) * Phi_2(c,e)]
+       119  DDES6       n1       A[Phi_0(a,f) * Phi_2(b,d) * Phi_2(c,e)]
+       120  DDES7       n2       A[Phi_2(a,e) * Phi_2(b,f) * Phi_0(c,d)]
+       121  DDES8       n2       A[Phi_2(a,e) * Phi_0(b,f) * Phi_2(c,d)]
+       122  DDES9       n2       A[Phi_0(a,e) * Phi_2(b,f) * Phi_2(c,d)]
+       123  DDES10      n3       A[Phi_2(a,e) * Phi_2(b,d) * Phi_0(c,f)]
+       124  DDES11      n3       A[Phi_2(a,e) * Phi_0(b,d) * Phi_2(c,f)]
+       125  DDES12      n3       A[Phi_0(a,e) * Phi_2(b,d) * Phi_2(c,f)]
+       126  DDES13      n4       A[Phi_2(a,d) * Phi_2(b,f) * Phi_0(c,e)]
+       127  DDES14      n4       A[Phi_2(a,d) * Phi_0(b,f) * Phi_2(c,e)]
+       128  DDES15      n4       A[Phi_0(a,d) * Phi_2(b,f) * Phi_2(c,e)]
+       129  DDES16      n5       A[Phi_2(a,d) * Phi_2(b,e) * Phi_0(c,f)]
+       130  DDES17      n5       A[Phi_2(a,d) * Phi_0(b,e) * Phi_2(c,f)]
+       131  DDES18      n5       A[Phi_0(a,d) * Phi_2(b,e) * Phi_2(c,f)]
+       132  OSS_DDES1   m0       A[Phi_2(a,f) * Phi_2(b,e) * Phi_1(c,d)]
+       133  OSS_DDES2   m0       A[Phi_2(a,f) * Phi_1(b,e) * Phi_2(c,d)]
+       134  OSS_DDES3   m0       A[Phi_1(a,f) * Phi_2(b,e) * Phi_2(c,d)]
+       135  OSS_DDES4   m1       A[Phi_2(a,f) * Phi_2(b,d) * Phi_1(c,e)]
+       136  OSS_DDES5   m1       A[Phi_2(a,f) * Phi_1(b,d) * Phi_2(c,e)]
+       137  OSS_DDES6   m1       A[Phi_1(a,f) * Phi_2(b,d) * Phi_2(c,e)]
+       138  OSS_DDES7   m2       A[Phi_2(a,e) * Phi_2(b,f) * Phi_1(c,d)]
+       139  OSS_DDES8   m2       A[Phi_2(a,e) * Phi_1(b,f) * Phi_2(c,d)]
+       140  OSS_DDES9   m2       A[Phi_1(a,e) * Phi_2(b,f) * Phi_2(c,d)]
+       141  OSS_DDES10  m3       A[Phi_2(a,e) * Phi_2(b,d) * Phi_1(c,f)]
+       142  OSS_DDES11  m3       A[Phi_2(a,e) * Phi_1(b,d) * Phi_2(c,f)]
+       143  OSS_DDES12  m3       A[Phi_1(a,e) * Phi_2(b,d) * Phi_2(c,f)]
+       144  OSS_DDES13  m4       A[Phi_2(a,d) * Phi_2(b,f) * Phi_1(c,e)]
+       145  OSS_DDES14  m4       A[Phi_2(a,d) * Phi_1(b,f) * Phi_2(c,e)]
+       146  OSS_DDES15  m4       A[Phi_1(a,d) * Phi_2(b,f) * Phi_2(c,e)]
+       147  OSS_DDES16  m5       A[Phi_2(a,d) * Phi_2(b,e) * Phi_1(c,f)]
+       148  OSS_DDES17  m5       A[Phi_2(a,d) * Phi_1(b,e) * Phi_2(c,f)]
+       149  OSS_DDES18  m5       A[Phi_1(a,d) * Phi_2(b,e) * Phi_2(c,f)]
+       150  TDES1       n0       A[Phi_2(a,f) * Phi_2(b,e) * Phi_2(c,d)]
+       151  TDES2       n1       A[Phi_2(a,f) * Phi_2(b,d) * Phi_2(c,e)]
+       152  TDES3       n2       A[Phi_2(a,e) * Phi_2(b,f) * Phi_2(c,d)]
+       153  TDES4       n3       A[Phi_2(a,e) * Phi_2(b,d) * Phi_2(c,f)]
+       154  TDES5       n4       A[Phi_2(a,d) * Phi_2(b,f) * Phi_2(c,e)]
+       155  TDES6       n5       A[Phi_2(a,d) * Phi_2(b,e) * Phi_2(c,f)]
+       156  TOSS_SPS_0  -        A[Phi_1(a,f) * Phi_1(b,e) * Phi_1(c,d)]
+       157  TOSS_SPS_1  -        A[Phi_1(a,f) * Phi_1(b,d) * Phi_1(c,e)] (orthogonalized to the preceding members)
+       158  TOSS_SPS_2  -        A[Phi_1(a,e) * Phi_1(b,f) * Phi_1(c,d)] (orthogonalized to the preceding members)
+       159  TOSS_SPS_3  -        A[Phi_1(a,e) * Phi_1(b,d) * Phi_1(c,f)] (orthogonalized to the preceding members)
+       160  TOSS_SPS_4  -        A[Phi_1(a,d) * Phi_1(b,f) * Phi_1(c,e)] (orthogonalized to the preceding members)
+      ------------------------------------------------------------------------------------------------------------
+
+   => State analysis [PROPERTIES] <=
+
+      DENSITIES               active 1-RDMs of the states and the adiabatic 1-RDM (stored)
+      D̶I̶P̶O̶L̶E̶                  permanent and difference dipoles of the states
+      E_TDM_VEL               velocity transition moments, oscillator strengths f_vel
+      E̶X̶C̶I̶T̶O̶N̶                 exciton and CT descriptors, hole/electron populations; NDOs (stored)
+      FRAGMENT_COUPLINGS      FCD and FED (FSD for 2S > 0) fragment couplings
+      L̶O̶W̶D̶I̶N̶_̶C̶H̶A̶R̶G̶E̶S̶          Lowdin charges of the states
+      L̶O̶W̶D̶I̶N̶_̶S̶P̶I̶N̶S̶            Lowdin spin populations of the 2S > 0 states
+      M_TDM                   magnetic transition moments, rotatory strengths
+      M̶A̶Y̶E̶R̶_̶I̶N̶D̶I̶C̶E̶S̶           Mayer bond indices of the states
+      M̶U̶L̶L̶I̶K̶E̶N̶_̶C̶H̶A̶R̶G̶E̶S̶        Mulliken charges of the states
+      M̶U̶L̶L̶I̶K̶E̶N̶_̶S̶P̶I̶N̶S̶          Mulliken spin populations of the 2S > 0 states
+      M̶U̶L̶T̶I̶P̶O̶L̶E̶(̶n̶)̶            multipoles of order 3..n of the states and transitions
+      NO_OCCUPATIONS          natural occupation numbers and natural orbitals of the states
+      N̶T̶O̶                     NTO weights and participation ratios; natural transition orbitals (stored)
+      Q̶U̶A̶D̶R̶U̶P̶O̶L̶E̶              quadrupoles of the states, full Cartesian and traceless
+      R̶A̶D̶I̶C̶A̶L̶                 radical indices; unpaired atomic populations (stored)
+      R̶E̶K̶S̶_̶E̶K̶T̶                ionization energies and Dyson orbitals (EKT) of the SA-REKS ensemble
+      S̶I̶_̶R̶E̶K̶S̶_̶P̶R̶O̶P̶E̶R̶T̶Y̶_̶F̶O̶R̶    relaxed dipole, quadrupole and atomic charges (density P^r) of the states below
+      T̶R̶A̶N̶S̶I̶T̶I̶O̶N̶_̶C̶H̶A̶R̶G̶E̶S̶      Mulliken and Lowdin transition charges
+      TRANSITION_DIPOLE       transition dipoles, oscillator strengths f_len
+      T̶R̶A̶N̶S̶I̶T̶I̶O̶N̶_̶Q̶U̶A̶D̶R̶U̶P̶O̶L̶E̶   transition second moments, trace included
+      W̶I̶B̶E̶R̶G̶_̶L̶O̶W̶D̶I̶N̶_̶I̶N̶D̶I̶C̶E̶S̶   Wiberg-Lowdin bond indices of the states
+
+   => Molden files [MOLDEN_WRITE, REKS_MOLDEN_FOR] <=
+
+      M̶O̶L̶D̶E̶N̶_̶W̶R̶I̶T̶E̶            SA-REKS orbitals, <stem>.molden; every file below needs it
+      N̶O̶                      natural orbitals of the stored states, <stem>.no.<state>_cassette<e>.molden
+      N̶T̶O̶                     natural transition orbitals of the stored state pairs, <stem>.nto.<I>-<J>_cassette<e>.molden
+      N̶D̶O̶                     natural difference orbitals of the stored state pairs, <stem>.ndo.<I>-<J>_cassette<e>.molden
+      D̶Y̶S̶O̶N̶                   Dyson orbitals of the EKT states, <stem>.dyson.<state>.molden
+
+   => Loading Basis Set <=
+
+    Name: 6-31G
+    Role: ORBITAL
+    Keyword: BASIS
+    atoms 1-6 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
+
+  Reading orbitals from file /tmp/output.h6.27098.180.npy, no projection.
+
+  ==> Integral Setup <==
+
+  Using in-core PK algorithm.
+   Calculation information:
+      Number of atoms:                   6
+      Number of AO shells:              12
+      Number of primitives:             24
+      Number of atomic orbitals:        12
+      Number of basis functions:        12
+
+      Integral cutoff                 0.00e+00
+      Number of threads:                 1
+
+  Performing in-core PK
+  Using 6162 doubles for integral storage.
+  We computed 3081 shell quartets total.
+  Whereas there are 3081 unique shell quartets.
+
+  ==> DiskJK: Disk-Based J/K Matrices <==
+
+    J tasked:                  Yes
+    K tasked:                  Yes
+    wK tasked:                  No
+    Memory [MiB]:              375
+    Schwarz Cutoff:          0E+00
+
+    OpenMP threads:              1
+
+  Minimum eigenvalue in the overlap matrix is 2.8843556380E-01.
+  Reciprocal condition number of the overlap matrix is 1.6511175059E-01.
+    Using symmetric orthogonalization.
+
+  ==> Pre-Iterations <==
+
+  SCF Guess: REKS orbitals restored from previous computation.
+
+   -------------------------
+    Irrep   Nso     Nmo    
+   -------------------------
+     A         12      12 
+   -------------------------
+    Total      12      12
+   -------------------------
+
+    REKS orbitals: core 0 / active 6 (6 electrons) / virtual 6
+
+  ==> Iterations <==
+
+  |g|_F/nmo = ||g_orb||_F / nmo, SA-REKS orbital gradient.
+
+                        Total Energy        Delta E       |g|_F/nmo
+
+   @REKS iter   1:    -2.47102255357574   -2.47102e+00   6.47540e-03 TRAH
+   @REKS iter   2:    -2.47344011524945   -2.41756e-03   7.41325e-04 TRAH
+   @REKS iter   3:    -2.47348816387185   -4.80486e-05   8.04706e-06 TRAH
+   @REKS iter   4:    -2.47348804326340    1.20608e-07   3.03022e-09 TRAH
+   @REKS iter   5:    -2.47348804326340   -8.88178e-16   3.03022e-09 TRAH
+
+  Energy and wave function converged.
+
+  ==> Post-Iterations <==
+
+      Orbital energies [Eh] = diagonal of the SA-REKS coupling Fock matrix in the MO basis.
+
+      Core, doubly occupied (0): (none)
+
+      Active, fractionally occupied (6):
+
+        Pairing scheme 0: (a,f) & (b,e) & (c,d) = (1A,4A) & (3A,5A) & (6A,2A)
+
+         1A     -0.340017  (a)    n0_a =  1.607318    m0_a =  2.000000
+         3A     -0.322924  (b)    n0_b =  1.473744    m0_b =  2.000000
+         6A     -0.311955  (c)    n0_c =  1.362274    m0_c =  2.000000
+         2A     -0.337369  (d)    n0_d =  0.637726    m0_d =  0.000000
+         5A     -0.315884  (e)    n0_e =  0.526256    m0_e =  0.000000
+         4A     -0.322534  (f)    n0_f =  0.392682    m0_f =  0.000000
+
+      Virtual (6):
+
+         7A      0.908566     8A      0.928327     9A      0.961773
+        10A      1.007025    11A      1.060425    12A      1.105238
+
+  @REKS Final Energy:    -2.47348804326340
+
+   => Energetics <=
+
+    Nuclear Repulsion Energy =              1.5346139109430004
+    One-Electron Energy =                  -6.0649275812885941
+    Two-Electron Energy =                   2.0568256270821901
+    Total Energy =                         -2.4734880432634037
+
+   => SA-REKS energy decomposition <=
+
+      Config          SA weight       E(config) [Eh]  w_SA * E(config) [Eh]
+      ---------------------------------------------------------------------
+      PPS1             0.200000      -2.546075111511        -0.509215022302
+      OSS1             0.200000      -2.275924254206        -0.455184850841
+      OSS2             0.200000      -2.252733644414        -0.450546728883
+      OSS3             0.200000      -2.331325754830        -0.466265150966
+      |a,b,c,d,e,f|    0.200000      -2.961381451356        -0.592276290271
+      ---------------------------------------------------------------------
+      E[SA-REKS]                                            -2.473488043263
+
+  TRAH: 5 points evaluated, 0 of them rejected, 9 products of the orbital Hessian.
+
+  ==> State interaction: setup over the union of the SI cassettes <==
+
+      Microstates                   435: 68 in the SA ensemble, 367 SI-only
+      Spin-string densities         52: 34 from the SCF, 18 built
+      Fock matrices, energies       367 SI-only microstates
+      FON optimization              3 FON sets, table below
+      Active-MO ERIs (pq|rs)        10 active MO pairs pq
+      Spin-string densities = densities of the microstate occupation bitmasks.
+
+   => FON optimization after the SCF <=
+
+      Set     Geminals  Iterations   Last change      Residual
+      --------------------------------------------------------
+      n             15           2       0.0e+00       7.0e-12
+      m             30           2       0.0e+00       6.4e-11
+      u             18           2       0.0e+00       9.2e-11
+      --------------------------------------------------------
+
+      Scheme  Geminal     n                   m                   u
+      -----------------------------------------------------------------------------
+           0  (a,f)       1.607318/0.392682*  2.000000/0.000000*  1.514695/0.485305
+           0  (a,f)       -                   2.000000/0.000000*  -
+           0  (b,e)       1.473744/0.526256*  2.000000/0.000000*  1.313306/0.686694
+           0  (b,e)       -                   2.000000/0.000000*  -
+           0  (c,d)       1.362274/0.637726*  2.000000/0.000000*  1.164015/0.835985
+           0  (c,d)       -                   2.000000/0.000000*  -
+           1  (a,f)       1.656553/0.343447   1.565277/0.434723   1.514695/0.485305
+           1  (a,f)       -                   1.557605/0.442395   -
+           1  (b,d)       1.723904/0.276096   1.636655/0.363345   1.315296/0.684704
+           1  (b,d)       -                   1.417267/0.582733   -
+           1  (c,e)       1.729982/0.270018   1.638536/0.361464   1.327863/0.672137
+           1  (c,e)       -                   1.438386/0.561614   -
+           2  (a,e)       1.997575/0.002425   1.637521/0.362479   1.599604/0.400396
+           2  (a,e)       -                   1.996186/0.003814   -
+           2  (b,f)       1.997665/0.002335   1.649533/0.350467   1.611786/0.388214
+           2  (b,f)       -                   1.996326/0.003674   -
+           2  (c,d)       1.491258/0.508742   1.301309/0.698691   1.164015/0.835985
+           2  (c,d)       -                   1.297181/0.702819   -
+           3  (a,e)       1.991721/0.008279   1.759292/0.240708   1.599604/0.400396
+           3  (a,e)       -                   1.916290/0.083710   -
+           3  (b,d)       1.802813/0.197187   1.372366/0.627634   1.315296/0.684704
+           3  (b,d)       -                   1.744376/0.255624   -
+           3  (c,f)       1.640668/0.359332   1.391003/0.608997   1.352942/0.647058
+           3  (c,f)       -                   1.550055/0.449945   -
+           4  (a,d)       1.635535/0.364465   1.378010/0.621990   1.333574/0.666426
+           4  (a,d)       -                   1.538343/0.461657   -
+           4  (b,f)       1.992557/0.007443   1.930315/0.069685   1.611786/0.388214
+           4  (b,f)       -                   1.759855/0.240145   -
+           4  (c,e)       1.810767/0.189233   1.755744/0.244256   1.327863/0.672137
+           4  (c,e)       -                   1.383508/0.616492   -
+           5  (a,d)       1.521694/0.478306   1.429188/0.570812   1.333574/0.666426
+           5  (a,d)       -                   1.413670/0.586330   -
+           5  (b,e)       1.481441/0.518559   1.391581/0.608419   1.313306/0.686694
+           5  (b,e)       -                   1.387295/0.612705   -
+           5  (c,f)       1.529643/0.470357   1.429740/0.570260   1.352942/0.647058
+           5  (c,f)       -                   1.439930/0.560070   -
+      -----------------------------------------------------------------------------
+      Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
+      Residual = largest first-order optimality residual.
+      Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF; - = not in that set.
+      A geminal read by several families has one row per family, k-th row = k-th family by root in each set (families by name at REKS_REPORT_LEVEL 3).
+
+  ==> State interaction: cassette 0, 161SI-5SA-REKS(6,6) <==
+
+   => SI Hamiltonian: dimension, matrix elements and eigenproblem <=
+
+      Configurations        161
+      Microstates           435      entering the matrix elements of this cassette
+      Matrix elements       13041    diagonal 161, off-diagonal 12880
+      Overlap               S != I
+      Eigenproblem          H c = E S c, dimension 161
+      Regularization        rank-revealing Lowdin, sigma = 6.00e-10: the 161 configurations
+                            span 115 dimensions (46 overlap null modes removed)
+      Independent states    115
+
+   => Adiabatic states <=
+
+      State           E [Eh]  E-E(S0) [eV]   Leading configurations (w_j in %)
+      --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+      S0     -2.967025401157         0.000   PPS1(18.4); DOSS17(16.1) 1A(a)->4A(d), 3A(c)->6A(f); DOSS6(16.1) 2A(b)->4A(d), 3A(c)->5A(e); DOSS7(15.7) 1A(a)->5A(e), 2A(b)->6A(f); PPS3(5.1)
+      S1     -2.942391787730         0.670   DOSS15(16.6) 2A(b)->6A(f), 3A(c)->5A(e); DOSS10(16.6) 1A(a)->5A(e), 2A(b)->4A(d); DOSS2(14.4) 1A(a)->6A(f), 3A(c)->4A(d); PPS6(12.8)
+      S2     -2.734636908621         6.324   OSS14(6.1) 2A(b)->6A(f); OSS10(5.9) 1A(a)->5A(e); OSS_DDES8(4.7) 1A(a),1A(a)->5A(e),5A(e), 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d)
+      S3     -2.645457009842         8.750   DOSS3(14.2) 2A(b)->5A(e), 3A(c)->4A(d); PPS2(12.4); DOSS16(7.4) 1A(a)->4A(d), 2A(b)->5A(e); DOSS18(7.1) 2A(b)->5A(e), 3A(c)->6A(f); PPS4(6.3); PPS5(6.0)
+      S4     -2.558381991731        11.120   OSS_DES6(10.6) 2A(b)->5A(e), 3A(c),3A(c)->4A(d),4A(d); OSS4(7.6) 1A(a)->6A(f); TOSS_SPS_1(6.5) 1A(a)->6A(f), 2A(b)->4A(d), 3A(c)->5A(e); OSS9(5.8) 3A(c)->4A(d); OSS3(5.5) 3A(c)->4A(d); OSS_DES5(5.0) 1A(a)->6A(f), 3A(c),3A(c)->4A(d),4A(d); OSS2(5.0) 2A(b)->5A(e)
+      S5     -2.556535280600        11.170   TOSS_SPS_0(14.0) 1A(a)->6A(f), 2A(b)->5A(e), 3A(c)->4A(d); OSS16(12.8) 1A(a)->4A(d); TOSS_SPS_1(11.2) 1A(a)->6A(f), 2A(b)->4A(d), 3A(c)->5A(e); OSS18(10.3) 3A(c)->6A(f); TOSS_SPS_2(7.4) 1A(a)->5A(e), 2A(b)->6A(f), 3A(c)->4A(d); OSS_DES5(5.2) 1A(a)->6A(f), 3A(c),3A(c)->4A(d),4A(d); OSS17(5.2) 2A(b)->5A(e)
+      S6     -2.555005604876        11.212   DOSS_DES4(17.4) 1A(a),1A(a)->6A(f),6A(f), 2A(b)->4A(d), 3A(c)->5A(e); DOSS_DES17(7.6) 1A(a)->4A(d), 2A(b),2A(b)->5A(e),5A(e), 3A(c)->6A(f); DDES7(6.3) 1A(a),1A(a)->5A(e),5A(e), 2A(b),2A(b)->6A(f),6A(f); DOSS_DES9(5.8) 1A(a)->5A(e), 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d); PPS3(5.7); DES2(5.7) 2A(b),2A(b)->5A(e),5A(e); DES1(5.2) 1A(a),1A(a)->6A(f),6A(f)
+      S7     -2.553203754413        11.261   OSS17(10.9) 2A(b)->5A(e); OSS13(10.0) 1A(a)->4A(d); OSS12(8.2) 3A(c)->6A(f); TOSS_SPS_4(6.0) 1A(a)->4A(d), 2A(b)->6A(f), 3A(c)->5A(e); OSS16(5.5) 1A(a)->4A(d)
+      S8     -2.544855513410        11.488   DOSS_DES13(8.3) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->6A(f), 3A(c)->5A(e); DOSS_DES2(7.6) 1A(a)->6A(f), 2A(b),2A(b)->5A(e),5A(e), 3A(c)->4A(d); DOSS_DES12(7.1) 1A(a)->5A(e), 2A(b)->4A(d), 3A(c),3A(c)->6A(f),6A(f)
+      S9     -2.528896396266        11.922   DOSS_DES9(11.2) 1A(a)->5A(e), 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d); DES3(10.9) 3A(c),3A(c)->4A(d),4A(d); DES1(6.6) 1A(a),1A(a)->6A(f),6A(f); OSS_DES12(5.5) 2A(b)->4A(d), 3A(c),3A(c)->5A(e),5A(e)
+      --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+      w_j = c_j (S c)_j = Chirgwin-Coulson weight of configuration j in the state, sum_j w_j = 100 %;
+      listed: the 3 largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
+
+   => Natural occupation numbers and natural orbitals of the active space [NO_OCCUPATIONS] <=
+
+      S0
+        occ         1.177229    1.119816    1.044949    0.955058    0.880185    0.822763
+        --------------------------------------------------------------------------------
+        NO 1        0.9991 a    0.0000 b   -0.0093 c    0.0000 d   -0.0424 e    0.0000 f
+        NO 2        0.0000 a    0.9879 b    0.0000 c   -0.1493 d    0.0000 e    0.0417 f
+        NO 3        0.0155 a    0.0000 b    0.9887 c    0.0000 d    0.1493 e    0.0000 f
+        NO 4        0.0000 a    0.1488 b    0.0000 c    0.9887 d    0.0000 e    0.0156 f
+        NO 5        0.0405 a    0.0000 b   -0.1498 c    0.0000 d    0.9879 e    0.0000 f
+        NO 6        0.0000 a   -0.0435 b    0.0000 c   -0.0092 d    0.0000 e    0.9990 f
+
+      S1
+        occ         1.101305    1.097162    1.050735    0.953110    0.902936    0.894752
+        --------------------------------------------------------------------------------
+        NO 1        0.7950 a    0.0000 b    0.6064 c    0.0000 d    0.0169 e    0.0000 f
+        NO 2        0.0000 a    0.9997 b    0.0000 c   -0.0241 d    0.0000 e   -0.0070 f
+        NO 3        0.6066 a    0.0000 b   -0.7949 c    0.0000 d   -0.0110 e    0.0000 f
+        NO 4        0.0000 a    0.0178 b    0.0000 c    0.8767 d    0.0000 e   -0.4807 f
+        NO 5       -0.0067 a    0.0000 b   -0.0190 c    0.0000 d    0.9998 e    0.0000 f
+        NO 6        0.0000 a    0.0177 b    0.0000 c    0.4804 d    0.0000 e    0.8769 f
+
+      S2
+        occ         1.171935    1.001183    0.855876    1.147892    0.999423    0.823692
+        --------------------------------------------------------------------------------
+        NO 1        0.9408 a    0.0000 b   -0.0675 c    0.0000 d   -0.3322 e    0.0000 f
+        NO 3        0.0000 a    0.8045 b    0.0000 c    0.5078 d    0.0000 e    0.3080 f
+        NO 5       -0.1227 a    0.0000 b    0.8457 c    0.0000 d   -0.5193 e    0.0000 f
+        NO 2        0.0000 a    0.4987 b    0.0000 c   -0.8592 d    0.0000 e    0.1140 f
+        NO 4        0.3160 a    0.0000 b    0.5293 c    0.0000 d    0.7874 e    0.0000 f
+        NO 6        0.0000 a    0.3226 b    0.0000 c    0.0619 d    0.0000 e   -0.9445 f
+
+      S3
+        occ         1.437798    1.193493    1.181456    0.831906    0.798884    0.556463
+        --------------------------------------------------------------------------------
+        NO 1        0.9859 a    0.0000 b   -0.1577 c    0.0000 d   -0.0558 e    0.0000 f
+        NO 2        0.0000 a    0.9924 b    0.0000 c   -0.1153 d    0.0000 e    0.0441 f
+        NO 3        0.1626 a    0.0000 b    0.9817 c    0.0000 d    0.0991 e    0.0000 f
+        NO 4        0.0000 a    0.1076 b    0.0000 c    0.9832 d    0.0000 e    0.1475 f
+        NO 5        0.0392 a    0.0000 b   -0.1068 c    0.0000 d    0.9935 e    0.0000 f
+        NO 6        0.0000 a   -0.0604 b    0.0000 c   -0.1416 d    0.0000 e    0.9881 f
+
+      S4
+        occ         1.211219    1.106348    0.988320    1.011990    0.892839    0.789284
+        --------------------------------------------------------------------------------
+        NO 1        0.9998 a    0.0000 b    0.0198 c    0.0000 d   -0.0046 e    0.0000 f
+        NO 2        0.0000 a    0.9914 b    0.0000 c   -0.1307 d    0.0000 e   -0.0012 f
+        NO 4       -0.0190 a    0.0000 b    0.9910 c    0.0000 d    0.1323 e    0.0000 f
+        NO 3        0.0000 a    0.1307 b    0.0000 c    0.9913 d    0.0000 e   -0.0180 f
+        NO 5        0.0072 a    0.0000 b   -0.1322 c    0.0000 d    0.9912 e    0.0000 f
+        NO 6        0.0000 a    0.0036 b    0.0000 c    0.0177 d    0.0000 e    0.9998 f
+
+      occ = natural occupation; NO k = natural orbital k, expansion coefficients over the active MOs.
+
+   => Transition dipole moments and oscillator strengths [TRANSITION_DIPOLE] <=
+
+      Transition   dE [eV]  lambda [nm]  mu_x [e a0]  mu_y [e a0]  mu_z [e a0]  |mu| [e a0]   |mu| [D]      f_len
+      -------------------------------------------------------------------------------------------------------------
+      S0->S1         0.670       1849.6     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+      S0->S2         6.324        196.1     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+      S0->S3         8.750        141.7     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+      S0->S4        11.120        111.5     0.000000     0.000000     0.481467     0.481467   1.223766    0.06315 *
+
+      S1->S2         5.653        219.3     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+      S1->S3         8.080        153.4     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+      S1->S4        10.449        118.7     0.000000     0.000000     0.308694     0.308694   0.784622    0.02440 *
+
+      S2->S3         2.427        510.9     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+      S2->S4         4.796        258.5     0.000000     0.000000    -0.112544     0.112544   0.286058    0.00149 *
+
+      S3->S4         2.369        523.3     0.000000     0.000000     1.831781     1.831781   4.655922    0.19478 *
+      -------------------------------------------------------------------------------------------------------------
+      Absorption between the printed states. dE = E_J - E_I, lambda = hc/dE; mu = <I|mu|J>, mu = -sum_i r_i,
+      from the unrelaxed transition densities of the model wavefunction (adiabatic states); |mu| in e a0 and D;
+      f_len = 2/3 dE |mu|^2 (dE in Eh) = length-form oscillator strength (bright: f > ~0.01).
+      * = length and velocity forms differ by more than a factor of 3 (tested when f_len or f_vel > 1e-3):
+      the hypervirial relation |p| = dE |mu| does not hold for these approximate states; f is qualitative only.
+
+   => Velocity-form and magnetic transition moments, rotatory strengths [E_TDM_VEL, M_TDM] <=
+
+      Transition         p_x         p_y         p_z         m_x         m_y         m_z       f_vel         R_vel
+      ------------------------------------------------------------------------------------------------------------
+      S0->S1        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
+      S0->S2        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
+      S0->S3        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
+      S0->S4        0.000000    0.000000   -0.097141    0.000000    0.000000    0.000000    0.015395 *    0.000000
+
+      S1->S2        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
+      S1->S3        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
+      S1->S4        0.000000    0.000000   -0.044858    0.000000    0.000000    0.000000    0.003493 *    0.000000
+
+      S2->S3        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
+      S2->S4        0.000000    0.000000    0.000941    0.000000    0.000000    0.000000    0.000003 *    0.000000
+
+      S3->S4        0.000000    0.000000   -0.068305    0.000000    0.000000    0.000000    0.035721 *    0.000000
+      ------------------------------------------------------------------------------------------------------------
+      p = <I|nabla|J> (momentum operator = -i nabla); m = -(1/2) <I|r x nabla|J> = magnetic transition moment (a.u.).
+      f_vel = 2/(3 dE) |p|^2 = velocity-form oscillator strength; f_len is the reported oscillator strength.
+      R_vel = -(p.m)/dE = rotatory strength (CD, a.u.).
+      * = length and velocity forms differ by more than a factor of 3 (tested when f_len or f_vel > 1e-3):
+      the hypervirial relation |p| = dE |mu| does not hold for these approximate states; f is qualitative only.
+
+  ==> State summary [SUMMARY] <==
+
+      State           E [Eh]  E-E(S0) [eV]  E-E(S0) [kcal/mol]  lambda [nm]    f_len     Main configurations (w_j in %)
+      --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+      S0     -2.967025401157         0.000                0.00            -        -     PPS1(18.4); DOSS17(16.1) 1A(a)->4A(d), 3A(c)->6A(f); DOSS6(16.1) 2A(b)->4A(d), 3A(c)->5A(e)
+      S1     -2.942391787730         0.670               15.46       1849.6  0.00000     DOSS15(16.6) 2A(b)->6A(f), 3A(c)->5A(e); DOSS10(16.6) 1A(a)->5A(e), 2A(b)->4A(d); DOSS2(14.4) 1A(a)->6A(f), 3A(c)->4A(d)
+      S2     -2.734636908621         6.324              145.83        196.1  0.00000     OSS14(6.1) 2A(b)->6A(f); OSS10(5.9) 1A(a)->5A(e); OSS_DDES8(4.7) 1A(a),1A(a)->5A(e),5A(e), 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d)
+      S3     -2.645457009842         8.750              201.79        141.7  0.00000     DOSS3(14.2) 2A(b)->5A(e), 3A(c)->4A(d); PPS2(12.4); DOSS16(7.4) 1A(a)->4A(d), 2A(b)->5A(e)
+      S4     -2.558381991731        11.120              256.43        111.5  0.06315 *   OSS_DES6(10.6) 2A(b)->5A(e), 3A(c),3A(c)->4A(d),4A(d); OSS4(7.6) 1A(a)->6A(f); TOSS_SPS_1(6.5) 1A(a)->6A(f), 2A(b)->4A(d), 3A(c)->5A(e)
+      --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+      Printed states of the first cassette of each spin multiplicity, ordered by energy.
+      lambda, f_len: - for a spin multiplicity other than S0's (no spin-orbit coupling).
+      Main configurations: the 3 largest |w_j| >= 0.01 %, then every further |w_j| > 20 %.
+      * = length and velocity forms differ by more than a factor of 3 (tested when f_len or f_vel > 1e-3):
+      the hypervirial relation |p| = dE |mu| does not hold for these approximate states; f is qualitative only.
+
+Computation Completed
+
+*** tstop() called on constlike at Mon Dec 14 13:35:50 2026
+Module time:
+	user time   =       0.04 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
+Total time:
+	user time   =       0.52 seconds =       0.01 minutes
+	system time =       0.05 seconds =       0.00 minutes
+	total time  =          0 seconds =       0.00 minutes
+    R 3.0: E_SA...........................................................................PASSED
+    R 3.0: FONs...........................................................................PASSED
+    R 3.0: uniform-occupation Fock diagonal inside the roles..............................PASSED
+    R 3.0: every active orbital on more than 3.9 atoms....................................PASSED
+
+Scratch directory: /tmp/
+ Found user provided orbital data. Setting orbital guess to READ 
+ Copying restart file <mixed.npy> to </tmp/output.h6.27098.180.npy> for internal processing
+   => Libint2 <=
+
+    Primary   basis highest AM E, G, H:  6, 6, 3
+    Auxiliary basis highest AM E, G, H:  7, 7, 4
+    Onebody   basis highest AM E, G, H:  -, -, -
+    Solid Harmonics ordering:            Gaussian
+
+*** tstart() called on constlike
+*** at Mon Dec 14 13:35:50 2026
+
+   => Loading Basis Set <=
+
+    Name: 6-31G
+    Role: ORBITAL
+    Keyword: BASIS
+    atoms 1-6 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
+
+
+         ---------------------------------------------------------
+                                   SCF
+               by Justin Turney, Rob Parrish, Andy Simmonett
+                          and Daniel G. A. Smith
+                             REKS Reference
+                        1 Threads,    500 MiB Core
+         ---------------------------------------------------------
+
+  ==> Geometry <==
+
+    Molecular point group: c1
+    Full point group: C_inf_v
+
+    Geometry (in Angstrom), charge = 0, multiplicity = 1:
+
+       Center              X                  Y                   Z               Mass       
+    ------------   -----------------  -----------------  -----------------  -----------------
+         H            0.000000000000     0.000000000000     0.000000000000     1.007825032230
+         H            0.000000000000     0.000000000000     3.000000000000     1.007825032230
+         H            0.000000000000     0.000000000000     6.000000000000     1.007825032230
+         H            0.000000000000     0.000000000000     9.000000000000     1.007825032230
+         H            0.000000000000     0.000000000000    12.000000000000     1.007825032230
+         H            0.000000000000     0.000000000000    15.000000000000     1.007825032230
+
+  Running in c1 symmetry.
+
+  Rotational constants: A = ************  B =      0.03379  C =      0.03379 [cm^-1]
+  Rotational constants: A = ************  B =   1013.04062  C =   1013.04062 [MHz]
+  Nuclear repulsion =    1.534613910943000
+
+  Charge       = 0
+  Multiplicity = 1
+  Electrons    = 6
+  Nalpha       = 3
+  Nbeta        = 3
+
+  ==> Algorithm <==
+
+  SCF Algorithm Type is PK.
+  DIIS disabled.
+  MOM disabled.
+  Fractional occupation disabled.
+  Guess Type is READ.
+  Energy threshold   = 1.00e-10
+  Density threshold  = 1.00e-08
+  Integral threshold = 0.00e+00
+
+  ==> Primary Basis <==
+
+  Basis Set: 6-31G
+    Blend: 6-31G
+    Number of shells: 12
+    Number of basis functions: 12
+    Number of Cartesian functions: 12
+    Spherical Harmonics?: false
+    Max angular momentum: 0
+
+
+   =========================================================================
+
+                                  REKS Studio
+
+               Spin-Restricted Ensemble-referenced Kohn-Sham DFT
+       State-Averaged (SA-REKS) and State-Interaction (SI-SA-REKS = SSR)
+
+              Konstantin Komarov, Michael Filatov, Seung Kyu Min
+
+    Ulsan National Institute of Science and Technology (UNIST), South Korea
+
+   =========================================================================
+
+  ==> REKS Studio setup <==
+
+      SA ensemble           REKS(6,6), 2S=0 (singlet)
+      SI cassettes          2S = 0 (SI pools)
+      Active space          6 electrons in 6 orbitals, 0 doubly occupied core orbitals
+      Active MO indices     1A(a), 2A(b), 3A(c), 4A(d), 5A(e), 6A(f)
+      Orbital solver        TRAH (second order, FONs relaxed, same-role frame), level shift 0.60 Eh, adaptive (decreases as the SCF stabilizes)
+      FON solver            projected Newton, interpolation delta 0.40
+
+   => Pairing schemes (geminal orbitals) <=
+
+      Scheme 0: (a,f) & (b,e) & (c,d)
+      Scheme 1: (a,f) & (b,d) & (c,e)
+      Scheme 2: (a,e) & (b,f) & (c,d)
+      Scheme 3: (a,e) & (b,d) & (c,f)
+      Scheme 4: (a,d) & (b,f) & (c,e)
+      Scheme 5: (a,d) & (b,e) & (c,f)
+
+      Geminals of the pair (p,q)
+        Singlet, paired (two closed-shell microstates)
+          Phi_0(p,q)  = +1/sqrt(2.0) * sqrt(n_p) * |p,p_|
+                        -1/sqrt(2.0) * sqrt(n_q) * |q,q_|
+          Phi_2(p,q)  = +1/sqrt(2.0) * sqrt(n_q) * |p,p_|
+                        +1/sqrt(2.0) * sqrt(n_p) * |q,q_|
+        Singlet open-shell
+          Phi_1(p,q)  = +1/sqrt(2.0) * |p,q_|
+                        +1/sqrt(2.0) * |q,p_|
+        FON constraint: n_p + n_q = 2.0
+
+      FON = fractional occupation number n_p of an active orbital (0..2); the FONs of a geminal sum to 2.
+
+   => SA pool <=
+
+       Cat  Config       SA weight  Definition
+      ---------------------------------------------------------------------
+         0  PPS1          0.200000  A[Phi_0(a,f) * Phi_0(b,e) * Phi_0(c,d)]
+         6  OSS1          0.200000  A[Phi_1(a,f) * Phi_0(b,e) * Phi_0(c,d)]
+         7  OSS2          0.200000  A[Phi_0(a,f) * Phi_1(b,e) * Phi_0(c,d)]
+         8  OSS3          0.200000  A[Phi_0(a,f) * Phi_0(b,e) * Phi_1(c,d)]
+            Extra1        0.200000  A[|a,b,c,d,e,f|]
+      ---------------------------------------------------------------------
+                    sum = 1.000000
+
+      E[SA-REKS] = 0.200000 * E(PPS1)
+                 + 0.200000 * E(OSS1)
+                 + 0.200000 * E(OSS2)
+                 + 0.200000 * E(OSS3)
+                 + 0.200000 * E(|a,b,c,d,e,f|)
+
+      Cat = catalog index of the configuration. A[...] = antisymmetrized product
+      of the geminals (pairing schemes above).
+
+   => SI pools <=
+
+      Cassette  Spin          Configs  Method               Wfn storage
+      ---------------------------------------------------------------------
+             0  2S=0 (singlet)    161  161SI-5SA-REKS(6,6)  first 10 states
+      ---------------------------------------------------------------------
+      kSI-lSA-REKS = SSR over k configurations in the orbitals of the l-configuration SA ensemble;
+      Wfn storage = states stored on the wavefunction, written to *.npy by wfn.to_file (SI_REKS_STORE_STATES).
+
+      Cassette 0, 2S=0 (singlet)
+       Cat  Config      FON set  Definition
+      ------------------------------------------------------------------------------------------------------------
+         0  PPS1        n0       A[Phi_0(a,f) * Phi_0(b,e) * Phi_0(c,d)]
+         1  PPS2        n1       A[Phi_0(a,f) * Phi_0(b,d) * Phi_0(c,e)]
+         2  PPS3        n2       A[Phi_0(a,e) * Phi_0(b,f) * Phi_0(c,d)]
+         3  PPS4        n3       A[Phi_0(a,e) * Phi_0(b,d) * Phi_0(c,f)]
+         4  PPS5        n4       A[Phi_0(a,d) * Phi_0(b,f) * Phi_0(c,e)]
+         5  PPS6        n5       A[Phi_0(a,d) * Phi_0(b,e) * Phi_0(c,f)]
+         6  OSS1        m0       A[Phi_1(a,f) * Phi_0(b,e) * Phi_0(c,d)]
+         7  OSS2        m0       A[Phi_0(a,f) * Phi_1(b,e) * Phi_0(c,d)]
+         8  OSS3        m0       A[Phi_0(a,f) * Phi_0(b,e) * Phi_1(c,d)]
+         9  OSS4        m1       A[Phi_1(a,f) * Phi_0(b,d) * Phi_0(c,e)]
+        10  OSS5        m1       A[Phi_0(a,f) * Phi_1(b,d) * Phi_0(c,e)]
+        11  OSS6        m1       A[Phi_0(a,f) * Phi_0(b,d) * Phi_1(c,e)]
+        12  OSS7        m2       A[Phi_1(a,e) * Phi_0(b,f) * Phi_0(c,d)]
+        13  OSS8        m2       A[Phi_0(a,e) * Phi_1(b,f) * Phi_0(c,d)]
+        14  OSS9        m2       A[Phi_0(a,e) * Phi_0(b,f) * Phi_1(c,d)]
+        15  OSS10       m3       A[Phi_1(a,e) * Phi_0(b,d) * Phi_0(c,f)]
+        16  OSS11       m3       A[Phi_0(a,e) * Phi_1(b,d) * Phi_0(c,f)]
+        17  OSS12       m3       A[Phi_0(a,e) * Phi_0(b,d) * Phi_1(c,f)]
+        18  OSS13       m4       A[Phi_1(a,d) * Phi_0(b,f) * Phi_0(c,e)]
+        19  OSS14       m4       A[Phi_0(a,d) * Phi_1(b,f) * Phi_0(c,e)]
+        20  OSS15       m4       A[Phi_0(a,d) * Phi_0(b,f) * Phi_1(c,e)]
+        21  OSS16       m5       A[Phi_1(a,d) * Phi_0(b,e) * Phi_0(c,f)]
+        22  OSS17       m5       A[Phi_0(a,d) * Phi_1(b,e) * Phi_0(c,f)]
+        23  OSS18       m5       A[Phi_0(a,d) * Phi_0(b,e) * Phi_1(c,f)]
+        24  DOSS1       u0       A[Phi_1(a,f) * Phi_1(b,e) * Phi_0(c,d)]
+        25  DOSS2       u0       A[Phi_1(a,f) * Phi_0(b,e) * Phi_1(c,d)]
+        26  DOSS3       u0       A[Phi_0(a,f) * Phi_1(b,e) * Phi_1(c,d)]
+        27  DOSS4       u1       A[Phi_1(a,f) * Phi_1(b,d) * Phi_0(c,e)]
+        28  DOSS5       u1       A[Phi_1(a,f) * Phi_0(b,d) * Phi_1(c,e)]
+        29  DOSS6       u1       A[Phi_0(a,f) * Phi_1(b,d) * Phi_1(c,e)]
+        30  DOSS7       u2       A[Phi_1(a,e) * Phi_1(b,f) * Phi_0(c,d)]
+        31  DOSS8       u2       A[Phi_1(a,e) * Phi_0(b,f) * Phi_1(c,d)]
+        32  DOSS9       u2       A[Phi_0(a,e) * Phi_1(b,f) * Phi_1(c,d)]
+        33  DOSS10      u3       A[Phi_1(a,e) * Phi_1(b,d) * Phi_0(c,f)]
+        34  DOSS11      u3       A[Phi_1(a,e) * Phi_0(b,d) * Phi_1(c,f)]
+        35  DOSS12      u3       A[Phi_0(a,e) * Phi_1(b,d) * Phi_1(c,f)]
+        36  DOSS13      u4       A[Phi_1(a,d) * Phi_1(b,f) * Phi_0(c,e)]
+        37  DOSS14      u4       A[Phi_1(a,d) * Phi_0(b,f) * Phi_1(c,e)]
+        38  DOSS15      u4       A[Phi_0(a,d) * Phi_1(b,f) * Phi_1(c,e)]
+        39  DOSS16      u5       A[Phi_1(a,d) * Phi_1(b,e) * Phi_0(c,f)]
+        40  DOSS17      u5       A[Phi_1(a,d) * Phi_0(b,e) * Phi_1(c,f)]
+        41  DOSS18      u5       A[Phi_0(a,d) * Phi_1(b,e) * Phi_1(c,f)]
+        42  DES1        n0       A[Phi_2(a,f) * Phi_0(b,e) * Phi_0(c,d)]
+        43  DES2        n0       A[Phi_0(a,f) * Phi_2(b,e) * Phi_0(c,d)]
+        44  DES3        n0       A[Phi_0(a,f) * Phi_0(b,e) * Phi_2(c,d)]
+        45  DES4        n1       A[Phi_2(a,f) * Phi_0(b,d) * Phi_0(c,e)]
+        46  DES5        n1       A[Phi_0(a,f) * Phi_2(b,d) * Phi_0(c,e)]
+        47  DES6        n1       A[Phi_0(a,f) * Phi_0(b,d) * Phi_2(c,e)]
+        48  DES7        n2       A[Phi_2(a,e) * Phi_0(b,f) * Phi_0(c,d)]
+        49  DES8        n2       A[Phi_0(a,e) * Phi_2(b,f) * Phi_0(c,d)]
+        50  DES9        n2       A[Phi_0(a,e) * Phi_0(b,f) * Phi_2(c,d)]
+        51  DES10       n3       A[Phi_2(a,e) * Phi_0(b,d) * Phi_0(c,f)]
+        52  DES11       n3       A[Phi_0(a,e) * Phi_2(b,d) * Phi_0(c,f)]
+        53  DES12       n3       A[Phi_0(a,e) * Phi_0(b,d) * Phi_2(c,f)]
+        54  DES13       n4       A[Phi_2(a,d) * Phi_0(b,f) * Phi_0(c,e)]
+        55  DES14       n4       A[Phi_0(a,d) * Phi_2(b,f) * Phi_0(c,e)]
+        56  DES15       n4       A[Phi_0(a,d) * Phi_0(b,f) * Phi_2(c,e)]
+        57  DES16       n5       A[Phi_2(a,d) * Phi_0(b,e) * Phi_0(c,f)]
+        58  DES17       n5       A[Phi_0(a,d) * Phi_2(b,e) * Phi_0(c,f)]
+        59  DES18       n5       A[Phi_0(a,d) * Phi_0(b,e) * Phi_2(c,f)]
+        60  OSS_DES1    m0       A[Phi_2(a,f) * Phi_1(b,e) * Phi_0(c,d)]
+        61  OSS_DES2    m0       A[Phi_2(a,f) * Phi_0(b,e) * Phi_1(c,d)]
+        62  OSS_DES3    m0       A[Phi_1(a,f) * Phi_2(b,e) * Phi_0(c,d)]
+        63  OSS_DES4    m0       A[Phi_0(a,f) * Phi_2(b,e) * Phi_1(c,d)]
+        64  OSS_DES5    m0       A[Phi_1(a,f) * Phi_0(b,e) * Phi_2(c,d)]
+        65  OSS_DES6    m0       A[Phi_0(a,f) * Phi_1(b,e) * Phi_2(c,d)]
+        66  OSS_DES7    m1       A[Phi_2(a,f) * Phi_1(b,d) * Phi_0(c,e)]
+        67  OSS_DES8    m1       A[Phi_2(a,f) * Phi_0(b,d) * Phi_1(c,e)]
+        68  OSS_DES9    m1       A[Phi_1(a,f) * Phi_2(b,d) * Phi_0(c,e)]
+        69  OSS_DES10   m1       A[Phi_0(a,f) * Phi_2(b,d) * Phi_1(c,e)]
+        70  OSS_DES11   m1       A[Phi_1(a,f) * Phi_0(b,d) * Phi_2(c,e)]
+        71  OSS_DES12   m1       A[Phi_0(a,f) * Phi_1(b,d) * Phi_2(c,e)]
+        72  OSS_DES13   m2       A[Phi_2(a,e) * Phi_1(b,f) * Phi_0(c,d)]
+        73  OSS_DES14   m2       A[Phi_2(a,e) * Phi_0(b,f) * Phi_1(c,d)]
+        74  OSS_DES15   m2       A[Phi_1(a,e) * Phi_2(b,f) * Phi_0(c,d)]
+        75  OSS_DES16   m2       A[Phi_0(a,e) * Phi_2(b,f) * Phi_1(c,d)]
+        76  OSS_DES17   m2       A[Phi_1(a,e) * Phi_0(b,f) * Phi_2(c,d)]
+        77  OSS_DES18   m2       A[Phi_0(a,e) * Phi_1(b,f) * Phi_2(c,d)]
+        78  OSS_DES19   m3       A[Phi_2(a,e) * Phi_1(b,d) * Phi_0(c,f)]
+        79  OSS_DES20   m3       A[Phi_2(a,e) * Phi_0(b,d) * Phi_1(c,f)]
+        80  OSS_DES21   m3       A[Phi_1(a,e) * Phi_2(b,d) * Phi_0(c,f)]
+        81  OSS_DES22   m3       A[Phi_0(a,e) * Phi_2(b,d) * Phi_1(c,f)]
+        82  OSS_DES23   m3       A[Phi_1(a,e) * Phi_0(b,d) * Phi_2(c,f)]
+        83  OSS_DES24   m3       A[Phi_0(a,e) * Phi_1(b,d) * Phi_2(c,f)]
+        84  OSS_DES25   m4       A[Phi_2(a,d) * Phi_1(b,f) * Phi_0(c,e)]
+        85  OSS_DES26   m4       A[Phi_2(a,d) * Phi_0(b,f) * Phi_1(c,e)]
+        86  OSS_DES27   m4       A[Phi_1(a,d) * Phi_2(b,f) * Phi_0(c,e)]
+        87  OSS_DES28   m4       A[Phi_0(a,d) * Phi_2(b,f) * Phi_1(c,e)]
+        88  OSS_DES29   m4       A[Phi_1(a,d) * Phi_0(b,f) * Phi_2(c,e)]
+        89  OSS_DES30   m4       A[Phi_0(a,d) * Phi_1(b,f) * Phi_2(c,e)]
+        90  OSS_DES31   m5       A[Phi_2(a,d) * Phi_1(b,e) * Phi_0(c,f)]
+        91  OSS_DES32   m5       A[Phi_2(a,d) * Phi_0(b,e) * Phi_1(c,f)]
+        92  OSS_DES33   m5       A[Phi_1(a,d) * Phi_2(b,e) * Phi_0(c,f)]
+        93  OSS_DES34   m5       A[Phi_0(a,d) * Phi_2(b,e) * Phi_1(c,f)]
+        94  OSS_DES35   m5       A[Phi_1(a,d) * Phi_0(b,e) * Phi_2(c,f)]
+        95  OSS_DES36   m5       A[Phi_0(a,d) * Phi_1(b,e) * Phi_2(c,f)]
+        96  DOSS_DES1   u0       A[Phi_2(a,f) * Phi_1(b,e) * Phi_1(c,d)]
+        97  DOSS_DES2   u0       A[Phi_1(a,f) * Phi_2(b,e) * Phi_1(c,d)]
+        98  DOSS_DES3   u0       A[Phi_1(a,f) * Phi_1(b,e) * Phi_2(c,d)]
+        99  DOSS_DES4   u1       A[Phi_2(a,f) * Phi_1(b,d) * Phi_1(c,e)]
+       100  DOSS_DES5   u1       A[Phi_1(a,f) * Phi_2(b,d) * Phi_1(c,e)]
+       101  DOSS_DES6   u1       A[Phi_1(a,f) * Phi_1(b,d) * Phi_2(c,e)]
+       102  DOSS_DES7   u2       A[Phi_2(a,e) * Phi_1(b,f) * Phi_1(c,d)]
+       103  DOSS_DES8   u2       A[Phi_1(a,e) * Phi_2(b,f) * Phi_1(c,d)]
+       104  DOSS_DES9   u2       A[Phi_1(a,e) * Phi_1(b,f) * Phi_2(c,d)]
+       105  DOSS_DES10  u3       A[Phi_2(a,e) * Phi_1(b,d) * Phi_1(c,f)]
+       106  DOSS_DES11  u3       A[Phi_1(a,e) * Phi_2(b,d) * Phi_1(c,f)]
+       107  DOSS_DES12  u3       A[Phi_1(a,e) * Phi_1(b,d) * Phi_2(c,f)]
+       108  DOSS_DES13  u4       A[Phi_2(a,d) * Phi_1(b,f) * Phi_1(c,e)]
+       109  DOSS_DES14  u4       A[Phi_1(a,d) * Phi_2(b,f) * Phi_1(c,e)]
+       110  DOSS_DES15  u4       A[Phi_1(a,d) * Phi_1(b,f) * Phi_2(c,e)]
+       111  DOSS_DES16  u5       A[Phi_2(a,d) * Phi_1(b,e) * Phi_1(c,f)]
+       112  DOSS_DES17  u5       A[Phi_1(a,d) * Phi_2(b,e) * Phi_1(c,f)]
+       113  DOSS_DES18  u5       A[Phi_1(a,d) * Phi_1(b,e) * Phi_2(c,f)]
+       114  DDES1       n0       A[Phi_2(a,f) * Phi_2(b,e) * Phi_0(c,d)]
+       115  DDES2       n0       A[Phi_2(a,f) * Phi_0(b,e) * Phi_2(c,d)]
+       116  DDES3       n0       A[Phi_0(a,f) * Phi_2(b,e) * Phi_2(c,d)]
+       117  DDES4       n1       A[Phi_2(a,f) * Phi_2(b,d) * Phi_0(c,e)]
+       118  DDES5       n1       A[Phi_2(a,f) * Phi_0(b,d) * Phi_2(c,e)]
+       119  DDES6       n1       A[Phi_0(a,f) * Phi_2(b,d) * Phi_2(c,e)]
+       120  DDES7       n2       A[Phi_2(a,e) * Phi_2(b,f) * Phi_0(c,d)]
+       121  DDES8       n2       A[Phi_2(a,e) * Phi_0(b,f) * Phi_2(c,d)]
+       122  DDES9       n2       A[Phi_0(a,e) * Phi_2(b,f) * Phi_2(c,d)]
+       123  DDES10      n3       A[Phi_2(a,e) * Phi_2(b,d) * Phi_0(c,f)]
+       124  DDES11      n3       A[Phi_2(a,e) * Phi_0(b,d) * Phi_2(c,f)]
+       125  DDES12      n3       A[Phi_0(a,e) * Phi_2(b,d) * Phi_2(c,f)]
+       126  DDES13      n4       A[Phi_2(a,d) * Phi_2(b,f) * Phi_0(c,e)]
+       127  DDES14      n4       A[Phi_2(a,d) * Phi_0(b,f) * Phi_2(c,e)]
+       128  DDES15      n4       A[Phi_0(a,d) * Phi_2(b,f) * Phi_2(c,e)]
+       129  DDES16      n5       A[Phi_2(a,d) * Phi_2(b,e) * Phi_0(c,f)]
+       130  DDES17      n5       A[Phi_2(a,d) * Phi_0(b,e) * Phi_2(c,f)]
+       131  DDES18      n5       A[Phi_0(a,d) * Phi_2(b,e) * Phi_2(c,f)]
+       132  OSS_DDES1   m0       A[Phi_2(a,f) * Phi_2(b,e) * Phi_1(c,d)]
+       133  OSS_DDES2   m0       A[Phi_2(a,f) * Phi_1(b,e) * Phi_2(c,d)]
+       134  OSS_DDES3   m0       A[Phi_1(a,f) * Phi_2(b,e) * Phi_2(c,d)]
+       135  OSS_DDES4   m1       A[Phi_2(a,f) * Phi_2(b,d) * Phi_1(c,e)]
+       136  OSS_DDES5   m1       A[Phi_2(a,f) * Phi_1(b,d) * Phi_2(c,e)]
+       137  OSS_DDES6   m1       A[Phi_1(a,f) * Phi_2(b,d) * Phi_2(c,e)]
+       138  OSS_DDES7   m2       A[Phi_2(a,e) * Phi_2(b,f) * Phi_1(c,d)]
+       139  OSS_DDES8   m2       A[Phi_2(a,e) * Phi_1(b,f) * Phi_2(c,d)]
+       140  OSS_DDES9   m2       A[Phi_1(a,e) * Phi_2(b,f) * Phi_2(c,d)]
+       141  OSS_DDES10  m3       A[Phi_2(a,e) * Phi_2(b,d) * Phi_1(c,f)]
+       142  OSS_DDES11  m3       A[Phi_2(a,e) * Phi_1(b,d) * Phi_2(c,f)]
+       143  OSS_DDES12  m3       A[Phi_1(a,e) * Phi_2(b,d) * Phi_2(c,f)]
+       144  OSS_DDES13  m4       A[Phi_2(a,d) * Phi_2(b,f) * Phi_1(c,e)]
+       145  OSS_DDES14  m4       A[Phi_2(a,d) * Phi_1(b,f) * Phi_2(c,e)]
+       146  OSS_DDES15  m4       A[Phi_1(a,d) * Phi_2(b,f) * Phi_2(c,e)]
+       147  OSS_DDES16  m5       A[Phi_2(a,d) * Phi_2(b,e) * Phi_1(c,f)]
+       148  OSS_DDES17  m5       A[Phi_2(a,d) * Phi_1(b,e) * Phi_2(c,f)]
+       149  OSS_DDES18  m5       A[Phi_1(a,d) * Phi_2(b,e) * Phi_2(c,f)]
+       150  TDES1       n0       A[Phi_2(a,f) * Phi_2(b,e) * Phi_2(c,d)]
+       151  TDES2       n1       A[Phi_2(a,f) * Phi_2(b,d) * Phi_2(c,e)]
+       152  TDES3       n2       A[Phi_2(a,e) * Phi_2(b,f) * Phi_2(c,d)]
+       153  TDES4       n3       A[Phi_2(a,e) * Phi_2(b,d) * Phi_2(c,f)]
+       154  TDES5       n4       A[Phi_2(a,d) * Phi_2(b,f) * Phi_2(c,e)]
+       155  TDES6       n5       A[Phi_2(a,d) * Phi_2(b,e) * Phi_2(c,f)]
+       156  TOSS_SPS_0  -        A[Phi_1(a,f) * Phi_1(b,e) * Phi_1(c,d)]
+       157  TOSS_SPS_1  -        A[Phi_1(a,f) * Phi_1(b,d) * Phi_1(c,e)] (orthogonalized to the preceding members)
+       158  TOSS_SPS_2  -        A[Phi_1(a,e) * Phi_1(b,f) * Phi_1(c,d)] (orthogonalized to the preceding members)
+       159  TOSS_SPS_3  -        A[Phi_1(a,e) * Phi_1(b,d) * Phi_1(c,f)] (orthogonalized to the preceding members)
+       160  TOSS_SPS_4  -        A[Phi_1(a,d) * Phi_1(b,f) * Phi_1(c,e)] (orthogonalized to the preceding members)
+      ------------------------------------------------------------------------------------------------------------
+
+   => State analysis [PROPERTIES] <=
+
+      DENSITIES               active 1-RDMs of the states and the adiabatic 1-RDM (stored)
+      D̶I̶P̶O̶L̶E̶                  permanent and difference dipoles of the states
+      E_TDM_VEL               velocity transition moments, oscillator strengths f_vel
+      E̶X̶C̶I̶T̶O̶N̶                 exciton and CT descriptors, hole/electron populations; NDOs (stored)
+      FRAGMENT_COUPLINGS      FCD and FED (FSD for 2S > 0) fragment couplings
+      L̶O̶W̶D̶I̶N̶_̶C̶H̶A̶R̶G̶E̶S̶          Lowdin charges of the states
+      L̶O̶W̶D̶I̶N̶_̶S̶P̶I̶N̶S̶            Lowdin spin populations of the 2S > 0 states
+      M_TDM                   magnetic transition moments, rotatory strengths
+      M̶A̶Y̶E̶R̶_̶I̶N̶D̶I̶C̶E̶S̶           Mayer bond indices of the states
+      M̶U̶L̶L̶I̶K̶E̶N̶_̶C̶H̶A̶R̶G̶E̶S̶        Mulliken charges of the states
+      M̶U̶L̶L̶I̶K̶E̶N̶_̶S̶P̶I̶N̶S̶          Mulliken spin populations of the 2S > 0 states
+      M̶U̶L̶T̶I̶P̶O̶L̶E̶(̶n̶)̶            multipoles of order 3..n of the states and transitions
+      NO_OCCUPATIONS          natural occupation numbers and natural orbitals of the states
+      N̶T̶O̶                     NTO weights and participation ratios; natural transition orbitals (stored)
+      Q̶U̶A̶D̶R̶U̶P̶O̶L̶E̶              quadrupoles of the states, full Cartesian and traceless
+      R̶A̶D̶I̶C̶A̶L̶                 radical indices; unpaired atomic populations (stored)
+      R̶E̶K̶S̶_̶E̶K̶T̶                ionization energies and Dyson orbitals (EKT) of the SA-REKS ensemble
+      S̶I̶_̶R̶E̶K̶S̶_̶P̶R̶O̶P̶E̶R̶T̶Y̶_̶F̶O̶R̶    relaxed dipole, quadrupole and atomic charges (density P^r) of the states below
+      T̶R̶A̶N̶S̶I̶T̶I̶O̶N̶_̶C̶H̶A̶R̶G̶E̶S̶      Mulliken and Lowdin transition charges
+      TRANSITION_DIPOLE       transition dipoles, oscillator strengths f_len
+      T̶R̶A̶N̶S̶I̶T̶I̶O̶N̶_̶Q̶U̶A̶D̶R̶U̶P̶O̶L̶E̶   transition second moments, trace included
+      W̶I̶B̶E̶R̶G̶_̶L̶O̶W̶D̶I̶N̶_̶I̶N̶D̶I̶C̶E̶S̶   Wiberg-Lowdin bond indices of the states
+
+   => Molden files [MOLDEN_WRITE, REKS_MOLDEN_FOR] <=
+
+      M̶O̶L̶D̶E̶N̶_̶W̶R̶I̶T̶E̶            SA-REKS orbitals, <stem>.molden; every file below needs it
+      N̶O̶                      natural orbitals of the stored states, <stem>.no.<state>_cassette<e>.molden
+      N̶T̶O̶                     natural transition orbitals of the stored state pairs, <stem>.nto.<I>-<J>_cassette<e>.molden
+      N̶D̶O̶                     natural difference orbitals of the stored state pairs, <stem>.ndo.<I>-<J>_cassette<e>.molden
+      D̶Y̶S̶O̶N̶                   Dyson orbitals of the EKT states, <stem>.dyson.<state>.molden
+
+   => Loading Basis Set <=
+
+    Name: 6-31G
+    Role: ORBITAL
+    Keyword: BASIS
+    atoms 1-6 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
+
+  Reading orbitals from file /tmp/output.h6.27098.180.npy, no projection.
+
+  ==> Integral Setup <==
+
+  Using in-core PK algorithm.
+   Calculation information:
+      Number of atoms:                   6
+      Number of AO shells:              12
+      Number of primitives:             24
+      Number of atomic orbitals:        12
+      Number of basis functions:        12
+
+      Integral cutoff                 0.00e+00
+      Number of threads:                 1
+
+  Performing in-core PK
+  Using 6162 doubles for integral storage.
+  We computed 3081 shell quartets total.
+  Whereas there are 3081 unique shell quartets.
+
+  ==> DiskJK: Disk-Based J/K Matrices <==
+
+    J tasked:                  Yes
+    K tasked:                  Yes
+    wK tasked:                  No
+    Memory [MiB]:              375
+    Schwarz Cutoff:          0E+00
+
+    OpenMP threads:              1
+
+  Minimum eigenvalue in the overlap matrix is 2.8843556380E-01.
+  Reciprocal condition number of the overlap matrix is 1.6511175059E-01.
+    Using symmetric orthogonalization.
+
+  ==> Pre-Iterations <==
+
+  SCF Guess: REKS orbitals restored from previous computation.
+
+      FON sets restored from the saved wavefunction:
+      n0: n0_a = 1.607318, n0_b = 1.473744, n0_c = 1.362274;
+      m0: m0_a = 2.000000, m0_a = 2.000000, m0_b = 2.000000, m0_b = 2.000000, m0_c = 2.000000, m0_c = 2.000000.
+
+   -------------------------
+    Irrep   Nso     Nmo    
+   -------------------------
+     A         12      12 
+   -------------------------
+    Total      12      12
+   -------------------------
+
+    REKS orbitals: core 0 / active 6 (6 electrons) / virtual 6
+
+  ==> Iterations <==
+
+  |g|_F/nmo = ||g_orb||_F / nmo, SA-REKS orbital gradient.
+
+                        Total Energy        Delta E       |g|_F/nmo
+
+   @REKS iter   1:    -2.47348804326340   -2.47349e+00   3.03022e-09 TRAH
+   @REKS iter   2:    -2.47348804326340   -8.88178e-16   3.03022e-09 TRAH
+
+  Energy and wave function converged.
+
+  ==> Post-Iterations <==
+
+      Orbital energies [Eh] = diagonal of the SA-REKS coupling Fock matrix in the MO basis.
+
+      Core, doubly occupied (0): (none)
+
+      Active, fractionally occupied (6):
+
+        Pairing scheme 0: (a,f) & (b,e) & (c,d) = (1A,4A) & (3A,5A) & (6A,2A)
+
+         1A     -0.340017  (a)    n0_a =  1.607318    m0_a =  2.000000
+         3A     -0.322924  (b)    n0_b =  1.473744    m0_b =  2.000000
+         6A     -0.311955  (c)    n0_c =  1.362274    m0_c =  2.000000
+         2A     -0.337369  (d)    n0_d =  0.637726    m0_d =  0.000000
+         5A     -0.315884  (e)    n0_e =  0.526256    m0_e =  0.000000
+         4A     -0.322534  (f)    n0_f =  0.392682    m0_f =  0.000000
+
+      Virtual (6):
+
+         7A      0.908566     8A      0.928327     9A      0.961773
+        10A      1.007025    11A      1.060425    12A      1.105238
+
+  @REKS Final Energy:    -2.47348804326340
+
+   => Energetics <=
+
+    Nuclear Repulsion Energy =              1.5346139109430004
+    One-Electron Energy =                  -6.0649275812885941
+    Two-Electron Energy =                   2.0568256270821905
+    Total Energy =                         -2.4734880432634032
+
+   => SA-REKS energy decomposition <=
+
+      Config          SA weight       E(config) [Eh]  w_SA * E(config) [Eh]
+      ---------------------------------------------------------------------
+      PPS1             0.200000      -2.546075111511        -0.509215022302
+      OSS1             0.200000      -2.275924254206        -0.455184850841
+      OSS2             0.200000      -2.252733644414        -0.450546728883
+      OSS3             0.200000      -2.331325754830        -0.466265150966
+      |a,b,c,d,e,f|    0.200000      -2.961381451356        -0.592276290271
+      ---------------------------------------------------------------------
+      E[SA-REKS]                                            -2.473488043263
+
+  TRAH: 2 points evaluated, 0 of them rejected, 0 products of the orbital Hessian.
+
+  ==> State interaction: setup over the union of the SI cassettes <==
+
+      Microstates                   435: 68 in the SA ensemble, 367 SI-only
+      Spin-string densities         52: 34 from the SCF, 18 built
+      Fock matrices, energies       367 SI-only microstates
+      FON optimization              3 FON sets, table below
+      Active-MO ERIs (pq|rs)        10 active MO pairs pq
+      Spin-string densities = densities of the microstate occupation bitmasks.
+
+   => FON optimization after the SCF <=
+
+      Set     Geminals  Iterations   Last change      Residual
+      --------------------------------------------------------
+      n             15           2       0.0e+00       7.0e-12
+      m             30           2       0.0e+00       1.6e-11
+      u             18           2       0.0e+00       9.2e-11
+      --------------------------------------------------------
+
+      Scheme  Geminal     n                   m                   u
+      -----------------------------------------------------------------------------
+           0  (a,f)       1.607318/0.392682*  2.000000/0.000000*  1.514695/0.485305
+           0  (a,f)       -                   2.000000/0.000000*  -
+           0  (b,e)       1.473744/0.526256*  2.000000/0.000000*  1.313306/0.686694
+           0  (b,e)       -                   2.000000/0.000000*  -
+           0  (c,d)       1.362274/0.637726*  2.000000/0.000000*  1.164015/0.835985
+           0  (c,d)       -                   2.000000/0.000000*  -
+           1  (a,f)       1.656553/0.343447   1.565277/0.434723   1.514695/0.485305
+           1  (a,f)       -                   1.557605/0.442395   -
+           1  (b,d)       1.723904/0.276096   1.636655/0.363345   1.315296/0.684704
+           1  (b,d)       -                   1.417267/0.582733   -
+           1  (c,e)       1.729982/0.270018   1.638536/0.361464   1.327863/0.672137
+           1  (c,e)       -                   1.438386/0.561614   -
+           2  (a,e)       1.997575/0.002425   1.637521/0.362479   1.599604/0.400396
+           2  (a,e)       -                   1.996186/0.003814   -
+           2  (b,f)       1.997665/0.002335   1.649533/0.350467   1.611786/0.388214
+           2  (b,f)       -                   1.996326/0.003674   -
+           2  (c,d)       1.491258/0.508742   1.301309/0.698691   1.164015/0.835985
+           2  (c,d)       -                   1.297181/0.702819   -
+           3  (a,e)       1.991721/0.008279   1.759292/0.240708   1.599604/0.400396
+           3  (a,e)       -                   1.916290/0.083710   -
+           3  (b,d)       1.802813/0.197187   1.372366/0.627634   1.315296/0.684704
+           3  (b,d)       -                   1.744376/0.255624   -
+           3  (c,f)       1.640668/0.359332   1.391003/0.608997   1.352942/0.647058
+           3  (c,f)       -                   1.550055/0.449945   -
+           4  (a,d)       1.635535/0.364465   1.378010/0.621990   1.333574/0.666426
+           4  (a,d)       -                   1.538343/0.461657   -
+           4  (b,f)       1.992557/0.007443   1.930315/0.069685   1.611786/0.388214
+           4  (b,f)       -                   1.759855/0.240145   -
+           4  (c,e)       1.810767/0.189233   1.755744/0.244256   1.327863/0.672137
+           4  (c,e)       -                   1.383508/0.616492   -
+           5  (a,d)       1.521694/0.478306   1.429188/0.570812   1.333574/0.666426
+           5  (a,d)       -                   1.413670/0.586330   -
+           5  (b,e)       1.481441/0.518559   1.391581/0.608419   1.313306/0.686694
+           5  (b,e)       -                   1.387295/0.612705   -
+           5  (c,f)       1.529643/0.470357   1.429740/0.570260   1.352942/0.647058
+           5  (c,f)       -                   1.439930/0.560070   -
+      -----------------------------------------------------------------------------
+      Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
+      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
+      Residual = largest first-order optimality residual.
+      Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF; - = not in that set.
+      A geminal read by several families has one row per family, k-th row = k-th family by root in each set (families by name at REKS_REPORT_LEVEL 3).
+
+  ==> State interaction: cassette 0, 161SI-5SA-REKS(6,6) <==
+
+   => SI Hamiltonian: dimension, matrix elements and eigenproblem <=
+
+      Configurations        161
+      Microstates           435      entering the matrix elements of this cassette
+      Matrix elements       13041    diagonal 161, off-diagonal 12880
+      Overlap               S != I
+      Eigenproblem          H c = E S c, dimension 161
+      Regularization        rank-revealing Lowdin, sigma = 6.00e-10: the 161 configurations
+                            span 115 dimensions (46 overlap null modes removed)
+      Independent states    115
+
+   => Adiabatic states <=
+
+      State           E [Eh]  E-E(S0) [eV]   Leading configurations (w_j in %)
+      --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+      S0     -2.967025401157         0.000   PPS1(18.4); DOSS17(16.1) 1A(a)->4A(d), 3A(c)->6A(f); DOSS6(16.1) 2A(b)->4A(d), 3A(c)->5A(e); DOSS7(15.7) 1A(a)->5A(e), 2A(b)->6A(f); PPS3(5.1)
+      S1     -2.942391787731         0.670   DOSS15(16.6) 2A(b)->6A(f), 3A(c)->5A(e); DOSS10(16.6) 1A(a)->5A(e), 2A(b)->4A(d); DOSS2(14.4) 1A(a)->6A(f), 3A(c)->4A(d); PPS6(12.8)
+      S2     -2.734636908621         6.324   OSS14(6.1) 2A(b)->6A(f); OSS10(5.9) 1A(a)->5A(e); OSS_DDES8(4.7) 1A(a),1A(a)->5A(e),5A(e), 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d)
+      S3     -2.645457009842         8.750   DOSS3(14.2) 2A(b)->5A(e), 3A(c)->4A(d); PPS2(12.4); DOSS16(7.4) 1A(a)->4A(d), 2A(b)->5A(e); DOSS18(7.1) 2A(b)->5A(e), 3A(c)->6A(f); PPS4(6.3); PPS5(6.0)
+      S4     -2.558381991731        11.120   OSS_DES6(10.6) 2A(b)->5A(e), 3A(c),3A(c)->4A(d),4A(d); OSS4(7.6) 1A(a)->6A(f); TOSS_SPS_1(6.5) 1A(a)->6A(f), 2A(b)->4A(d), 3A(c)->5A(e); OSS9(5.8) 3A(c)->4A(d); OSS3(5.5) 3A(c)->4A(d); OSS_DES5(5.0) 1A(a)->6A(f), 3A(c),3A(c)->4A(d),4A(d); OSS2(5.0) 2A(b)->5A(e)
+      S5     -2.556535280601        11.170   TOSS_SPS_0(14.0) 1A(a)->6A(f), 2A(b)->5A(e), 3A(c)->4A(d); OSS16(12.8) 1A(a)->4A(d); TOSS_SPS_1(11.2) 1A(a)->6A(f), 2A(b)->4A(d), 3A(c)->5A(e); OSS18(10.3) 3A(c)->6A(f); TOSS_SPS_2(7.4) 1A(a)->5A(e), 2A(b)->6A(f), 3A(c)->4A(d); OSS_DES5(5.2) 1A(a)->6A(f), 3A(c),3A(c)->4A(d),4A(d); OSS17(5.2) 2A(b)->5A(e)
+      S6     -2.555005604876        11.212   DOSS_DES4(17.4) 1A(a),1A(a)->6A(f),6A(f), 2A(b)->4A(d), 3A(c)->5A(e); DOSS_DES17(7.6) 1A(a)->4A(d), 2A(b),2A(b)->5A(e),5A(e), 3A(c)->6A(f); DDES7(6.3) 1A(a),1A(a)->5A(e),5A(e), 2A(b),2A(b)->6A(f),6A(f); DOSS_DES9(5.8) 1A(a)->5A(e), 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d); PPS3(5.7); DES2(5.7) 2A(b),2A(b)->5A(e),5A(e); DES1(5.2) 1A(a),1A(a)->6A(f),6A(f)
+      S7     -2.553203754413        11.261   OSS17(10.9) 2A(b)->5A(e); OSS13(10.0) 1A(a)->4A(d); OSS12(8.2) 3A(c)->6A(f); TOSS_SPS_4(6.0) 1A(a)->4A(d), 2A(b)->6A(f), 3A(c)->5A(e); OSS16(5.5) 1A(a)->4A(d)
+      S8     -2.544855513409        11.488   DOSS_DES13(8.3) 1A(a),1A(a)->4A(d),4A(d), 2A(b)->6A(f), 3A(c)->5A(e); DOSS_DES2(7.6) 1A(a)->6A(f), 2A(b),2A(b)->5A(e),5A(e), 3A(c)->4A(d); DOSS_DES12(7.1) 1A(a)->5A(e), 2A(b)->4A(d), 3A(c),3A(c)->6A(f),6A(f)
+      S9     -2.528896396266        11.922   DOSS_DES9(11.2) 1A(a)->5A(e), 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d); DES3(10.9) 3A(c),3A(c)->4A(d),4A(d); DES1(6.6) 1A(a),1A(a)->6A(f),6A(f); OSS_DES12(5.5) 2A(b)->4A(d), 3A(c),3A(c)->5A(e),5A(e)
+      --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+      w_j = c_j (S c)_j = Chirgwin-Coulson weight of configuration j in the state, sum_j w_j = 100 %;
+      listed: the 3 largest |w_j| >= 0.1 %, then every further |w_j| > 5 %.
+
+   => Natural occupation numbers and natural orbitals of the active space [NO_OCCUPATIONS] <=
+
+      S0
+        occ         1.177229    1.119816    1.044949    0.955058    0.880185    0.822763
+        --------------------------------------------------------------------------------
+        NO 1        0.9991 a    0.0000 b   -0.0093 c    0.0000 d   -0.0424 e    0.0000 f
+        NO 2        0.0000 a    0.9879 b    0.0000 c   -0.1493 d    0.0000 e    0.0417 f
+        NO 3        0.0155 a    0.0000 b    0.9887 c    0.0000 d    0.1493 e    0.0000 f
+        NO 4        0.0000 a    0.1488 b    0.0000 c    0.9887 d    0.0000 e    0.0156 f
+        NO 5        0.0405 a    0.0000 b   -0.1498 c    0.0000 d    0.9879 e    0.0000 f
+        NO 6        0.0000 a   -0.0435 b    0.0000 c   -0.0092 d    0.0000 e    0.9990 f
+
+      S1
+        occ         1.101305    1.097162    1.050735    0.953110    0.902936    0.894752
+        --------------------------------------------------------------------------------
+        NO 1        0.7950 a    0.0000 b    0.6064 c    0.0000 d    0.0169 e    0.0000 f
+        NO 2        0.0000 a    0.9997 b    0.0000 c   -0.0241 d    0.0000 e   -0.0070 f
+        NO 3        0.6066 a    0.0000 b   -0.7949 c    0.0000 d   -0.0110 e    0.0000 f
+        NO 4        0.0000 a    0.0178 b    0.0000 c    0.8767 d    0.0000 e   -0.4807 f
+        NO 5       -0.0067 a    0.0000 b   -0.0190 c    0.0000 d    0.9998 e    0.0000 f
+        NO 6        0.0000 a    0.0177 b    0.0000 c    0.4804 d    0.0000 e    0.8769 f
+
+      S2
+        occ         1.171935    1.001183    0.855876    1.147892    0.999423    0.823692
+        --------------------------------------------------------------------------------
+        NO 1        0.9408 a    0.0000 b   -0.0675 c    0.0000 d   -0.3322 e    0.0000 f
+        NO 3        0.0000 a    0.8045 b    0.0000 c    0.5078 d    0.0000 e    0.3080 f
+        NO 5       -0.1227 a    0.0000 b    0.8457 c    0.0000 d   -0.5193 e    0.0000 f
+        NO 2        0.0000 a    0.4987 b    0.0000 c   -0.8592 d    0.0000 e    0.1140 f
+        NO 4        0.3160 a    0.0000 b    0.5293 c    0.0000 d    0.7874 e    0.0000 f
+        NO 6        0.0000 a    0.3226 b    0.0000 c    0.0619 d    0.0000 e   -0.9445 f
+
+      S3
+        occ         1.437798    1.193493    1.181456    0.831906    0.798884    0.556463
+        --------------------------------------------------------------------------------
+        NO 1        0.9859 a    0.0000 b   -0.1577 c    0.0000 d   -0.0558 e    0.0000 f
+        NO 2        0.0000 a    0.9924 b    0.0000 c   -0.1153 d    0.0000 e    0.0441 f
+        NO 3        0.1626 a    0.0000 b    0.9817 c    0.0000 d    0.0991 e    0.0000 f
+        NO 4        0.0000 a    0.1076 b    0.0000 c    0.9832 d    0.0000 e    0.1475 f
+        NO 5        0.0392 a    0.0000 b   -0.1068 c    0.0000 d    0.9935 e    0.0000 f
+        NO 6        0.0000 a   -0.0604 b    0.0000 c   -0.1416 d    0.0000 e    0.9881 f
+
+      S4
+        occ         1.211219    1.106348    0.988320    1.011990    0.892839    0.789284
+        --------------------------------------------------------------------------------
+        NO 1        0.9998 a    0.0000 b    0.0198 c    0.0000 d   -0.0046 e    0.0000 f
+        NO 2        0.0000 a    0.9914 b    0.0000 c   -0.1307 d    0.0000 e   -0.0012 f
+        NO 4       -0.0190 a    0.0000 b    0.9910 c    0.0000 d    0.1323 e    0.0000 f
+        NO 3        0.0000 a    0.1307 b    0.0000 c    0.9913 d    0.0000 e   -0.0180 f
+        NO 5        0.0072 a    0.0000 b   -0.1322 c    0.0000 d    0.9912 e    0.0000 f
+        NO 6        0.0000 a    0.0036 b    0.0000 c    0.0177 d    0.0000 e    0.9998 f
+
+      occ = natural occupation; NO k = natural orbital k, expansion coefficients over the active MOs.
+
+   => Transition dipole moments and oscillator strengths [TRANSITION_DIPOLE] <=
+
+      Transition   dE [eV]  lambda [nm]  mu_x [e a0]  mu_y [e a0]  mu_z [e a0]  |mu| [e a0]   |mu| [D]      f_len
+      -------------------------------------------------------------------------------------------------------------
+      S0->S1         0.670       1849.6     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+      S0->S2         6.324        196.1     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+      S0->S3         8.750        141.7     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+      S0->S4        11.120        111.5     0.000000     0.000000     0.481467     0.481467   1.223766    0.06315 *
+
+      S1->S2         5.653        219.3     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+      S1->S3         8.080        153.4     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+      S1->S4        10.449        118.7     0.000000     0.000000     0.308694     0.308694   0.784622    0.02440 *
+
+      S2->S3         2.427        510.9     0.000000     0.000000     0.000000     0.000000   0.000000    0.00000
+      S2->S4         4.796        258.5     0.000000     0.000000    -0.112544     0.112544   0.286058    0.00149 *
+
+      S3->S4         2.369        523.3     0.000000     0.000000     1.831781     1.831781   4.655922    0.19478 *
+      -------------------------------------------------------------------------------------------------------------
+      Absorption between the printed states. dE = E_J - E_I, lambda = hc/dE; mu = <I|mu|J>, mu = -sum_i r_i,
+      from the unrelaxed transition densities of the model wavefunction (adiabatic states); |mu| in e a0 and D;
+      f_len = 2/3 dE |mu|^2 (dE in Eh) = length-form oscillator strength (bright: f > ~0.01).
+      * = length and velocity forms differ by more than a factor of 3 (tested when f_len or f_vel > 1e-3):
+      the hypervirial relation |p| = dE |mu| does not hold for these approximate states; f is qualitative only.
+
+   => Velocity-form and magnetic transition moments, rotatory strengths [E_TDM_VEL, M_TDM] <=
+
+      Transition         p_x         p_y         p_z         m_x         m_y         m_z       f_vel         R_vel
+      ------------------------------------------------------------------------------------------------------------
+      S0->S1        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
+      S0->S2        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
+      S0->S3        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
+      S0->S4        0.000000    0.000000   -0.097141    0.000000    0.000000    0.000000    0.015395 *    0.000000
+
+      S1->S2        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
+      S1->S3        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
+      S1->S4        0.000000    0.000000   -0.044858    0.000000    0.000000    0.000000    0.003493 *    0.000000
+
+      S2->S3        0.000000    0.000000    0.000000    0.000000    0.000000    0.000000    0.000000      0.000000
+      S2->S4        0.000000    0.000000    0.000941    0.000000    0.000000    0.000000    0.000003 *    0.000000
+
+      S3->S4        0.000000    0.000000   -0.068305    0.000000    0.000000    0.000000    0.035721 *    0.000000
+      ------------------------------------------------------------------------------------------------------------
+      p = <I|nabla|J> (momentum operator = -i nabla); m = -(1/2) <I|r x nabla|J> = magnetic transition moment (a.u.).
+      f_vel = 2/(3 dE) |p|^2 = velocity-form oscillator strength; f_len is the reported oscillator strength.
+      R_vel = -(p.m)/dE = rotatory strength (CD, a.u.).
+      * = length and velocity forms differ by more than a factor of 3 (tested when f_len or f_vel > 1e-3):
+      the hypervirial relation |p| = dE |mu| does not hold for these approximate states; f is qualitative only.
+
+  ==> State summary [SUMMARY] <==
+
+      State           E [Eh]  E-E(S0) [eV]  E-E(S0) [kcal/mol]  lambda [nm]    f_len     Main configurations (w_j in %)
+      --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+      S0     -2.967025401157         0.000                0.00            -        -     PPS1(18.4); DOSS17(16.1) 1A(a)->4A(d), 3A(c)->6A(f); DOSS6(16.1) 2A(b)->4A(d), 3A(c)->5A(e)
+      S1     -2.942391787731         0.670               15.46       1849.6  0.00000     DOSS15(16.6) 2A(b)->6A(f), 3A(c)->5A(e); DOSS10(16.6) 1A(a)->5A(e), 2A(b)->4A(d); DOSS2(14.4) 1A(a)->6A(f), 3A(c)->4A(d)
+      S2     -2.734636908621         6.324              145.83        196.1  0.00000     OSS14(6.1) 2A(b)->6A(f); OSS10(5.9) 1A(a)->5A(e); OSS_DDES8(4.7) 1A(a),1A(a)->5A(e),5A(e), 2A(b)->6A(f), 3A(c),3A(c)->4A(d),4A(d)
+      S3     -2.645457009842         8.750              201.79        141.7  0.00000     DOSS3(14.2) 2A(b)->5A(e), 3A(c)->4A(d); PPS2(12.4); DOSS16(7.4) 1A(a)->4A(d), 2A(b)->5A(e)
+      S4     -2.558381991731        11.120              256.43        111.5  0.06315 *   OSS_DES6(10.6) 2A(b)->5A(e), 3A(c),3A(c)->4A(d),4A(d); OSS4(7.6) 1A(a)->6A(f); TOSS_SPS_1(6.5) 1A(a)->6A(f), 2A(b)->4A(d), 3A(c)->5A(e)
+      --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+      Printed states of the first cassette of each spin multiplicity, ordered by energy.
+      lambda, f_len: - for a spin multiplicity other than S0's (no spin-orbit coupling).
+      Main configurations: the 3 largest |w_j| >= 0.01 %, then every further |w_j| > 20 %.
+      * = length and velocity forms differ by more than a factor of 3 (tested when f_len or f_vel > 1e-3):
+      the hypervirial relation |p| = dE |mu| does not hold for these approximate states; f is qualitative only.
+
+Computation Completed
+
+*** tstop() called on constlike at Mon Dec 14 13:35:51 2026
+Module time:
+	user time   =       0.04 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
+Total time:
+	user time   =       0.59 seconds =       0.01 minutes
+	system time =       0.05 seconds =       0.00 minutes
+	total time  =          1 seconds =       0.02 minutes
+    R 3.0: E_SA from orbitals mixed inside the roles......................................PASSED
+    R 3.0: FONs from orbitals mixed inside the roles......................................PASSED
+
+    Psi4 stopped on: Monday, 14 December 2026 01:35PM
+    Psi4 wall time for execution: 0:00:00.65
+
+*** Psi4 exiting successfully. Buy a developer a beer!
