@@ -3718,10 +3718,8 @@ void REKS::compute_si() {
         timer_on("REKS: fon_relax");
         ScopedStage _ss_fr(reports(4) ? &post_scf_times_ : nullptr, "fon_relax");
         const int n_run_sectors = static_cast<int>(reel_.fon_state.size());
-        // Convergence rows of the relaxed FON sets: set, geminals, sweeps, last change,
-        // KKT residual; tol = the sweep stopping threshold.
-        std::vector<std::array<std::string, 5>> relax_rows;
-        double relax_tol = 0.0;
+        // Convergence rows of the relaxed FON sets: set, geminals, Newton iterations, KKT residual.
+        std::vector<std::array<std::string, 4>> relax_rows;
         // Occupation table: level 3, or level 2 when n_active <= kFullListMaxActive.
         const bool occ_table = reports(3) || (setup_report && sa_cassette_.n_active_orbitals() <=
                                                                   reks::report::kFullListMaxActive);
@@ -3741,27 +3739,27 @@ void REKS::compute_si() {
             const reks::studio::Cassette& pool = si_pools_[s];
             if (pool.K_indices.empty()) continue;
 
-            // Seed from the sector's SA-converged FON, relax the sector's SI-only
-            // geminals, write back into its snapshot; SA geminals keep their value.
+            // Seed: the sector's SA-converged FON. Only cells of families without SA members are
+            // relaxed; SA-family cells keep their value.
             auto post = s == sector_P ? std::move(env_loop_.relax)
-                                      : reks::fon_relax::optimize(pool, sa_cassette_, s, reel_.fon_state[s],
+                                      : reks::fon_relax::optimize(pool, sa_cassette_, reel_.fon_state[s],
                                                                   reel_.E_L, fon_bound_margin_);
             reel_.fon_state[s].layers = std::move(post.layers);
             for (int gen = 0; gen < reks::studio::kMaxGen; ++gen) {
                 const auto& cv = post.convergence[gen];
-                if (!setup_report || cv.n_groups < 1) continue;
-                std::array<std::string, 5> row{reks::studio::fon_channel_name(gen, s),
-                                               std::to_string(cv.n_geminals),
-                                               std::to_string(cv.sweeps), "", ""};
-                reks::report::append_printf(row[3], "%.1e", cv.max_delta);
-                reks::report::append_printf(row[4], "%.1e", cv.max_residual);
+                if (!setup_report || cv.geminals.empty()) continue;
+                std::array<std::string, 4> row{reks::studio::fon_channel_name(gen, s),
+                                               std::to_string(cv.geminals.size()),
+                                               std::to_string(cv.max_iterations), ""};
+                reks::report::append_printf(row[3], "%.1e", cv.max_residual);
                 // Occupations n_p/n_q/... of each relaxed and each SA FON cell, in window order.
                 const reks::studio::FonFamilies& fam = *reel_.fon_state[s].families;
                 auto occupations = [&](int c, const char* mark) {
                     const int g = fam.slot(gen, c);
                     int k = 0;
-                    for (int c2 = 0; c2 < fam.n_cells(gen); ++c2)
-                        if (fam.slot(gen, c2) == g && fam.cell_root(gen, c2) < fam.cell_root(gen, c)) ++k;
+                    // The cells of one slot ascend by family root.
+                    for (int c2 = 0; c2 < c; ++c2)
+                        if (fam.slot(gen, c2) == g) ++k;
                     relaxed_occ[{g, k}].emplace_back(relax_rows.size(), occ_string(reel_.fon_state[s], gen, g, c) + mark);
                 };
                 if (occ_table) {
@@ -3769,26 +3767,25 @@ void REKS::compute_si() {
                     for (int g : sa_cassette_.geminals_active(s, gen)) occupations(g, "*");
                 }
                 relax_rows.push_back(std::move(row));
-                relax_tol = cv.tol;
             }
         }
         timer_off("REKS: fon_relax");
         setup_line("FON optimization", relax_rows.empty()
-                                           ? std::string("none (no SI-only geminals)")
+                                           ? std::string("none (every family has SA members)")
                                            : std::to_string(relax_rows.size()) + " FON sets, table below");
         if (setup_report && !relax_rows.empty()) {
             std::string head, body;
-            reks::report::append_printf(head, "      %-6s%10s%12s%14s%14s\n", "Set", "Geminals",
-                                        "Iterations", "Last change", "Residual");
+            reks::report::append_printf(head, "      %-6s%10s%12s%14s\n", "Set", "Geminals", "Iterations",
+                                        "Residual");
             for (const auto& r : relax_rows)
-                reks::report::append_printf(body, "      %-6s%10s%12s%14s%14s\n", r[0].c_str(),
-                                            r[1].c_str(), r[2].c_str(), r[3].c_str(), r[4].c_str());
+                reks::report::append_printf(body, "      %-6s%10s%12s%14s\n", r[0].c_str(), r[1].c_str(),
+                                            r[2].c_str(), r[3].c_str());
             std::string rule = reks::report::fitted_rule(head + body);
             std::string buf;
             reks::report::append_subsection(buf, "FON optimization after the SCF");
             buf += head + rule + body + rule;
 
-            // Occupations: one row per relaxed geminal (scheme, orbitals), one column per set.
+            // Occupations: one row per geminal (scheme, orbitals) and family cell, one column per set.
             std::string occ_legend;
             if (occ_table) {
                 size_t occ_w = 0;
@@ -3831,12 +3828,11 @@ void REKS::compute_si() {
                                                 : "");
             }
 
-            std::string tol;
-            reks::report::append_printf(tol, "%.0e", relax_tol);
             reks::report::append_legend(
-                buf, "Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.\n"
-                     "Iterations = passes until no occupation changes by more than " + tol +
-                     ", at most 100; Last change = largest change in the last pass;\nResidual = largest first-order optimality residual." +
+                buf, "FONs of the configuration families without SA members, optimized after the SCF at fixed SA orbitals;\n"
+                     "a geminal counts once per family.\n"
+                     "Iterations = largest number of Newton iterations of a configuration family;\n"
+                     "Residual = largest first-order optimality residual." +
                      occ_legend);
             fon_buf = std::move(buf);
         }
@@ -3964,8 +3960,7 @@ void REKS::compute_si() {
 }
 
 // Sector SI pool: a single cassette is its own union; several are merged, since cross-cassette pairs
-// reach geminals no member does. K order is unobservable (the primary K of a geminal is the minimum
-// reader).
+// reach geminals no member does. K order is unobservable (a family is relaxed on its root).
 void REKS::build_si_pools() {
     const int n_run_sectors = static_cast<int>(reel_.fon_state.size());
     si_pools_.assign(n_run_sectors, reks::studio::Cassette{});
@@ -4269,10 +4264,10 @@ std::tuple<bool, double, double> REKS::env_state_step(bool inner_converged) {
     for (const reks::studio::Cassette* cc : sector_cassettes)
         reks::scf::build_si_microstate_focks(reel_, *cc, sa_cassette_, microstate_energy_constant(),
                                              functional_->needs_xc(), reel_.E_L);
-    env_loop_.relax = reks::fon_relax::optimize(si_pools_[s], sa_cassette_, s, reel_.fon_state[s], reel_.E_L,
-                                                fon_bound_margin_);
+    env_loop_.relax =
+        reks::fon_relax::optimize(si_pools_[s], sa_cassette_, reel_.fon_state[s], reel_.E_L, fon_bound_margin_);
     reel_.fon_state[s].layers = env_loop_.relax.layers;
-    // The relaxed SI-only geminals survive the swap of the staged FONs at the head of the next pass.
+    // The relaxed FON cells survive the swap of the staged FONs at the head of the next pass.
     if (staged_ && s < static_cast<int>(stage_.fons.size()))
         for (int gen = 0; gen < reks::studio::kMaxGen; ++gen)
             for (int g : env_loop_.relax.convergence[gen].geminals)
