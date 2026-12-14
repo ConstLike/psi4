@@ -114,10 +114,10 @@ std::vector<double> sa_occupation_derivs(const studio::Cassette& sa_cassette, co
 
 /// The FON block of the CP-REKS response: the run's variable lists with the
 /// SA-side Hessian H_nn (dense over the free SA variables) and the fon_relax
-/// Jacobian J (nonsymmetric, primary-config rows, relax x relax).
+/// Jacobian J (one symmetric block per FON family).
 /// Flat y-ordering: all SA variables (deck.sa_vars order: gen-major, then
 /// sector, slot and comp ascending) then all relax variables (same order as
-/// deck.relax_vars). Without environment terms H_nn and J couple variables of one
+/// deck.relax_vars). Without environment terms H_nn couples variables of one
 /// sector only: a config reads the snapshot of its own sector. The environment
 /// terms read the SA density of all sectors and couple the SA variables across them.
 struct FonSystem {
@@ -138,19 +138,23 @@ struct FonSystem {
     /// components (>= 2), whose sum the response keeps fixed.
     std::vector<std::vector<int>> sa_facets;
 
-    /// Same for the relax variables of one slot and primary config; positions in `relax`.
-    std::vector<std::vector<int>> relax_facets;
-
     /// LU factor (LAPACK DGETRF, with its pivots) of H_nn restricted to the tangents of
     /// sa_facets, P H_nn P + sum_F u_F u_F^T.
     std::vector<double> H_nn_lu;
     std::vector<int>    H_nn_piv;
 
-    /// Relax Jacobian J[r,s] = dG_r/dn_s, G_r = dH_{K_prim(r)}/dn_r over the
-    /// SI pool of r's sector; row-major |relax| x |relax|. Every entry analytic
-    /// (primary-config second weight derivatives, mixed across DOFs of any
-    /// generations).
-    std::vector<double> J;
+    /// Relax variables of one FON family and their block of the relax Jacobian
+    /// J[r,s] = dG_r/dn_s = d2H_K/dn_r dn_s, G_r = dH_K/dn_r, K = relax_primary[r] the family root.
+    /// K reads the FONs of its own family alone, so J is block-diagonal over the families.
+    struct RelaxBlock {
+        std::vector<int> vars;                   ///< positions in `relax`, ascending
+        std::vector<std::vector<int>> facets;    ///< as sa_facets, positions in vars
+        /// LU factor (DGETRF, with its pivots) of the block restricted to the tangents of facets,
+        /// P J P + sum_F u_F u_F^T.
+        std::vector<double> J_lu;
+        std::vector<int>    piv;
+    };
+    std::vector<RelaxBlock> relax_blocks;
 
     int n_sa() const { return static_cast<int>(sa.size()); }
     int n_relax() const { return static_cast<int>(relax.size()); }
@@ -165,7 +169,7 @@ struct FonSystem {
 /// applied to every occupation of a slot including the dependent one, 2 - sum_comp n;
 /// a dependent occupation on its lower bound makes the slot's sum a facet
 /// (FonSystem::sa_facets) and the components are classified on its tangent.
-/// The relax box is fon_relax's, [fon_margin, 2 - fon_margin] (relax_facets likewise).
+/// The relax box is fon_relax's, [fon_margin, 2 - fon_margin] (RelaxBlock::facets likewise).
 /// relax_pools[s] must be the SI pool of run sector s the energy run's fon_relax used (the
 /// deck derived relax_vars from it); variable (s, ...) is read in fon_state[s]. env (null
 /// without environment terms) adds K_nn to the SA curvatures: to the diagonal and the mixed
@@ -300,19 +304,14 @@ std::vector<std::vector<double>> assemble_Y(const studio::grad::GradDeck& deck,
                                             std::vector<std::vector<double>>* dS_rows = nullptr,
                                             const DressResponse* dress = nullptr);
 
-/// Relax multipliers, solved first (the n_relax Lagrangian row has no Z/y_SA
-/// coupling): y1 = -J^{-T} Y[relax]. Y is the flat assemble_Y vector; returns
-/// y1 of length n_relax (empty when the run has no relax variables).
+/// Relax multipliers y1 = -J^{-T} Y[relax] (the relax rows have no Z/y_SA coupling).
+/// Y is the flat assemble_Y vector; returns y1 of length n_relax (empty without relax variables).
 std::vector<double> solve_relax_multipliers(const FonSystem& fsys,
                                             const std::vector<double>& Y);
 
-/// dG_r/dn_sa: the relax Jacobian rows of every relax variable over the SA variables of its own sector,
-/// row-major n_relax x n_sa (relax_pools[s] the pool fon_relax used in sector s).
-std::vector<double> relax_sa_rows(const FonSystem& fsys, const std::vector<studio::Cassette>& relax_pools,
-                                  const studio::Reel& reel);
-
-/// The FON side of one target's response RHS: Y (assemble_Y with the relax
-/// forcing y1 . dG/dn_sa folded into its SA block) and the relax multipliers y1.
+/// The FON side of one target's response RHS: Y (assemble_Y) and the relax multipliers y1.
+/// The relax rows have no SA column: G_r is a function of the FONs of r's family, a family
+/// with SA members is frozen whole (fon_relax::relax_groups), so dG_r/dn_sa = 0.
 struct FonRhs {
     std::vector<double> Y;
     std::vector<double> y1;
@@ -331,10 +330,8 @@ DressE0 dress_e0_terms(const FonSystem& fsys, const studio::Cassette& sa_cassett
 /// Y and y1 of every solve column: Y_m of each deck target (assemble_Y), plus
 /// pair_Y[p] (full v-range, sa then relax) added to the Y of the deck target
 /// n_targets - n_pairs + p (coupling-pair column p);
-/// for every column y1 = -J^{-T} Y[relax] -> Y[sa] += y1 . dG/dn_sa (the
-/// relax Jacobian rows over the SA variables of the relax variable's sector, same
-/// policy as J). Each target indexes its own entry of si_cassettes; si_results is
-/// in the same order; dG_sa = relax_sa_rows of the run.
+/// y1 = -J^{-T} Y[relax] for every column. Each target indexes its own entry of
+/// si_cassettes; si_results is in the same order.
 /// dress (optional, with e0): per SI cassette its targets' dressing response (null: undressed cassette), the
 /// targets of a cassette in deck order; adds the dressing's FON channels to Y before the relax solve.
 std::vector<FonRhs> assemble_fon_rhs(const studio::grad::GradDeck& deck,
@@ -342,7 +339,6 @@ std::vector<FonRhs> assemble_fon_rhs(const studio::grad::GradDeck& deck,
                                      const std::vector<studio::Cassette>& si_cassettes,
                                      const std::vector<reks::SIResult>& si_results,
                                      const studio::Cassette& sa_cassette,
-                                     const std::vector<double>& dG_sa,
                                      const studio::Reel& reel,
                                      const ActiveEriTiles& active_eri,
                                      double hf_exchange_fraction,
@@ -351,18 +347,18 @@ std::vector<FonRhs> assemble_fon_rhs(const studio::grad::GradDeck& deck,
                                      const DressE0* e0);
 
 /// Per shared determinant D (row d, holders [row[d], row[d+1])), each in-pool
-/// holder h with SI position pos[h], c[h] = c_hD and dc[h * n_var + k] = dc_hD/dn_k
-/// over the FON variables vars, at the snapshot of the cassette's sector (zero for a
+/// holder h with SI position pos[h], c[h] = c_hD and row h of dc = dc_hD/dn_k
+/// over the FON variables vars, at the snapshot of the cassette's sector (no entry for a
 /// variable of another sector). Determinants with fewer than two in-pool holders are
-/// omitted. dS_diag[p * n_var + k] = dS_KK/dn_k of the config at SI position p, from
-/// its diagonal overlap rows (zero for a variable of another sector).
+/// omitted. Row p of dS_diag = dS_KK/dn_k of the config at SI position p, from
+/// its diagonal overlap rows.
 struct ResidualFonTable {
     int n_var = 0;
     std::vector<int64_t> row;
     std::vector<int> pos;
     std::vector<double> c;
-    std::vector<double> dc;
-    std::vector<double> dS_diag;
+    studio::grad::FonRows dc;
+    studio::grad::FonRows dS_diag;
 };
 ResidualFonTable residual_fon_table(const studio::Cassette& si_cassette,
                                     const studio::FONSnapshot& fons,
@@ -370,8 +366,7 @@ ResidualFonTable residual_fon_table(const studio::Cassette& si_cassette,
 
 /// Configuration-function FON weight w of the coupling pair (I, J):
 ///   w_k = sum_D sum_{h != h' in D} a_hI c_hD a_h'J dc_h'D/dn_k + 1/2 sum_K a_KI a_KJ dS_KK/dn_k
-///       = sum_D [ (sum_h a_hI c_hD)(sum_h' a_h'J dc_h'D/dn_k) - sum_h a_hI a_hJ c_hD dc_hD/dn_k ]
-///         + 1/2 sum_K a_KI a_KJ dS_KK/dn_k,
+///       = sum_D sum_h a_hJ (t_D - a_hI c_hD) dc_hD/dn_k + 1/2 sum_K a_KI a_KJ dS_KK/dn_k,   t_D = sum_h a_hI c_hD,
 /// with a_hI = sir.coeffs[I*n_si + pos[h]], n_si = sir.n_states. Length n_var,
 /// indexed like the vars the table was built from.
 std::vector<double> residual_fon_weight(const ResidualFonTable& table,
@@ -749,7 +744,7 @@ struct PolarizerFoldInput {
 /// partners); the range basis of Lambda0 (DGEQP3, rank at roundoff); the fold deck -- the column bra = ket = c_P
 /// for the dES channel s and the transition columns (bra V e_l, ket c_P, E_P) -- through assemble_Y (reads
 /// reel.fock_act) and assemble_X; with relax variables of the sector the relax correction Y_m, Pi_m and the merged
-/// fold columns (PolarizerFold). relax_pools[s]: the pool fon_relax used in sector s; dG_sa: relax_sa_rows.
+/// fold columns (PolarizerFold). relax_pools[s]: the pool fon_relax used in sector s.
 PolarizerFoldInput polarizer_setup(const studio::grad::GradDeck& deck,
                                    int cassette,
                                    int root,
@@ -758,7 +753,6 @@ PolarizerFoldInput polarizer_setup(const studio::grad::GradDeck& deck,
                                    const studio::Cassette& si_cassette,
                                    const studio::Cassette& sa_cassette,
                                    const std::vector<studio::Cassette>& relax_pools,
-                                   const std::vector<double>& dG_sa,
                                    const reks::SIResult& sir,
                                    const studio::Reel& reel,
                                    const EnvFrame& frame,

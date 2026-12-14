@@ -368,30 +368,6 @@ inline void eval_weight_deriv(const BlockPools& bp, int64_t cell_off, int cell_n
     }
 }
 
-// Value and FON derivative of one shared-determinant coefficient c_{K,D}: a palette
-// coefficient times the FON monomial of factor window tm.window,
-//   prod_k factor[factor_ref[k]],  k in [factor_window[w], factor_window[w + 1]).
-template <typename FonsT>
-inline void eval_shared_det_term_jet(const SharedDetTerm& tm, const OccupationFactor* factor,
-                                     const ForPool& factor_ref, const ForPool& factor_window,
-                                     const Coeff* coeff_palette, const FonValue* fon_value,
-                                     const int* fon_value_ref,
-                                     const FonsT& fons, const DerivCtx& ctx,
-                                     int gen, int g, int comp, double& value, double& deriv) {
-    const int64_t lo = factor_window[tm.window];
-    const int64_t hi = factor_window[tm.window + 1];
-    double P = 1.0, dP = 0.0;               // product, d/dx by Horner fold
-    for (int64_t k = lo; k < hi; ++k) {
-        const FacJet j = fon_factor_jet(factor[factor_ref[k]], fon_value,
-                                        fon_value_ref, fons, gen, g, comp, ctx);
-        dP = dP * j.v + P * j.d1;
-        P  = P  * j.v;
-    }
-    const double c = coeff_palette[tm.coeff].coeff;
-    value = c * P;
-    deriv = c * dP;
-}
-
 // d2C_L/(dx_i dx_j) over a weight row's cells; x_i,x_j = FON DOFs (gen_i,g_i,c_i),(gen_j,g_j,c_j).
 template <typename FonsT>
 inline void eval_weight_mixed_deriv(const BlockPools& bp, int64_t cell_off, int cell_n,

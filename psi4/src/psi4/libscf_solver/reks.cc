@@ -4921,12 +4921,11 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
     const std::vector<const reks::DressResponse*>& dress_of = dress_adj.of;
     const reks::cpreks::DressE0* dress_e0_ptr = scalar ? &dress_adj.e0 : nullptr;
 
-    // The FON side of every solve column's RHS: Y, the relax multipliers y1 and the
-    // relax forcing of Y's SA block. A pair column's Y is Y_transition + (E_J - E_I) w.
+    // The FON side of every solve column's RHS: Y and the relax multipliers y1. A pair column's Y is
+    // Y_transition + (E_J - E_I) w.
     ScopedStage _ss_gay(stage_bucket(), "grad_assemble_Y");
-    const std::vector<double> dG_sa = reks::cpreks::relax_sa_rows(fsys, si_pools_, reel_);
     auto fon_rhs = reks::cpreks::assemble_fon_rhs(
-        solve_deck, fsys, si_cassettes_, si_results_, sa_cassette_, dG_sa, reel_,
+        solve_deck, fsys, si_cassettes_, si_results_, sa_cassette_, reel_,
         eri_pool, functional_->x_alpha(), pair_w, &dress_of, dress_e0_ptr);
     _ss_gay.release();
 
@@ -4936,8 +4935,7 @@ std::vector<REKS::SweepTarget> REKS::build_response_data(bool gradient_follows) 
         ScopedStage _ss_gpf(stage_bucket(), "grad_polarizer_setup");
         const int cP = env_pol_.cassette;
         fold_in = reks::cpreks::polarizer_setup(
-            solve_deck, cP, env_pol_.root, fsys, rot, si_cassettes_[cP], sa_cassette_, si_pools_, dG_sa, si_results_[cP],
-            reel_,
+            solve_deck, cP, env_pol_.root, fsys, rot, si_cassettes_[cP], sa_cassette_, si_pools_, si_results_[cP], reel_,
             env_kernel->frame, cache, pol, Ncore_, active_mo_indices_, eri_pool, functional_->x_alpha(),
             options_.get_double("SI_REKS_DAVIDSON_R_CONVERGENCE"), options_.get_double("REKS_GRAD_DEGEN_TOL"));
     }

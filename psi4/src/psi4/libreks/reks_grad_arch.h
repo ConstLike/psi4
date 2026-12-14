@@ -117,7 +117,7 @@ struct FonVarIndex {
 /// Sparse accumulator of a FON derivative over the response variables: out[v]
 /// is the running sum for the variables in `touched` and exactly zero elsewhere.
 /// The term-level scratch (tot, term_vars, win_id, win_fac) belongs to
-/// grad_fon_product_deriv_all; win_fac holds the factor values of its last window.
+/// grad_fon_product_deriv_terms; win_fac holds the factor values of its last window.
 struct FonDerivAcc {
     std::vector<double>  out;
     std::vector<int>     touched;
@@ -146,6 +146,31 @@ struct FonDerivAcc {
             is_touched[v] = 0;
         }
         touched.clear();
+    }
+};
+
+/// Sparse rows of FON derivatives over the response variables: row i holds
+/// d/dx_v = val[e] for v = var[e], e in [off[i], off[i + 1]); a variable without an entry has derivative zero.
+struct FonRows {
+    std::vector<size_t> off{0};
+    std::vector<int>    var;
+    std::vector<double> val;
+
+    void push(int v, double x) {
+        var.push_back(v);
+        val.push_back(x);
+    }
+    /// Closes the row of the entries pushed since the last call.
+    void end_row() { off.push_back(var.size()); }
+    /// y[v] += a * (row i)[v].
+    void add_to(size_t i, double a, double* y) const {
+        for (size_t e = off[i]; e < off[i + 1]; ++e) y[var[e]] += a * val[e];
+    }
+    /// Entry v of row i.
+    double at(size_t i, int v) const {
+        for (size_t e = off[i]; e < off[i + 1]; ++e)
+            if (var[e] == v) return val[e];
+        return 0.0;
     }
 };
 
@@ -314,6 +339,10 @@ void diag_dH_all(const Cassette& cassette, int K,
                  std::vector<double>& dC, std::vector<double>& d2C,
                  double* out);
 
+/// diag_dH_all of every config of the cassette, row i = K_indices[i].
+FonRows diag_dH_rows(const Cassette& cassette, const FONSnapshot& fons, const std::vector<double>& E_L,
+                     const FonVarIndex& index);
+
 /// Factor values (build_fon_cache) and derivatives (build_fon_deriv_cache over an index) of the pool cp
 /// for the FON readers of a cassette's configs: the symbol snapshot for every primary family, the
 /// FamilyFons view for each non-primary one.
@@ -338,11 +367,9 @@ struct ReaderCaches {
 ReaderCaches make_reader_caches(const Cassette& cassette, const coupling::CouplingPools& cp, int n_factor,
                                 const FONSnapshot& fons, const FonVarIndex* index);
 
-/// dS_KK/dx_v of every config of the cassette, config-major out[i * n_var + v], from the config's
-/// diagonal overlap rows at its reader's caches; the variables are those of the index rc was built over.
-std::vector<double> diag_dS_all(const Cassette& cassette,
-                                const coupling::CouplingPools& cp,
-                                const ReaderCaches& rc, int n_var);
+/// dS_KK/dx_v of every config of the cassette, row i = K_indices[i], from the config's diagonal overlap
+/// rows at its reader's caches; the variables are those of the index rc was built over.
+FonRows diag_dS_rows(const Cassette& cassette, const coupling::CouplingPools& cp, const ReaderCaches& rc, int n_var);
 
 /// One response-work unit: a physical root of one SI cassette, or (when
 /// c_bra is set) the directed transition column (I -> J) of a coupling pair.

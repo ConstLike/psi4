@@ -161,13 +161,6 @@ inline void restrict_matrix_to_sum_facet(std::vector<double>& H, int n, const st
         for (int b : F) H[a * n + b] += inv;
 }
 
-/// Newton system restricted to the tangent of the sum facet F:  g <- P g,  H <- P H P + u u^T.
-inline void restrict_to_sum_facet(std::vector<double>& g, std::vector<double>& H, int n,
-                                  const std::vector<int>& F) {
-    project_sum_facet_vector(g, F);
-    restrict_matrix_to_sum_facet(H, n, F);
-}
-
 struct MicroSolverConfig {
     int max_nr_iter = 50;
     int max_ls_iter = 20;

@@ -455,7 +455,9 @@ PolarizerTables polarizer_walk(const studio::Reel&          reel,
             }
         }
         if (b50) {
-            dS = studio::grad::diag_dS_all(si_cassette, cp, rc, n_var);
+            const studio::grad::FonRows dS_rows = studio::grad::diag_dS_rows(si_cassette, cp, rc, n_var);
+            dS.assign(static_cast<size_t>(n) * n_var, 0.0);
+            for (int i = 0; i < n; ++i) dS_rows.add_to(i, 1.0, dS.data() + static_cast<size_t>(i) * n_var);
             de = damping_arg_derivs(n, n_var, inv_S, e_cfg, dH, dS);
         }
     }

@@ -113,6 +113,33 @@ void eval_pair_dS_dn_all(I64Span overlap_ref,
     }
 }
 
+namespace {
+
+// fn(e, v, sum_L dC_L(K)/dx_v E[e][L]) for the variables v of the geminals K reads (config_dep), e in [0, n_E).
+template <class Fn>
+void for_each_diag_dH(const Cassette& cassette, int K, const FONSnapshot& fons, const double* const* E, int n_E,
+                      const FonVarIndex& index, std::vector<double>& dC, std::vector<double>& d2C, Fn&& fn) {
+    const ConfigDepView dep = cassette.config_dep(K);
+    const IntSpan Ls = cassette.config_microstate_writes(K);
+    for (int gen = 0; gen < kMaxGen; ++gen) {
+        for (int g_sym : dep.geminal_reads[gen]) {
+            const int g = fon_cell_of(fons, K, gen, g_sym);
+            for (int comp = 0; comp < index.width[gen][g] - 1; ++comp) {
+                const int v = index.at(gen, g, comp);
+                if (v < 0) continue;
+                cassette.compute_weight_derivs(gen, K, g, comp, fons, dC, d2C);
+                for (int e = 0; e < n_E; ++e) {
+                    double dE = 0.0;
+                    for (int L : Ls) dE += dC[L] * E[e][L];
+                    fn(e, v, dE);
+                }
+            }
+        }
+    }
+}
+
+}  // namespace
+
 void diag_dH_all(const Cassette& cassette, int K,
                  const FONSnapshot& fons,
                  const std::vector<double>& E_L,
@@ -131,23 +158,20 @@ void diag_dH_all(const Cassette& cassette, int K,
                  double* out) {
     const int n_var = index.n_var();
     std::fill(out, out + static_cast<size_t>(n_E) * n_var, 0.0);
-    const ConfigDepView dep = cassette.config_dep(K);
-    const IntSpan Ls = cassette.config_microstate_writes(K);
-    for (int gen = 0; gen < kMaxGen; ++gen) {
-        for (int g_sym : dep.geminal_reads[gen]) {
-            const int g = fon_cell_of(fons, K, gen, g_sym);
-            for (int comp = 0; comp < index.width[gen][g] - 1; ++comp) {
-                const int v = index.at(gen, g, comp);
-                if (v < 0) continue;
-                cassette.compute_weight_derivs(gen, K, g, comp, fons, dC, d2C);
-                for (int e = 0; e < n_E; ++e) {
-                    double dE = 0.0;
-                    for (int L : Ls) dE += dC[L] * E[e][L];
-                    out[static_cast<size_t>(e) * n_var + v] = dE;
-                }
-            }
-        }
+    for_each_diag_dH(cassette, K, fons, E, n_E, index, dC, d2C,
+                     [&](int e, int v, double dE) { out[static_cast<size_t>(e) * n_var + v] = dE; });
+}
+
+FonRows diag_dH_rows(const Cassette& cassette, const FONSnapshot& fons, const std::vector<double>& E_L,
+                     const FonVarIndex& index) {
+    FonRows out;
+    const double* E = E_L.data();
+    std::vector<double> dC, d2C;
+    for (int K : cassette.K_indices) {
+        for_each_diag_dH(cassette, K, fons, &E, 1, index, dC, d2C, [&](int, int v, double dE) { out.push(v, dE); });
+        out.end_row();
     }
+    return out;
 }
 
 ReaderCaches make_reader_caches(const Cassette& cassette, const coupling::CouplingPools& cp, int n_factor,
@@ -181,17 +205,13 @@ ReaderCaches make_reader_caches(const Cassette& cassette, const coupling::Coupli
     return rc;
 }
 
-std::vector<double> diag_dS_all(const Cassette& cassette,
-                                const coupling::CouplingPools& cp,
-                                const ReaderCaches& rc, int n_var) {
-    const int n = static_cast<int>(cassette.K_indices.size());
-    std::vector<double> out(static_cast<size_t>(n) * n_var, 0.0);
+FonRows diag_dS_rows(const Cassette& cassette, const coupling::CouplingPools& cp, const ReaderCaches& rc, int n_var) {
+    FonRows out;
     FonDerivAcc acc(n_var);
-    for (int i = 0; i < n; ++i) {
-        const int K = cassette.K_indices[i];
+    for (int K : cassette.K_indices) {
         eval_pair_dS_dn_all(cassette.config_overlap_rows(K), cp, rc.fac_of(K), rc.dfac_of(K), acc);
-        double* row = out.data() + static_cast<size_t>(i) * n_var;
-        for (int v : acc.touched) row[v] = acc.out[v];
+        for (int v : acc.touched) out.push(v, acc.out[v]);
+        out.end_row();
         acc.clear();
     }
     return out;

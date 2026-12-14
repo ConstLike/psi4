@@ -274,12 +274,6 @@ struct Cassette {
     /// are the holder pairs of one row.
     SharedDets shared_dets() const;
 
-    /// Value and FON derivative of one holder's coefficient:
-    ///   value = c_{config,D}(fons),  deriv = dc_{config,D}/dx,  x the FON DOF
-    /// (gen, g, comp), over the shared-det term the holder K names, read at K's family FONs.
-    void eval_shared_det_coeff_jet(int64_t term, int K, const FONSnapshot& fons,
-                                   int gen, int g, int comp, double& value, double& deriv) const;
-
     /// Diagonal H[K,K] dependencies of config K: the microstate-write indices
     /// (run L) and, via config_dep, also the per-generation geminal-read slots.
     /// Both views stay valid for the cassette's lifetime (mapped blob, or the cassette's

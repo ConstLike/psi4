@@ -831,19 +831,6 @@ SharedDets Cassette::shared_dets() const {
     return catalog_.shared_dets();
 }
 
-// The term comes from shared_dets(), which holds the cassette to one sector, so it is a
-// row of the bound file.
-void Cassette::eval_shared_det_coeff_jet(int64_t term, int K, const FONSnapshot& fons,
-                                         int gen, int g, int comp, double& value, double& deriv) const {
-    const CatalogFile& f = catalog_.file();
-    const DerivCtx dctx = deriv_ctx(fon_delta_, fons, geminal_widths);
-    visit_family_fons(fons, K, [&](const auto& v) {
-        eval_shared_det_term_jet(f.shared_det_term()[term], f.factor(), f.factor_ref(), f.factor_window(),
-                                 f.coeff_palette(), f.fon_value(), f.fon_value_ref(), v, dctx, gen, g, comp, value,
-                                 deriv);
-    });
-}
-
 IntSpan Cassette::config_microstate_writes(int K) const {
     return record_(K).dep.microstate_writes;
 }
