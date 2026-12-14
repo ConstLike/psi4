@@ -30,7 +30,6 @@
 
 #include "reks_math.h"
 #include "reks_report_level.h"
-#include "reks_stage.h"
 #include "psi4/libpsi4util/PsiOutStream.h"
 #include "psi4/libqt/qt.h"
 #include "psi4/psi4-dec.h"
@@ -38,7 +37,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
-#include <cstdint>
 #include <limits>
 #include <string>
 #include <utility>
@@ -446,7 +444,6 @@ TrahSolver::Solution TrahSolver::grow() {
     // At most one product per dimension of the free rotation space.
     const int n_V = n - static_cast<int>(f_.size());
     for (int product = 0; product < n_V && (sol.all_held || sol.res_norm > eta * gn_); ++product) {
-        if (2 * static_cast<std::int64_t>(n) > free_doubles()) collapse(sol);
         // t = -res / (d + sgn(d) (mu + |res| / h)): |t_i| <= h for every component.
         const double shift = sol.mu + sol.res_norm / h_;
         std::vector<double> t(n);
@@ -490,37 +487,6 @@ bool TrahSolver::add(std::vector<double> t) {
     V_.push_back(std::move(t));
     W_.push_back(std::move(Ht));
     return true;
-}
-
-void TrahSolver::collapse(const Solution& sol) {
-    const size_t k = V_.size();
-    if (k <= sol.kept.size() + 2) return;
-    Columns span = {sol.c};
-    span.emplace_back(k, 0.0);
-    span.back().back() = 1.0;
-    span.insert(span.end(), sol.kept.begin(), sol.kept.end());
-    Columns Q;
-    for (std::vector<double>& c : span)
-        if (orthonormalize(Q, c)) Q.push_back(c);
-    auto rotated = [&](const Columns& M) {
-        Columns out;
-        for (const std::vector<double>& c : Q) out.push_back(combine(M, c));
-        return out;
-    };
-    // One after the other: the old columns of V are freed before those of W are formed.
-    V_ = rotated(V_);
-    W_ = rotated(W_);
-    Columns TQ, T;
-    for (const std::vector<double>& c : Q) TQ.push_back(project(T_, c));
-    for (const std::vector<double>& c : Q) T.push_back(project(TQ, c));
-    T_ = std::move(T);
-    Vg_ = project(Q, Vg_);
-    if (!s_old_.empty()) {
-        Vs_ = project(Q, Vs_);
-        Vu_ = project(Q, Vu_);
-        Ws_ = project(Q, Ws_);
-    }
-    for (std::vector<double>& Vf : VF_) Vf = project(Q, Vf);
 }
 
 }  // namespace reks

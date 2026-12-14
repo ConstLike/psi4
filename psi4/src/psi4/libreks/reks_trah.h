@@ -70,7 +70,8 @@ struct TrahPointContext {
 ///   y_i = -sg_i b_i / (|w_i| + mu),   sg_i = -1 uphill, +1 otherwise,   mu >= 0 the smallest with |y| <= h.
 /// The sign of the curvature decides, so at mu = 0 the step is the Newton step whatever the index of the solution.
 /// V grows from gt by residuals of the shifted equations, preconditioned with the signed diagonal of Ht, until
-/// |res| <= eta |gt|, eta = min(0.5, 0.9 (|gt| / |gt_old|)^2) and not below 0.5 tol / |gt|.
+/// |res| <= eta |gt|, eta = min(0.5, 0.9 (|gt| / |gt_old|)^2) and not below 0.5 tol / |gt|. V is never reduced: the
+/// signs of the w_i need all of it.
 ///
 /// Acceptance of the next point: m_i = b_i y_i + w_i y_i^2 / 2,  q = |dE - sum m_i| / sum |m_i| < 1 with the energy
 /// difference dE, or with dE = 1/2 (gt_old + gt_new) . s when the first fails (the Fock matrix of a seminumerical
@@ -160,9 +161,6 @@ class TrahSolver {
     std::vector<double> product(const std::vector<double>& v) const;
     /// Appends t, orthonormalized to V, with its product; false when nothing of it is left.
     bool add(std::vector<double> t);
-    /// V, W <- V Q, W Q with Q an orthonormal basis of the solution, the last vector of V and the kept modes;
-    /// T <- Q^T T Q, and Q^T of the components in V.
-    void collapse(const Solution& sol);
 
     double d_conv_;
     double tol_ = 0.0;

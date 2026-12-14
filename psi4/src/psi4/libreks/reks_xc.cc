@@ -1207,14 +1207,15 @@ PatternResult MicrostateXC::compute_patterns(const MicrostateSet& set, const std
     // carrier patterns' rows. The class weights CW of the swept batches are resident
     // together, bounded by
     //   cw_bound = 2 (n_lead_keys nrow_all + n_rest_keys nrow_car)
-    // and charged to the budget as cw_budget = min(cw_bound, key_budget / 2):
-    //   fit = max(1, (key_budget - cw_budget) / (threads (ne + 2 ng) max_points)).
+    // and charged to the budget, up to half of it or the tables of one key, which are held at any budget:
+    //   per_key = threads (ne + 2 ng) max_points,   cw_budget = min(cw_bound, max(key_budget / 2, per_key)),
+    //   fit = max(1, (key_budget - cw_budget) / per_key).
     const size_t n_lead_keys = n_memo + static_cast<size_t>(n_lead);
     const size_t cw_bound = 2 * (n_lead_keys * nrow_all + (static_cast<size_t>(n_canon) - n_lead_keys) * nrow_car);
-    const size_t cw_budget = std::min(cw_bound, key_budget_doubles / 2);
     const size_t per_key = (size_t)num_threads_ * (ne + 2 * ng) * max_points;
-    const int fit = static_cast<int>(
-        std::min<size_t>(n_canon, std::max<size_t>(1, (key_budget_doubles - cw_budget) / per_key)));
+    const size_t cw_budget = std::min(cw_bound, std::max(key_budget_doubles / 2, per_key));
+    const size_t key_room = key_budget_doubles - std::min(cw_budget, key_budget_doubles);
+    const int fit = static_cast<int>(std::min<size_t>(n_canon, std::max<size_t>(1, key_room / per_key)));
     std::vector<std::pair<int, int>> batch_range;
     auto split = [&](int lo, int hi) {
         if (hi <= lo) return;

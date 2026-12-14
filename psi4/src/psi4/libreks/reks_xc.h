@@ -308,8 +308,8 @@ class MicrostateXC {
     /// patterns without carriers, then the rest) inside one block-outer sweep; the
     /// per-thread functional and coefficient tables hold as many keys as key_budget_doubles
     /// allows (at least one) after the class weights of all batches, which are charged at
-    /// no more than half of it. When they exceed that half, the batches run as consecutive
-    /// groups whose class weights fit, one sweep each.
+    /// no more than half of it or the tables of one key. When they exceed that, the batches
+    /// run as consecutive groups whose class weights fit, one sweep each.
     /// Memo, within memo_budget_doubles: one record of the canonical keys of the
     /// microstates with memo_key_of_L > 0, higher value first (a key takes the highest of
     /// its microstates), set order within a value. With energy_gradient patterns the
