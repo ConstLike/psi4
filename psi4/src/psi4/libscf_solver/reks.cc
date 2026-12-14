@@ -919,6 +919,10 @@ void REKS::guess() {
         }
     }
 
+    // Aufbau occupation of the read columns.
+    nalphapi_[0] = nalpha_;
+    nbetapi_[0] = nbeta_;
+
     format_guess();
     form_D();
 }
@@ -5985,7 +5989,6 @@ void REKS::form_F() {
         double* eps_a = epsilon_a_->pointer(0);
         for (int p = 0; p < N; ++p) eps_a[p] = Fmo[p][p];
         epsilon_b_->copy(*epsilon_a_);
-        find_occupation();
     }
 
     // SC = S*Ca, the AO<-MO map: F_AO = SC F_MO SC^T.
@@ -6478,8 +6481,8 @@ double REKS::compute_E() {
         return nuclearrep_ + one_electron_E + coulomb_E + exchange_E + XC_E + dashD_E;
     }
 
-    double kinetic_E = 2.0 * Da_->vector_dot(T_);
-    energies_["Kinetic"] = kinetic_E;
+    // Kinetic part of E_SA: tr(D_SA T) at its orbitals and FONs.
+    energies_["Kinetic"] = sa_density(Ca_)->vector_dot(T_);
 
     // E_SA = sum over the SCF pool of C_L * E_L (SI-only microstates are not
     // in sa_cassette_.microstates() and so do not contribute).

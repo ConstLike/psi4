@@ -180,6 +180,26 @@ compare_integers(1, int(wfn.has_array_variable("SA-REKS FON")), "REKS(2,2) publi
 e_sa, _ = reks22_hf(h2_read, "6-31g", {"guess": "read"}, restart_file="h2_extras_only.npy")
 compare_values(e_cold, e_sa, 8, "READ extras-only REKS into REKS(2,2) E_SA = SAD E_SA")  #TEST
 
+# H4 REKS(4,4): kinetic part of E_SA, and one SCF iteration on converged orbitals = the converged point.
+# T = dE_SA/ds - E_SA under r -> r / s, basis exponents a -> s^2 a (HF).
+h4_bent = geometry("0 1\nH 0 0 0\nH 0 0 1.5\nH 0.3 0 3.0\nH 0 0.2 4.5\nsymmetry c1\nno_com\nno_reorient", name="h4_bent")
+t_h4_ref = 1.67996566                                               #TEST
+for method in ("hf", "pbe"):
+    point = {}
+    for seed, maxiter in ((None, 100), ("h4_bent.npy", 1)):
+        core.clean()
+        core.clean_options()
+        set_options({"basis": "6-31g", "reference": "reks", "reks": [4, 4], "scf_type": "pk", "dft_grid_name": "sg1",
+                     "si_reks_configs": [], "e_convergence": 10, "d_convergence": 8, "maxiter": maxiter,
+                     "fail_on_maxiter": False, "guess": "read" if seed else "sad"})
+        e_sa, wfn = energy(method, molecule=h4_bent, return_wfn=True, **({"restart_file": seed} if seed else {}))
+        point[maxiter] = (e_sa, wfn.get_energies("Kinetic"), np.array(wfn.epsilon_a()))
+        wfn.to_file("h4_bent")
+    if method == "hf":
+        compare_values(t_h4_ref, point[100][1], 6, "REKS(4,4) kinetic energy of the SA ensemble")  #TEST
+    for k, what in enumerate(("E_SA", "kinetic energy", "orbital energies")):
+        compare_values(point[100][k], point[1][k], 6, f"{method.upper()}, iteration 1 on converged orbitals: {what}")  #TEST
+
 # H2 REKS(2,2) gradient from a READ RHF guess with GUESS_ACTIVE_WINDOW [0, 1]: findif = analytic.
 core.clean()
 core.clean_options()
