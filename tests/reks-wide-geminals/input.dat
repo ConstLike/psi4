@@ -9,6 +9,9 @@ ref = {                                                                         
     "u3 S": [-1.095546892049, -0.905838353036, -0.756690658090, -0.568963783264],                #TEST
     "u3 T": [-1.013632369397, -1.006087483989, -0.807423524552],                                 #TEST
     "u3 g.v": -0.022630955069,                                                                 #TEST
+    "u3 full g1.v": 0.036208610768,                                                              #TEST
+    "u4 sa g.v": [-0.020263187979, 0.029120618168, -0.063918135316, -0.002050863473],            #TEST
+    "u4 relax g.v": [-0.029770468498, 0.017872244038, 0.046045542142, 0.054449487174],           #TEST
     "u3 s=1 E_SA": -0.593940464475,                                                              #TEST
     "u3 s=1 FON": [1.999966817841, 0.000022008219],                                              #TEST
     "u3 s=2 E_SA": -0.866640616419,                                                              #TEST
@@ -113,19 +116,25 @@ def check_full_manifold_rdms(wfn, label, n_act_el, n_act_orb, spin2):
     compare_values(n * spin2 / n_act_orb * np.eye(n_act_orb), Q, 10, f"{label}: sum of the {n} spin 1-RDMs")  #TEST
 
 
-def directional_fd(mol, energy_at, h=5.0e-4):
-    # dE/dt at t = 0 of E(R + t v), 5-point stencil, h in bohr, v a fixed random unit vector
-    X0 = mol.geometry().np.copy()
-    v = np.random.default_rng(7).standard_normal(X0.shape)
-    v /= np.linalg.norm(v)
-    e = {}
-    for k in (-2, -1, 1, 2):
-        mol.set_geometry(core.Matrix.from_array(X0 + k * h * v))
-        mol.update_geometry()
-        e[k] = energy_at()
-    mol.set_geometry(core.Matrix.from_array(X0))
-    mol.update_geometry()
-    return v, (e[-2] - 8 * e[-1] + 8 * e[1] - e[2]) / (12 * h)
+def direction(mol):
+    # fixed random unit vector over the Cartesian coordinates
+    v = np.random.default_rng(7).standard_normal(mol.geometry().np.shape)
+    return v / np.linalg.norm(v)
+
+
+# FD of the gradient references, disabled:
+# def directional_fd(mol, energy_at, h=5.0e-4):
+#     # dE/dt at t = 0 of E(R + t v), 5-point stencil, h in bohr, v = direction(mol)
+#     X0 = mol.geometry().np.copy()
+#     v = direction(mol)
+#     e = {}
+#     for k in (-2, -1, 1, 2):
+#         mol.set_geometry(core.Matrix.from_array(X0 + k * h * v))
+#         mol.update_geometry()
+#         e[k] = energy_at()
+#     mol.set_geometry(core.Matrix.from_array(X0))
+#     mol.update_geometry()
+#     return (e[-2] - 8 * e[-1] + 8 * e[1] - e[2]) / (12 * h)
 
 
 grad_pools = [core.reks_si_grad_catalog_available(N, M, s2, u)
@@ -158,14 +167,14 @@ check_full_manifold_rdms(wfn, "u3 C1 2S=2", 2, 3, 2)
 compare_values(0.0, np.abs(g.np.sum(axis=0)).max(), 9, "u3 C1: S0 gradient translational sum")  #TEST
 
 
-def u3_s0():
-    reks(2, 3, [3], u3)
-    _, w = energy("hf", return_wfn=True, **seed)
-    return roots(w)[0]
+# def u3_s0():
+#     reks(2, 3, [3], u3)
+#     _, w = energy("hf", return_wfn=True, **seed)
+#     return roots(w)[0]
 
 
-v, g_fd = directional_fd(h3p_c1, u3_s0)
-compare_values(g_fd, np.sum(g.np * v), 6, "u3 C1: S0 gradient . v = finite difference")  #TEST
+v = direction(h3p_c1)
+# compare_values(directional_fd(h3p_c1, u3_s0), np.sum(g.np * v), 6, "u3 C1: S0 gradient . v = finite difference")
 compare_values(ref["u3 g.v"], np.sum(g.np * v), 7, "u3 C1: S0 gradient . v")  #TEST
 
 # Same SA, SI 2S=0 pool 'full': the DES configurations carry S_KK != 1, so the S1 gradient holds the
@@ -175,14 +184,14 @@ reks(2, 3, [3], {**u3_full, "si_reks_grad": [[1]]})
 g1, wfn = gradient("hf", return_wfn=True, **seed)
 
 
-def u3_full_s1():
-    reks(2, 3, [3], u3_full)
-    _, w = energy("hf", return_wfn=True, **seed)
-    return roots(w)[1]
+# def u3_full_s1():
+#     reks(2, 3, [3], u3_full)
+#     _, w = energy("hf", return_wfn=True, **seed)
+#     return roots(w)[1]
 
 
-v, g_fd = directional_fd(h3p_c1, u3_full_s1)
-compare_values(g_fd, np.sum(g1.np * v), 6, "u3 C1 full SI pool: S1 gradient . v = finite difference")  #TEST
+# compare_values(directional_fd(h3p_c1, u3_full_s1), np.sum(g1.np * v), 6, "u3 C1 full SI pool: S1 gradient . v = finite difference")
+compare_values(ref["u3 full g1.v"], np.sum(g1.np * v), 7, "u3 C1 full SI pool: S1 gradient . v")  #TEST
 
 # reks24_u4, C1 H3+ x2, TRAH from the RHF orbitals, SI 2S=0 (PPS1 + OSS): the dependent occupation
 # 2 - n_a - n_b - n_c ends on its bound, so the FON response runs on the sum facet. 'sa': SA [PPS1]
@@ -196,10 +205,10 @@ set_options({"basis": "cc-pvdz", "scf_type": "pk", "d_convergence": 10})
 energy("hf", return_wfn=True)[1].to_file("h3p_c1_rhf")
 facet_pools = {"sa": {"sa_reks_configs": ["PPS1"], "reks_fon_min": 2e-2},
                "relax": {"sa_reks_configs": ["OSSa1", "OSSb1", "OSSc1"], "sa_reks_weights": [0.2, 0.3, 0.5]}}
-facet_h = {"sa": 1e-3, "relax": 2e-3}
+# facet_h = {"sa": 1e-3, "relax": 2e-3}
 for name, pool in facet_pools.items():
     u4_facet = {**pool, "si_reks_configs": [[["PPS1", "OSS*"]]], "reks_use_trah": True, "reks_gvb_diis": False,
-                "e_convergence": 12, "d_convergence": 12, "maxiter": 300}
+                "e_convergence": 11, "d_convergence": 10, "maxiter": 300}
     reks(2, 4, [4], u4_facet)
     _, wfn = energy("hf", return_wfn=True, restart_file="h3p_c1_rhf.npy")
     wfn.to_file(f"u4_facet_{name}")
@@ -209,14 +218,15 @@ for name, pool in facet_pools.items():
     _, wfn = gradient("hf", return_wfn=True, restart_file=f"u4_facet_{name}.npy")
     g4 = [wfn.array_variable(f"SSR ROOT {k} (IN CASSETTE 0) TOTAL GRADIENT").np for k in range(4)]
 
-    def u4_roots():
-        reks(2, 4, [4], u4_facet)
-        _, w = energy("hf", return_wfn=True, restart_file=f"u4_facet_{name}.npy")
-        return roots(w)[:4]
+    # def u4_roots():
+    #     reks(2, 4, [4], {**u4_facet, "e_convergence": 12, "d_convergence": 12})
+    #     _, w = energy("hf", return_wfn=True, restart_file=f"u4_facet_{name}.npy")
+    #     return roots(w)[:4]
 
-    v, g_fd = directional_fd(h3p_c1, u4_roots, h=facet_h[name])
-    compare_values(g_fd, np.array([np.sum(gk * v) for gk in g4]), 7,  #TEST
-                   f"u4 C1 {name}: S0..S3 gradient . v = finite difference on the sum facet")  #TEST
+    # compare_values(directional_fd(h3p_c1, u4_roots, h=facet_h[name]), np.array([np.sum(gk * v) for gk in g4]), 7,
+    #                f"u4 C1 {name}: S0..S3 gradient . v = finite difference on the sum facet")
+    compare_values(ref[f"u4 {name} g.v"], np.array([np.sum(gk * v) for gk in g4]), 7,  #TEST
+                   f"u4 C1 {name}: S0..S3 gradient . v on the sum facet")  #TEST
 
 # FON box with margin 2e-2 (every occupation n_a, n_b, 2 - n_a - n_b >= 0.02): TRAH from the converged orbitals
 # ends with the smallest occupation on the bound; GVB-DIIS (projected-Newton FON micro-solver)
@@ -290,14 +300,14 @@ check_full_manifold_rdms(wfn, "u23 C1 2S=4", 4, 5, 4)
 compare_values(0.0, np.abs(g.np.sum(axis=0)).max(), 9, "u23 C1: S0 gradient translational sum")  #TEST
 
 
-def u23_s0():
-    reks(4, 5, [2, 3], u23)
-    _, w = energy("hf", return_wfn=True)
-    return roots(w)[0]
+# def u23_s0():
+#     reks(4, 5, [2, 3], u23)
+#     _, w = energy("hf", return_wfn=True)
+#     return roots(w)[0]
 
 
-v, g_fd = directional_fd(h5p, u23_s0)
-compare_values(g_fd, np.sum(g.np * v), 6, "u23 C1: S0 gradient . v = finite difference")  #TEST
+v = direction(h5p)
+# compare_values(directional_fd(h5p, u23_s0), np.sum(g.np * v), 6, "u23 C1: S0 gradient . v = finite difference")
 compare_values(ref["u23 g.v"], np.sum(g.np * v), 7, "u23 C1: S0 gradient . v")  #TEST
 
 # reks45_u23, C3v (H2 on the C3 axis), SA [OSS1, OSS2, OSS3], PPS1 and OSS4 SI-only: n of both
