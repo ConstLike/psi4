@@ -1,9 +1,9 @@
 
     -----------------------------------------------------------------------
           Psi4: An Open-Source Ab Initio Electronic Structure Package
-                               Psi4 1.12a1.dev730 
+                               Psi4 1.12a1.dev744 
 
-                         Git: Rev {kk/reks.v42} ba5f806 
+                         Git: Rev {kk/reks.v42} a8091e0 
 
 
     D. G. A. Smith, L. A. Burns, A. C. Simmonett, R. M. Parrish,
@@ -32,9 +32,9 @@
     -----------------------------------------------------------------------
 
 
-    Psi4 started on: Sunday, 13 December 2026 12:13AM
+    Psi4 started on: Tuesday, 15 December 2026 08:48PM
 
-    Process ID: 75176
+    Process ID: 57825
     Host:       constlike
     PSIDATADIR: /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4
     Memory:     500.0 MiB
@@ -115,7 +115,7 @@ def reks(options, fn=energy):
     core.clean_options()
     h4()
     set_options({"basis": "6-31g", "reference": "reks", "reks": [N, N], "scf_type": "pk",
-                 "e_convergence": 12, "d_convergence": 10, "guess": "read",
+                 "e_convergence": 11, "d_convergence": 10, "guess": "read",
                  "reks_use_trah": False, "reks_gvb_diis": True, "reks_report_level": 3,
                  "sa_reks_configs": ["PPS1", "OSS1", "OSS2"], "sa_reks_extra": [[1, 1, 1, 1, 0, 0, 0, 0]],
                  "si_reks_2spin": SPINS, "si_reks_configs": [[["full"]] for _ in SPINS],
@@ -327,7 +327,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sun Dec 13 00:13:05 2026
+*** at Tue Dec 15 20:48:10 2026
 
    => Loading Basis Set <=
 
@@ -504,19 +504,19 @@ Properties computed using the SCF density matrix
 
  ------------------------------------------------------------------------------------
 
-*** tstop() called on constlike at Sun Dec 13 00:13:06 2026
+*** tstop() called on constlike at Tue Dec 15 20:48:11 2026
 Module time:
-	user time   =       0.24 seconds =       0.00 minutes
-	system time =       0.04 seconds =       0.00 minutes
+	user time   =       0.25 seconds =       0.00 minutes
+	system time =       0.05 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       0.24 seconds =       0.00 minutes
-	system time =       0.04 seconds =       0.00 minutes
+	user time   =       0.25 seconds =       0.00 minutes
+	system time =       0.05 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_asym_seed.npy> to </tmp/output.h4_asym.75176.180.npy> for internal processing
+ Copying restart file <h4_asym_seed.npy> to </tmp/output.h4_asym.57825.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -525,7 +525,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sun Dec 13 00:13:06 2026
+*** at Tue Dec 15 20:48:11 2026
 
    => Loading Basis Set <=
 
@@ -576,7 +576,7 @@ Scratch directory: /tmp/
   MOM disabled.
   Fractional occupation disabled.
   Guess Type is READ.
-  Energy threshold   = 1.00e-12
+  Energy threshold   = 1.00e-11
   Density threshold  = 1.00e-10
   Integral threshold = 1.00e-12
 
@@ -753,7 +753,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h4_asym.75176.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4_asym.57825.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -873,12 +873,12 @@ Scratch directory: /tmp/
 
    => FON optimization after the SCF <=
 
-      Set     Geminals  Iterations   Last change      Residual
-      --------------------------------------------------------
-      n              2           2       0.0e+00       0.0e+00
-      m              2           2       0.0e+00       0.0e+00
-      mt1            4           2       0.0e+00       1.9e-11
-      --------------------------------------------------------
+      Set     Geminals  Iterations      Residual
+      ------------------------------------------
+      n              2           1       0.0e+00
+      m              2           1       0.0e+00
+      mt1            4           7       1.9e-11
+      ------------------------------------------
 
       Scheme  Geminal     n                   m                   mt1
       -----------------------------------------------------------------------------
@@ -887,8 +887,9 @@ Scratch directory: /tmp/
            1  (a,c)       2.000000/0.000000   2.000000/0.000000   2.000000/0.000000
            1  (b,d)       2.000000/0.000000   2.000000/0.000000   2.000000/0.000000
       -----------------------------------------------------------------------------
-      Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
+      FONs of the configuration families without SA members, optimized after the SCF at fixed SA orbitals;
+      a geminal counts once per family.
+      Iterations = largest number of Newton iterations of a configuration family;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -1071,19 +1072,19 @@ Computation Completed
       Primary references of the REKS/SSR methods used in this run and, under Analysis, of the analysis
       methods whose tables were printed (ACS style).
 
-*** tstop() called on constlike at Sun Dec 13 00:13:06 2026
+*** tstop() called on constlike at Tue Dec 15 20:48:11 2026
 Module time:
-	user time   =       0.04 seconds =       0.00 minutes
+	user time   =       0.03 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.31 seconds =       0.01 minutes
-	system time =       0.04 seconds =       0.00 minutes
+	user time   =       0.30 seconds =       0.01 minutes
+	system time =       0.05 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_asym_seed.npy> to </tmp/output.h4_asym.75176.180.npy> for internal processing
+ Copying restart file <h4_asym_seed.npy> to </tmp/output.h4_asym.57825.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -1092,7 +1093,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sun Dec 13 00:13:06 2026
+*** at Tue Dec 15 20:48:11 2026
 
    => Loading Basis Set <=
 
@@ -1143,7 +1144,7 @@ Scratch directory: /tmp/
   MOM disabled.
   Fractional occupation disabled.
   Guess Type is READ.
-  Energy threshold   = 1.00e-12
+  Energy threshold   = 1.00e-11
   Density threshold  = 1.00e-10
   Integral threshold = 1.00e-12
 
@@ -1320,7 +1321,7 @@ Scratch directory: /tmp/
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h4_asym.75176.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4_asym.57825.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -1441,12 +1442,12 @@ Scratch directory: /tmp/
 
    => FON optimization after the SCF <=
 
-      Set     Geminals  Iterations   Last change      Residual
-      --------------------------------------------------------
-      n              2           2       0.0e+00       0.0e+00
-      m              2           2       0.0e+00       0.0e+00
-      mt1            4           2       0.0e+00       1.9e-11
-      --------------------------------------------------------
+      Set     Geminals  Iterations      Residual
+      ------------------------------------------
+      n              2           1       0.0e+00
+      m              2           1       0.0e+00
+      mt1            4           7       1.9e-11
+      ------------------------------------------
 
       Scheme  Geminal     n                   m                   mt1
       -----------------------------------------------------------------------------
@@ -1455,8 +1456,9 @@ Scratch directory: /tmp/
            1  (a,c)       2.000000/0.000000   2.000000/0.000000   2.000000/0.000000
            1  (b,d)       2.000000/0.000000   2.000000/0.000000   2.000000/0.000000
       -----------------------------------------------------------------------------
-      Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
+      FONs of the configuration families without SA members, optimized after the SCF at fixed SA orbitals;
+      a geminal counts once per family.
+      Iterations = largest number of Newton iterations of a configuration family;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -1640,14 +1642,14 @@ Computation Completed
       Primary references of the REKS/SSR methods used in this run and, under Analysis, of the analysis
       methods whose tables were printed (ACS style).
 
-*** tstop() called on constlike at Sun Dec 13 00:13:06 2026
+*** tstop() called on constlike at Tue Dec 15 20:48:11 2026
 Module time:
 	user time   =       0.03 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.37 seconds =       0.01 minutes
-	system time =       0.04 seconds =       0.00 minutes
+	user time   =       0.35 seconds =       0.01 minutes
+	system time =       0.05 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
     2S=0: dressed SI energies.............................................................PASSED
     2S=2: dressed SI energies.............................................................PASSED
@@ -1663,7 +1665,7 @@ Total time:
 
 Scratch directory: /tmp/
  Found user provided orbital data. Setting orbital guess to READ 
- Copying restart file <h4_asym_seed.npy> to </tmp/output.h4_asym.75176.180.npy> for internal processing
+ Copying restart file <h4_asym_seed.npy> to </tmp/output.h4_asym.57825.180.npy> for internal processing
    => Libint2 <=
 
     Primary   basis highest AM E, G, H:  6, 6, 3
@@ -1672,7 +1674,7 @@ Scratch directory: /tmp/
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sun Dec 13 00:13:06 2026
+*** at Tue Dec 15 20:48:11 2026
 
    => Loading Basis Set <=
 
@@ -1723,7 +1725,7 @@ Scratch directory: /tmp/
   MOM disabled.
   Fractional occupation disabled.
   Guess Type is READ.
-  Energy threshold   = 1.00e-12
+  Energy threshold   = 1.00e-11
   Density threshold  = 1.00e-10
   Integral threshold = 1.00e-12
 
@@ -1801,7 +1803,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sun Dec 13 00:13:06 2026
+*** at Tue Dec 15 20:48:11 2026
 
    => Loading Basis Set <=
 
@@ -1852,7 +1854,7 @@ gradient() will perform analytic gradient computation.
   MOM disabled.
   Fractional occupation disabled.
   Guess Type is READ.
-  Energy threshold   = 1.00e-12
+  Energy threshold   = 1.00e-11
   Density threshold  = 1.00e-10
   Integral threshold = 1.00e-12
 
@@ -2044,7 +2046,7 @@ gradient() will perform analytic gradient computation.
     Keyword: BASIS
     atoms 1-4 entry H          line    26 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g.gbs 
 
-  Reading orbitals from file /tmp/output.h4_asym.75176.180.npy, no projection.
+  Reading orbitals from file /tmp/output.h4_asym.57825.180.npy, no projection.
 
   ==> Integral Setup <==
 
@@ -2165,12 +2167,12 @@ gradient() will perform analytic gradient computation.
 
    => FON optimization after the SCF <=
 
-      Set     Geminals  Iterations   Last change      Residual
-      --------------------------------------------------------
-      n              2           2       0.0e+00       0.0e+00
-      m              2           2       0.0e+00       0.0e+00
-      mt1            4           2       0.0e+00       1.9e-11
-      --------------------------------------------------------
+      Set     Geminals  Iterations      Residual
+      ------------------------------------------
+      n              2           1       0.0e+00
+      m              2           1       0.0e+00
+      mt1            4           7       1.9e-11
+      ------------------------------------------
 
       Scheme  Geminal     n                   m                   mt1
       -----------------------------------------------------------------------------
@@ -2179,8 +2181,9 @@ gradient() will perform analytic gradient computation.
            1  (a,c)       2.000000/0.000000   2.000000/0.000000   2.000000/0.000000
            1  (b,d)       2.000000/0.000000   2.000000/0.000000   2.000000/0.000000
       -----------------------------------------------------------------------------
-      Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
+      FONs of the configuration families without SA members, optimized after the SCF at fixed SA orbitals;
+      a geminal counts once per family.
+      Iterations = largest number of Newton iterations of a configuration family;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
 
@@ -2364,7 +2367,7 @@ gradient() will perform analytic gradient computation.
          3     3.840e-06     6.034e-06        4       0.00
          4     8.222e-08     1.492e-07        4       0.00
          5     2.697e-09     5.081e-09        4       0.00
-         6     1.020e-17     1.938e-17        0       0.00
+         6     1.842e-17     3.002e-17        0       0.00
       ----------------------------------------------------
       Z-vectors converged in 6 iterations.
 
@@ -2470,18 +2473,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Sun Dec 13 00:13:06 2026
+*** tstop() called on constlike at Tue Dec 15 20:48:11 2026
 Module time:
 	user time   =       0.03 seconds =       0.00 minutes
 	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.45 seconds =       0.01 minutes
+	user time   =       0.44 seconds =       0.01 minutes
 	system time =       0.05 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
 
 *** tstart() called on constlike
-*** at Sun Dec 13 00:13:06 2026
+*** at Tue Dec 15 20:48:11 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -2723,7 +2726,7 @@ Total time:
       H3       0.000025770128     0.000025583679    -0.001565404251
       H4      -0.000028101301    -0.000022476773     0.001685997467
       -------------------------------------------------------------
-      max |g| = 2.203e-03 Eh/a0   rms |g| = 1.099e-03 Eh/a0   |sum over atoms| = 6.8e-17 Eh/a0
+      max |g| = 2.203e-03 Eh/a0   rms |g| = 1.099e-03 Eh/a0   |sum over atoms| = 1.1e-16 Eh/a0
       g = dE/dR of the state per atom (Eh/a0); force = -g.
     -- channel Nuclear --
 
@@ -2778,7 +2781,7 @@ Total time:
       H3      -0.000024308663     0.000002391586     0.001373122262
       H4       0.000014071345     0.000011256982    -0.000844298831
       -------------------------------------------------------------
-      max |g| = 1.663e-03 Eh/a0   rms |g| = 7.447e-04 Eh/a0   |sum over atoms| = 8.7e-17 Eh/a0
+      max |g| = 1.663e-03 Eh/a0   rms |g| = 7.447e-04 Eh/a0   |sum over atoms| = 1.0e-16 Eh/a0
       g = dE/dR of the state per atom (Eh/a0); force = -g.
     -- channel Nuclear --
 
@@ -2833,7 +2836,7 @@ Total time:
       H3      -0.000020428603     0.000011598445     0.001116558390
       H4       0.000007330091     0.000005865171    -0.000439809682
       -------------------------------------------------------------
-      max |g| = 1.185e-03 Eh/a0   rms |g| = 5.088e-04 Eh/a0   |sum over atoms| = 7.1e-17 Eh/a0
+      max |g| = 1.185e-03 Eh/a0   rms |g| = 5.088e-04 Eh/a0   |sum over atoms| = 9.0e-17 Eh/a0
       g = dE/dR of the state per atom (Eh/a0); force = -g.
     -- channel Core --
 
@@ -2944,14 +2947,14 @@ Total time:
       Primary references of the REKS/SSR methods used in this run and, under Analysis, of the analysis
       methods whose tables were printed (ACS style).
 
-*** tstop() called on constlike at Sun Dec 13 00:13:06 2026
+*** tstop() called on constlike at Tue Dec 15 20:48:11 2026
 Module time:
 	user time   =       0.00 seconds =       0.00 minutes
-	system time =       0.00 seconds =       0.00 minutes
+	system time =       0.01 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       0.46 seconds =       0.01 minutes
-	system time =       0.05 seconds =       0.00 minutes
+	user time   =       0.44 seconds =       0.01 minutes
+	system time =       0.06 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
     dressed S0 gradient...................................................................PASSED
     dressed S0 relaxed dipole.............................................................PASSED
@@ -2972,7 +2975,7 @@ gradient() will perform analytic gradient computation.
     Solid Harmonics ordering:            Gaussian
 
 *** tstart() called on constlike
-*** at Sun Dec 13 00:13:06 2026
+*** at Tue Dec 15 20:48:11 2026
 
    => Loading Basis Set <=
 
@@ -3249,7 +3252,7 @@ gradient() will perform analytic gradient computation.
     atoms 1-2 entry C          line   111 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
     atoms 3-6 entry H          line    44 file /Users/stan/Codebase/psi4_dir/kkWork/build/stage/share/psi4/basis/6-31g_d_.gbs 
 
-  Reading orbitals from file /tmp/output.c2h4_asym.75176.180.npy, following orbitals to the new
+  Reading orbitals from file /tmp/output.c2h4_asym.57825.180.npy, following orbitals to the new
   geometry (diabatic transport: fixed MO coefficients + block Lowdin).
 
   ==> Integral Setup <==
@@ -3403,11 +3406,11 @@ gradient() will perform analytic gradient computation.
 
    => FON optimization after the SCF <=
 
-      Set     Geminals  Iterations   Last change      Residual
-      --------------------------------------------------------
-      n              2           2       0.0e+00       3.0e-11
-      m              2           2       0.0e+00       1.9e-07
-      --------------------------------------------------------
+      Set     Geminals  Iterations      Residual
+      ------------------------------------------
+      n              2          12       3.0e-11
+      m              2          12       1.9e-07
+      ------------------------------------------
 
       Scheme  Geminal     n                   m
       ----------------------------------------------------------
@@ -3416,8 +3419,9 @@ gradient() will perform analytic gradient computation.
            1  (a,c)       2.000000/0.000000   2.000000/0.000000
            1  (b,d)       1.999648/0.000352   1.999842/0.000158
       ----------------------------------------------------------
-      Geminals entering only SI configurations, FONs optimized after the SCF at fixed SA orbitals.
-      Iterations = passes until no occupation changes by more than 1e-07, at most 100; Last change = largest change in the last pass;
+      FONs of the configuration families without SA members, optimized after the SCF at fixed SA orbitals;
+      a geminal counts once per family.
+      Iterations = largest number of Newton iterations of a configuration family;
       Residual = largest first-order optimality residual.
       Second table: n_p/n_q of each geminal (p,q) per FON set; * = SA geminal, optimized in the SCF.
   Dressing:  E0 = E_PPS = -78.2611103665, 8 Q determinants (y != 0 single transfers) in 2 blocks, min |E0 - lambda(H_QQ)| = 0.050969
@@ -3582,18 +3586,18 @@ gradient() will perform analytic gradient computation.
          1     4.210e-02     5.185e-02        3       0.02
          2     1.614e-02     1.870e-02        3       0.03
          3     7.738e-03     1.357e-02        3       0.05
-         4     4.348e-03     7.204e-03        3       0.07
+         4     4.348e-03     7.204e-03        3       0.06
          5     1.792e-03     2.623e-03        3       0.08
          6     5.204e-04     9.034e-04        3       0.10
-         7     1.031e-04     1.529e-04        3       0.12
-         8     2.127e-05     2.480e-05        3       0.14
+         7     1.031e-04     1.529e-04        3       0.11
+         8     2.127e-05     2.480e-05        3       0.13
          9     3.825e-06     4.843e-06        3       0.15
-        10     6.537e-07     8.171e-07        3       0.17
-        11     9.025e-08     1.153e-07        3       0.19
-        12     1.175e-08     1.596e-08        3       0.20
-        13     1.623e-09     2.272e-09        3       0.22
-        14     1.725e-10     2.427e-10        2       0.24
-        15     2.962e-11     3.299e-11        0       0.25
+        10     6.537e-07     8.171e-07        3       0.16
+        11     9.025e-08     1.153e-07        3       0.18
+        12     1.175e-08     1.596e-08        3       0.19
+        13     1.623e-09     2.272e-09        3       0.21
+        14     1.725e-10     2.427e-10        2       0.22
+        15     2.962e-11     3.299e-11        0       0.24
       ----------------------------------------------------
       Z-vectors converged in 15 iterations.
 
@@ -3662,18 +3666,18 @@ gradient() will perform analytic gradient computation.
 
 Computation Completed
 
-*** tstop() called on constlike at Sun Dec 13 00:13:07 2026
+*** tstop() called on constlike at Tue Dec 15 20:48:12 2026
 Module time:
-	user time   =       1.42 seconds =       0.02 minutes
+	user time   =       1.37 seconds =       0.02 minutes
 	system time =       0.02 seconds =       0.00 minutes
 	total time  =          1 seconds =       0.02 minutes
 Total time:
-	user time   =       1.91 seconds =       0.03 minutes
-	system time =       0.07 seconds =       0.00 minutes
+	user time   =       1.84 seconds =       0.03 minutes
+	system time =       0.08 seconds =       0.00 minutes
 	total time  =          2 seconds =       0.03 minutes
 
 *** tstart() called on constlike
-*** at Sun Dec 13 00:13:07 2026
+*** at Tue Dec 15 20:48:12 2026
 
 
   ==> SI-SA-REKS analytic gradient: targets <==
@@ -3694,7 +3698,7 @@ Total time:
     wK tasked:                  No
     OpenMP threads:              1
     Integrals threads:           1
-    Memory [MiB]:              355
+    Memory [MiB]:              361
     Schwarz Cutoff:          0E+00
     Fitting Condition:       1E-10
 
@@ -3722,7 +3726,7 @@ Total time:
       H5      -0.019338071649     0.009668451107    -0.003156985584
       H6      -0.030418217671     0.008312850294    -0.028942316504
       -------------------------------------------------------------
-      max |g| = 5.323e-02 Eh/a0   rms |g| = 2.250e-02 Eh/a0   |sum over atoms| = 1.9e-14 Eh/a0
+      max |g| = 5.323e-02 Eh/a0   rms |g| = 2.250e-02 Eh/a0   |sum over atoms| = 4.3e-14 Eh/a0
       g = dE/dR of the state per atom (Eh/a0); force = -g.
 
   ==> Gradient of S1, cassette 0 <==
@@ -3739,7 +3743,7 @@ Total time:
       H5      -0.019803095783     0.002410766016     0.009431487526
       H6      -0.028834316178     0.001155606780    -0.018293704820
       -------------------------------------------------------------
-      max |g| = 4.970e-02 Eh/a0   rms |g| = 1.625e-02 Eh/a0   |sum over atoms| = 4.6e-14 Eh/a0
+      max |g| = 4.970e-02 Eh/a0   rms |g| = 1.625e-02 Eh/a0   |sum over atoms| = 3.4e-14 Eh/a0
       g = dE/dR of the state per atom (Eh/a0); force = -g.
 
   ==> NAC S0/S1, cassette 0 <==
@@ -3758,7 +3762,7 @@ Total time:
       -------------------------------------------------------------
       |d_01| = 4.000e-01 1/a0   |E(S1) - E(S0)| |d_01| = 4.895e-02 Eh/a0
       sum over atoms of d_01       = ( 2.746e-03,  1.218e-03,  4.710e-03) 1/a0
-      -p from the velocity moments = ( 2.746e-03,  1.218e-03,  4.710e-03) 1/a0   consistent (deviation 1.5e-14)
+      -p from the velocity moments = ( 2.746e-03,  1.218e-03,  4.710e-03) 1/a0   consistent (deviation 1.9e-14)
       d_01 = <S0|d/dR S1> of the SI states,  d_10 = -d_01.
       sum_A d_01(A) = <S0| sum_A d/dR_A |S1> = -<S0| sum_i nabla_i |S1> = -p_01; A = atoms, i = electrons.
 
@@ -3778,13 +3782,13 @@ Total time:
 
       Returned gradient of S0 (cassette 0).
 
-*** tstop() called on constlike at Sun Dec 13 00:13:07 2026
+*** tstop() called on constlike at Tue Dec 15 20:48:12 2026
 Module time:
-	user time   =       0.10 seconds =       0.00 minutes
-	system time =       0.01 seconds =       0.00 minutes
+	user time   =       0.09 seconds =       0.00 minutes
+	system time =       0.00 seconds =       0.00 minutes
 	total time  =          0 seconds =       0.00 minutes
 Total time:
-	user time   =       2.01 seconds =       0.03 minutes
+	user time   =       1.93 seconds =       0.03 minutes
 	system time =       0.08 seconds =       0.00 minutes
 	total time  =          2 seconds =       0.03 minutes
     BHHLYP/DF dressed S0, S1 energies.....................................................PASSED
@@ -3794,7 +3798,7 @@ Total time:
     BHHLYP/DF dressed S1 relaxed dipole...................................................PASSED
     BHHLYP/DF dressed S0-S1 NAC...........................................................PASSED
 
-    Psi4 stopped on: Sunday, 13 December 2026 12:13AM
-    Psi4 wall time for execution: 0:00:02.12
+    Psi4 stopped on: Tuesday, 15 December 2026 08:48PM
+    Psi4 wall time for execution: 0:00:02.04
 
 *** Psi4 exiting successfully. Buy a developer a beer!
