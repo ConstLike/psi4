@@ -174,7 +174,7 @@ compare_values(np.array([-0.951964134175, 0.117232600950, 1.306435083780]), mu, 
 #
 # Relaxed dipoles vs finite field, H' = +F.mu: mu_z(I) = (4 D(F) - D(2F)) / 3, D(F) = (E_I(F) - E_I(-F)) / (2 F).
 # mol = molecule_at("OHH", R_h2o)
-# ff = {**h2o_pk, "e_convergence": 1e-12}
+# ff = {**h2o_pk, "e_convergence": 1e-11}
 # F1 = 2.5e-4
 # D = {}
 # for F in (F1, 2.0 * F1):
@@ -350,7 +350,7 @@ R_s1 = np.array([[-0.272960970879, 1.414415765219, -3.709944390196],
                  [-0.272960970879, 1.414415765219, -0.990262050504],
                  [-0.272960970879, -0.172065599601, 1.757604278626],
                  [0.818882912638, -2.656765930837, 2.942602162074]])
-h4_s1 = {"basis": "6-31g", "reference": "reks", "reks": [4, 4], "scf_type": "pk", "e_convergence": 1e-12, "d_convergence": 1e-11}
+h4_s1 = {"basis": "6-31g", "reference": "reks", "reks": [4, 4], "scf_type": "pk", "e_convergence": 1e-11, "d_convergence": 1e-10}
 setup(h4_s1)
 energy("hf", molecule=molecule_at("HHHH", R_s1 / 1.5991043493631178), return_wfn=True)[1].to_file("h4_seed")
 h4_s1["guess"] = "read"

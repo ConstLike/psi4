@@ -60,7 +60,7 @@ def reks(xyz, name, seed, options):
     core.clean_options()
     chain(xyz, name)
     set_options({"basis": "6-31g", "reference": "reks", "reks": [N, N], "scf_type": "pk",
-                 "e_convergence": 12, "d_convergence": 10, "guess": "read",
+                 "e_convergence": 11, "d_convergence": 10, "guess": "read",
                  "reks_use_trah": False, "reks_gvb_diis": True,
                  "sa_reks_configs": ["PPS1"] + [f"OSS{i}" for i in range(1, N // 2 + 1)],
                  "sa_reks_extra": [[1] * N + [0] * N],

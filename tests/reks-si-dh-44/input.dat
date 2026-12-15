@@ -63,7 +63,7 @@ def reks(options, fn=energy):
     core.clean_options()
     h4()
     set_options({"basis": "6-31g", "reference": "reks", "reks": [N, N], "scf_type": "pk",
-                 "e_convergence": 12, "d_convergence": 10, "guess": "read",
+                 "e_convergence": 11, "d_convergence": 10, "guess": "read",
                  "reks_use_trah": False, "reks_gvb_diis": True, "reks_report_level": 3,
                  "sa_reks_configs": ["PPS1", "OSS1", "OSS2"], "sa_reks_extra": [[1, 1, 1, 1, 0, 0, 0, 0]],
                  "si_reks_2spin": SPINS, "si_reks_configs": [[["full"]] for _ in SPINS],

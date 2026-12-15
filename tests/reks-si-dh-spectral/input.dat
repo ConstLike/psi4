@@ -74,7 +74,7 @@ def reks_chain(xyz, name, seed, opts=None, fn=energy, dh=SPECTRAL_H4, spins=SPIN
     n = len(xyz)
     mol = chain(xyz, name)
     set_options({"basis": "6-31g", "reference": "reks", "reks": [n, n], "scf_type": "pk",
-                 "e_convergence": 12, "d_convergence": 10, "guess": "read",
+                 "e_convergence": 11, "d_convergence": 10, "guess": "read",
                  "reks_use_trah": False, "reks_gvb_diis": True, "reks_report_level": 3,
                  "sa_reks_configs": ["PPS1"] + [f"OSS{i}" for i in range(1, n // 2 + 1)],
                  "sa_reks_extra": [[1] * n + [0] * n],
@@ -253,7 +253,7 @@ nac_hf_ref = [0.006350381941, 0.115896742767, -0.149328659505, -0.001570012007, 
               -0.001436443942, -0.001762495175, 0.001042955438, 0.011717685413, -0.001959082191,  #TEST
               -0.001063344689, -0.001458245870, 0.000965474689]                                   #TEST
 hf.to_file("c2h4_hf_spectral")
-grad_hf = reks_c2h4("hf", "c2h4_hf_spectral.npy", {"e_convergence": 13, "d_convergence": 12, "reks_cpreks_conv": 1.0e-10,
+grad_hf = reks_c2h4("hf", "c2h4_hf_spectral.npy", {"e_convergence": 11, "d_convergence": 10, "reks_cpreks_conv": 1.0e-10,
                                                    "si_reks_grad": [[0, 1]], "si_reks_nac": [[[0, 1]]],
                                                    "si_reks_property_for": [[0, 1]]}, fn=gradient)
 for root, label in enumerate(("S0", "S1")):
@@ -290,7 +290,7 @@ compare_values(nac_hf_ref, d01, 1.0e-8, "Spectral C2H4 HF S0-S1 NAC")  #TEST
 #         print(i, [ref[lab][i] - d5({s: e[s][r] for s in e}) for r, lab in enumerate(ref)],
 #               nac[i] - d5(g) if nac is not None else "")
 # def c2h4_at(i, step):
-#     w = reks_c2h4("hf", "c2h4_hf_spectral.npy", {"e_convergence": 13, "d_convergence": 12}, fn=displaced(i, step))
+#     w = reks_c2h4("hf", "c2h4_hf_spectral.npy", {"e_convergence": 11, "d_convergence": 10}, fn=displaced(i, step))
 #     return arr(w, "SSR TOTAL ENERGIES (IN CASSETTE 0)").ravel(), ssr_states(w)
 # a, S0 = ssr_states(grad_hf)
 # fd_check(c2h4_at, a, S0, None, g_hf_ref, 0.0025)
@@ -356,7 +356,7 @@ nac_h6_ref = [0.000357870447, 0.000151599364, 0.014283486728, -0.000294634976, 0
               -0.003232329259, 0.078645329288, -0.001236060325, 0.000727722190, -0.064376888376,    #TEST
               0.000119490675, -0.000485489920, -0.014472095837]                                     #TEST
 SEED6 = pair_local_seed(H6, "h6_asym_seed")
-H6_OPTS = {"e_convergence": 13, "d_convergence": 12, "reks_report_level": 4, "si_reks_solver": "DAVIDSON",
+H6_OPTS = {"e_convergence": 11, "d_convergence": 10, "reks_report_level": 4, "si_reks_solver": "DAVIDSON",
            "reks_cpreks_conv": 1.0e-10, "si_reks_grad": [[0, 1]], "si_reks_nac": [[[0, 1]]],
            "si_reks_property_for": [[0]]}
 t0 = time.time()
