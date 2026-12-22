@@ -6130,9 +6130,42 @@ std::vector<double> REKS::live_fons() const {
     return x;
 }
 
+SharedMatrix REKS::canonicalize_inactive() {
+    const int nmo = Ca_->colspi()[0];
+    double** Fp = reel_.F_reks_MO->pointer(0);
+    auto U = std::make_shared<Matrix>("Core and virtual turn", nmo, nmo);
+    U->identity();
+    const std::array<std::pair<int, int>, 2> blocks{{{0, Ncore_}, {active_mo_indices_.back() + 1, nmo}}};
+    for (const auto& [lo, hi] : blocks) {
+        const int n = hi - lo;
+        if (n == 0) continue;
+        std::vector<double> block(static_cast<size_t>(n) * n), e;
+        for (int i = 0; i < n; ++i) C_DCOPY(n, &Fp[lo + i][lo], 1, &block[static_cast<size_t>(i) * n], 1);
+        reks::lapack_eigenvector_rows(block, n, e);
+        for (int j = 0; j < n; ++j)
+            C_DCOPY(n, &block[static_cast<size_t>(j) * n], 1, &U->pointer(0)[lo][lo + j], nmo);
+    }
+    // The AO matrices, energies, weights and active blocks of the frame do not depend on U.
+    auto turn_columns = [&](const SharedMatrix& M) { M->copy(linalg::doublet(M, U, false, false)); };
+    turn_columns(Ca_);
+    reel_.Ca_fock_transform->copy(Ca_);
+    for (int L : sa_cassette_.microstates()) {
+        turn_columns(reel_.F_MO_arows_a_L[L]);
+        turn_columns(reel_.F_MO_arows_b_L[L]);
+    }
+    for (const SharedMatrix& Z : frame_.Z) turn_columns(Z);
+    reel_.F_acc_MO->transform(U);
+    assemble_F_reks();
+    C_DCOPY(nmo, reel_.F_reks_MO->pointer(0)[0], nmo + 1, epsilon_a_->pointer(0), 1);
+    epsilon_b_->copy(*epsilon_a_);
+    return U;
+}
+
 void REKS::take_trah_point() {
+    const SharedMatrix turn = canonicalize_inactive();
     const reks::TrahPointContext ctx{.iteration = iteration_,
                                      .E_SA = reks::scf::compute_E_SA(sa_cassette_, reel_.E_L, reel_.C_L),
+                                     .turn = turn,
                                      .source = point_source_,
                                      .pattern_changed = point_pattern_changed_,
                                      .reel = reel_,

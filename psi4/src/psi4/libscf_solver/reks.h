@@ -762,8 +762,12 @@ class REKS : public HF {
     bool point_pattern_changed_ = false;
     /// Free FONs of every run sector and generation, one after the other.
     std::vector<double> live_fons() const;
-    /// Offers the evaluated point to trah_. A rejected point with no step to follow (MAXITER, step exhausted) is
-    /// replaced by the accepted one, evaluated again.
+    /// Turns the evaluated frame to canonical core and virtual orbitals: Ca_ <- Ca_ U, U = 1 on the active orbitals,
+    /// the core-core and the virtual-virtual block of F_reks_MO diagonal, eps = diag(F_reks_MO). Returns U.
+    /// The diagonal preconditioners of TRAH and CP-REKS neglect the off-diagonal elements of the Fock blocks.
+    SharedMatrix canonicalize_inactive();
+    /// Offers the evaluated point to trah_, its core and virtual orbitals canonical. A rejected point with no step to
+    /// follow (MAXITER, step exhausted) is replaced by the accepted one, evaluated again.
     void take_trah_point();
     /// FON Newton relaxation of the SCF iterations; exists from init.
     std::unique_ptr<reks::FonStep> fon_step_;

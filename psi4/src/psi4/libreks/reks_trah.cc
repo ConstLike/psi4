@@ -93,25 +93,23 @@ bool orthonormalize(const std::vector<std::vector<double>>& V, std::vector<doubl
     return true;
 }
 
-// Antisymmetric matrix v over the pairs of `from`, read over the pairs of `to`: out_pq = v_(map p)(map q); a pair
-// absent in `from` reads 0.
-std::vector<double> carry(const cpreks::RotationSpace& from, const std::vector<double>& v,
-                          const cpreks::RotationSpace& to, const std::vector<int>& map) {
-    const int nmo = static_cast<int>(map.size());
-    std::vector<double> out(to.pairs.size(), 0.0);
-    for (size_t t = 0; t < out.size(); ++t) {
-        const int p = map[to.pairs[t].first];
-        const int q = map[to.pairs[t].second];
-        const int r = from.at(std::min(p, q), std::max(p, q), nmo);
-        if (r >= 0) out[t] = p < q ? v[r] : -v[r];
-    }
+// Rows [0, n_p) of U^T M U, M antisymmetric given by its rows (rotation_rows), U without elements between [0, n_p)
+// and the virtual orbitals.
+SharedMatrix turned(const SharedMatrix& M, const SharedMatrix& U) {
+    const int n_p = M->rowdim();
+    const int nmo = M->coldim();
+    const SharedMatrix MU = linalg::doublet(M, U, false, false);
+    auto out = std::make_shared<Matrix>("U^T M U", n_p, nmo);
+    C_DGEMM('T', 'N', n_p, nmo, n_p, 1.0, U->pointer(0)[0], nmo, MU->pointer(0)[0], nmo, 0.0, out->pointer(0)[0], nmo);
     return out;
 }
 
-std::vector<int> identity(int n) {
-    std::vector<int> map(n);
-    for (int p = 0; p < n; ++p) map[p] = p;
-    return map;
+// Antisymmetric matrix by its rows, read over the pairs of the space.
+std::vector<double> over(const cpreks::RotationSpace& space, const SharedMatrix& M) {
+    double** Mp = M->pointer(0);
+    std::vector<double> out(space.pairs.size());
+    for (size_t t = 0; t < out.size(); ++t) out[t] = Mp[space.pairs[t].first][space.pairs[t].second];
+    return out;
 }
 
 // Positions in the space of the rotations fixed by the frame; a pair absent in the space is left out.
@@ -173,10 +171,10 @@ void TrahSolver::reject() {
 
 bool TrahSolver::on_point(const TrahPointContext& ctx) {
     ++n_points_;
-    tol_ = tolerance(static_cast<int>(ctx.source.size()));
+    const int nmo = static_cast<int>(ctx.source.size());
+    tol_ = tolerance(nmo);
     rejected_ = false;
-    const std::vector<int> same = identity(static_cast<int>(ctx.source.size()));
-    const bool relabelled = ctx.source != same;
+    const bool relabelled = !std::is_sorted(ctx.source.begin(), ctx.source.end());
     const double dE = first_ ? 0.0 : ctx.E_SA - E_;
     std::unique_ptr<cpreks::SaJacobian> op;
     double q = 0.0;
@@ -194,13 +192,14 @@ bool TrahSolver::on_point(const TrahPointContext& ctx) {
             q = model_error(dE);
             if (!(q < 1.0)) {
                 op = ctx.build_operator();
-                const std::vector<int> f = frame_positions(op->space(), ctx.frame, static_cast<int>(same.size()));
+                const std::vector<int> f = frame_positions(op->space(), ctx.frame, nmo);
                 if (norm(without(op->gradient(), f)) > tol_) {
-                    // gt of the new point in the columns of the step.
-                    std::vector<int> column(same.size());
-                    for (size_t p = 0; p < same.size(); ++p) column[ctx.source[p]] = static_cast<int>(p);
-                    const std::vector<double> g_new = carry(op->space(), op->gradient(), space_, column);
-                    q = model_error(0.5 * (dot(gt_, step_) + dot(g_new, step_)));
+                    // The step in the orbitals of the new point, C_new = C_step T, T[source[p]][q] = turn[p][q].
+                    auto T = std::make_shared<Matrix>("T", nmo, nmo);
+                    for (int p = 0; p < nmo; ++p)
+                        C_DCOPY(nmo, ctx.turn->pointer(0)[p], 1, T->pointer(0)[ctx.source[p]], 1);
+                    const SharedMatrix K = turned(cpreks::rotation_rows(space_, step_, Gam_->rowdim(), nmo), T);
+                    q = model_error(0.5 * (dot(gt_, step_) + dot(op->gradient(), over(op->space(), K))));
                     if (!(q < 1.0)) reject();
                 }
             }
@@ -236,15 +235,17 @@ void TrahSolver::accept(const TrahPointContext& ctx, std::unique_ptr<cpreks::SaJ
     u_old_.clear();
     F_old_.clear();
     if (!first_ && !relabelled) {
-        // u = gt - gt_old + 1/2 [s, Gam_old]; no commutator with a frame, whose W is the Jacobian of gt.
-        const std::vector<int> same = identity(nmo);
+        // u = gt - gt_old + 1/2 [s, Gam_old], the old vectors in the turned orbitals; no commutator with a frame,
+        // whose W is the Jacobian of gt.
+        auto turn = [&](const std::vector<double>& v) {
+            return turned(cpreks::rotation_rows(space_, v, Gam_->rowdim(), nmo), ctx.turn);
+        };
+        const SharedMatrix K = turn(step_);
         u_old_ = gt;
-        axpy(-1.0, carry(space_, gt_, space, same), u_old_);
-        if (f_.empty())
-            cpreks::add_commutator(space, 0.5, cpreks::rotation_rows(space_, step_, Gam_->rowdim(), nmo), Gam_,
-                                   u_old_);
-        s_old_ = without(carry(space_, step_, space, same), f_);
-        for (const std::vector<double>& f : kept_) F_old_.push_back(carry(space_, f, space, same));
+        axpy(-1.0, over(space, turn(gt_)), u_old_);
+        if (f_.empty()) cpreks::add_commutator(space, 0.5, K, turned(Gam_, ctx.turn), u_old_);
+        s_old_ = without(over(space, K), f_);
+        for (const std::vector<double>& f : kept_) F_old_.push_back(over(space, turn(f)));
     }
     eta_ = first_ ? kLargestEta : std::min(kLargestEta, 0.9 * (gn / gn_) * (gn / gn_));
 
@@ -260,10 +261,7 @@ void TrahSolver::accept(const TrahPointContext& ctx, std::unique_ptr<cpreks::SaJ
     for (size_t r = 0; r < ctx.frame.pairs.size(); ++r) {
         const auto& [i, j] = ctx.frame.pairs[r];
         if (space.at(i, j, nmo) < 0) continue;
-        double** Zp = ctx.frame.Z[r]->pointer(0);
-        std::vector<double> z(space.pairs.size());
-        for (size_t t = 0; t < z.size(); ++t) z[t] = Zp[space.pairs[t].first][space.pairs[t].second];
-        Z_.push_back(without(std::move(z), f_));
+        Z_.push_back(without(over(space, ctx.frame.Z[r]), f_));
     }
     V_.clear();
     W_.clear();

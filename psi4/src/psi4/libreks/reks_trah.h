@@ -46,6 +46,9 @@ namespace reks {
 struct TrahPointContext {
     int iteration;
     double E_SA;
+    /// C = C_relaxed turn, nmo x nmo: C the orbitals of the point, C_relaxed those left by the FON relaxation.
+    /// Orthogonal inside the core and inside the virtual block, where it diagonalizes F_reks; 1 on the active orbitals.
+    const SharedMatrix& turn;
     /// source[p]: the column of the stepped orbitals that the FON relaxation left in column p.
     const std::vector<int>& source;
     bool pattern_changed;            ///< a root sign pattern changed in the FON relaxation
