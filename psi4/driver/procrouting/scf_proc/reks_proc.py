@@ -211,10 +211,10 @@ def _reks_block_basis_projection(Ca_in, old_wfn, scf_wfn):
 
     # Procrustes within the active block. Orthonormalizing the active block as a
     # whole (n_act x n_act) mixes orbitals across GVB pairs, so the reference is
-    # built by Werner-projecting each pair's 2 columns separately, its per-pair 2x2
-    # Lowdin preserving pair character. R = V U^T from M = C_act^T S C_ref =
-    # U Sigma V^T is the closest unitary; unitary within the active subspace, it
-    # leaves orthogonality to core and virtual intact.
+    # built by Werner-projecting each pair's columns separately, the Lowdin within a
+    # pair preserving pair character. R = U V^T from M = C_act^T S C_ref =
+    # U Sigma V^T minimizes |C_act R - C_ref|_S; unitary within the active subspace,
+    # it leaves orthogonality to core and virtual intact.
     C_ref_act = np.zeros((nso_new, n_act))
     for p in range(n_pairs):
         i_bond = Ncore + p
@@ -227,7 +227,7 @@ def _reks_block_basis_projection(Ca_in, old_wfn, scf_wfn):
     C_g_act = C_proj[:, active_cols]
     M = C_g_act.T @ S_new @ C_ref_act
     U_svd, sigma, Vt_svd = np.linalg.svd(M)
-    R_procrustes = Vt_svd.T @ U_svd.T
+    R_procrustes = U_svd @ Vt_svd
     C_proj[:, active_cols] = C_g_act @ R_procrustes
 
     if _reports(4):
